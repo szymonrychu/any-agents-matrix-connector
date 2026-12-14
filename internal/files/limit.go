@@ -33,12 +33,16 @@ var (
 
 // setDeadline puts a deadline on a transfer with set (SetReadDeadline or SetWriteDeadline of the
 // response controller). A writer that cannot is logged once and the transfer goes on without.
-func (f *Files) setDeadline(set func(time.Time) error) {
+// The returned function clears the deadline again: the server does not, and a kept-alive
+// connection would otherwise fail on its next request.
+func (f *Files) setDeadline(set func(time.Time) error) (clear func()) {
+	clear = func() { _ = set(time.Time{}) }
 	if err := set(time.Now().Add(transferTimeout)); err != nil {
 		deadlineWarned.Do(func() {
 			f.log.Warn("transfers have no time limit: the connection does not support deadlines", slog.String("error_type", fmt.Sprintf("%T", err)))
 		})
 	}
+	return clear
 }
 
 // slot is a place of the limit.

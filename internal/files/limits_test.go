@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/url"
 	"strings"
 	"sync"
@@ -550,5 +552,56 @@ func TestDownload_StalledGetFreesItsSlotAndOpensTheAddress(t *testing.T) {
 	resp := r.get(address, s)
 	if got := readAll(t, resp); resp.StatusCode != http.StatusOK || !bytes.Equal(got, data) {
 		t.Errorf("GET after the stall = %d with %d bytes", resp.StatusCode, len(got))
+	}
+}
+
+// request sends one request through the client and tells whether it used a connection that was
+// already open.
+func (r *rig) request(c *http.Client, method, address string, session uuid.UUID, body []byte) (status int, reused bool) {
+	r.t.Helper()
+	trace := &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) { reused = i.Reused }}
+	req, err := http.NewRequestWithContext(httptrace.WithClientTrace(r.t.Context(), trace), method, r.local(address), bytes.NewReader(body))
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+session.String())
+	resp, err := c.Do(req)
+	if err != nil {
+		r.t.Fatalf("%s: %v", method, err)
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	_ = resp.Body.Close()
+	return resp.StatusCode, reused
+}
+
+// The deadline of a transfer is gone when it ends: a connection that is used again after the
+// limit works.
+func TestTransfers_KeptAliveConnectionOutlivesTheDeadline(t *testing.T) {
+	r := newRig(t, smallInline)
+	s := r.session(roomA, true)
+	cs := r.agent(s)
+	setTransferTimeout(t, 250*time.Millisecond)
+	client := &http.Client{Transport: &http.Transport{MaxIdleConns: 1}}
+	t.Cleanup(client.CloseIdleConnections)
+	missing := public + "/files/" + strings.Repeat("A", 43)
+
+	_, putURL := r.upload(cs, "a.txt", 5)
+	if st, _ := r.request(client, http.MethodPut, putURL, s, []byte("12345")); st != http.StatusOK {
+		t.Fatalf("PUT = %d", st)
+	}
+	time.Sleep(400 * time.Millisecond)
+	if st, reused := r.request(client, http.MethodGet, missing, s, nil); st != http.StatusNotFound || !reused {
+		t.Errorf("request after a PUT and the limit = %d, reused %v, want 404 on the same connection", st, reused)
+	}
+
+	address, data := r.bigDownload(s, 3000)
+	st, reused := r.request(client, http.MethodGet, address, s, nil)
+	if st != http.StatusOK || !reused {
+		t.Fatalf("GET = %d, reused %v", st, reused)
+	}
+	_ = data
+	time.Sleep(400 * time.Millisecond)
+	if st, reused := r.request(client, http.MethodGet, missing, s, nil); st != http.StatusNotFound || !reused {
+		t.Errorf("request after a GET and the limit = %d, reused %v, want 404 on the same connection", st, reused)
 	}
 }
