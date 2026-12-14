@@ -93,7 +93,11 @@ type Intake interface {
 }
 
 // effect is what a stored row adds to the metrics, counted after the commit.
-type effect struct{ status, reason string }
+type effect struct {
+	status, reason string
+	foreign        bool // a foreign post, with room and event for the log
+	room, event    string
+}
 
 // Syncer reads the homeserver's /sync stream and stores what it finds. One /sync response is
 // applied in one transaction together with its position, so a crash before the commit replays the
@@ -225,6 +229,11 @@ func (s *Syncer) Once(ctx context.Context) error {
 	s.m.Synced(at)
 	wake := false
 	for _, e := range s.done {
+		if e.foreign {
+			s.log.Warn("a message was sent from the bot's account by somebody else", slog.String("room", e.room), slog.String("event", e.event))
+			s.m.ForeignPost()
+			continue
+		}
 		s.m.Inbound(e.status, e.reason)
 		wake = wake || e.status == "new"
 	}
@@ -493,8 +502,12 @@ func (s *Syncer) applyJoined(ctx context.Context, tx pgx.Tx, roomID string, room
 		members = memberships(stateEvents(room))
 	}
 	skipped, err := s.guard(ctx, tx, "room", roomID, "", func(sp pgx.Tx) error { return store.UpsertRoom(ctx, sp, upsert) })
-	if skipped && upsert.Info != nil { // a name or alias Postgres refuses: keep the room without its info
-		upsert.Info = nil
+	if skipped && upsert.Info != nil {
+		// A name or alias Postgres refuses: drop only those two. Kind, encryption and the rest decide
+		// what is stored and who may act, so they stay.
+		info := *upsert.Info
+		info.Name, info.Alias = "", ""
+		upsert.Info = &info
 		skipped, err = s.guard(ctx, tx, "room", roomID, "", func(sp pgx.Tx) error { return store.UpsertRoom(ctx, sp, upsert) })
 	}
 	if err != nil || skipped {
@@ -647,7 +660,7 @@ func (s *Syncer) applyEvent(ctx context.Context, tx pgx.Tx, roomID string, e raw
 func (s *Syncer) store(ctx context.Context, tx pgx.Tx, in store.NewInbound) error {
 	inserted, err := store.InsertInbound(ctx, tx, in)
 	if inserted {
-		s.pend = append(s.pend, effect{in.Status, in.Reason})
+		s.pend = append(s.pend, effect{status: in.Status, reason: in.Reason})
 	}
 	return err
 }
@@ -700,7 +713,7 @@ func (s *Syncer) intake(ctx context.Context, tx pgx.Tx, roomID string, e rawEven
 	if err != nil || !inserted {
 		return err
 	}
-	s.pend = append(s.pend, effect{in.Status, in.Reason})
+	s.pend = append(s.pend, effect{status: in.Status, reason: in.Reason})
 	if bundled && policy.StoresBody(verdict.Reason) {
 		at := bundledAt
 		_, err = store.ApplyEdit(ctx, tx, roomID, m.EventID, m.Sender, truncate(bundledBody, s.cfg.MaxInboundChars), at)
@@ -741,8 +754,7 @@ func (s *Syncer) checkForeign(ctx context.Context, tx pgx.Tx, roomID string, e r
 	if err != nil || reason != "" {
 		return err
 	}
-	s.log.Warn("a message was sent from the bot's account by somebody else", slog.String("room", roomID), slog.String("event", e.EventID))
-	s.m.ForeignPost()
+	s.pend = append(s.pend, effect{foreign: true, room: roomID, event: e.EventID})
 	return nil
 }
 

@@ -134,3 +134,30 @@ func TestSync_MetricsCountOnlyStoredEvents(t *testing.T) {
 		t.Errorf("inbound metric = %v, want only the stored event", r.met.inbound)
 	}
 }
+
+// TestSync_RefusedRoomNameKeepsEncryption: a name that Postgres refuses costs the room only its
+// name and alias; an encrypted room stays encrypted and its messages keep no text. The refusal is
+// made by a trigger of the test database.
+func TestSync_RefusedRoomNameKeepsEncryption(t *testing.T) {
+	r := newRig(t, roomA)
+	r.start(roomA)
+	exec(t, r, `CREATE FUNCTION refuse_name() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN IF NEW.name = 'REFUSED' THEN RAISE EXCEPTION 'refused' USING ERRCODE = '22000'; END IF; RETURN NEW; END $$`)
+	exec(t, r, "CREATE TRIGGER refuse_name BEFORE INSERT OR UPDATE ON rooms FOR EACH ROW EXECUTE FUNCTION refuse_name()")
+	r.f.AddRoom(roomB, []fakesynapse.Event{
+		fakesynapse.State("m.room.encryption", "", alice, map[string]any{"algorithm": "x"}),
+		fakesynapse.State("m.room.name", "", alice, map[string]any{"name": "REFUSED"}),
+	}, map[string]string{bot: "Bot", alice: "Alice"})
+	r.once()
+	room, err := store.RoomByID(t.Context(), r.db, roomB)
+	if err != nil || !room.Encrypted || room.Kind == nil || *room.Kind != "matrix" || room.Name != nil || room.MemberCount != 2 {
+		t.Fatalf("room = %+v, %v", room, err)
+	}
+	r.in.allow[roomB] = true
+	r.f.Post(roomB, alice, text("secret"))
+	r.once()
+	got := r.query("SELECT reason || '/' || COALESCE(body, 'nobody') || '/' || COALESCE(raw::text, 'noraw') FROM inbound WHERE room_id = $1", roomB)
+	if !slices.Equal(got, []string{"room_encrypted/nobody/noraw"}) {
+		t.Errorf("rows = %v", got)
+	}
+}

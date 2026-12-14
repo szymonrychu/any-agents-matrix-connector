@@ -718,3 +718,27 @@ func TestSync_ForeignPostFailedRowDoesNotSwitchCheckOff(t *testing.T) {
 		t.Errorf("foreign = %d, want 1", r.met.foreign)
 	}
 }
+
+// TestSync_ForeignPostCountedAfterCommit: a crash before the commit does not count; the replay does, once.
+func TestSync_ForeignPostCountedAfterCommit(t *testing.T) {
+	r := newRig(t, roomA)
+	r.start(roomA)
+	r.f.PostWithTxn(roomA, bot, "m5.web", text("a person"))
+	restore := crash.Set(func(name string) {
+		if name == "after-sync-store" {
+			panic("crash")
+		}
+	})
+	func() {
+		defer func() { _ = recover() }()
+		_ = r.s.Once(t.Context())
+	}()
+	restore()
+	if r.met.foreign != 0 || strings.Contains(r.log.String(), "somebody else") {
+		t.Fatalf("counted before the commit: %d", r.met.foreign)
+	}
+	r.once()
+	if r.met.foreign != 1 {
+		t.Errorf("foreign = %d, want 1", r.met.foreign)
+	}
+}
