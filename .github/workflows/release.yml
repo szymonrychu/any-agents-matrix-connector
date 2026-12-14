@@ -9,6 +9,7 @@ on:
 
 permissions:
   contents: read
+  actions: read # look up the ci run of the tagged commit
 
 concurrency:
   group: release
@@ -24,10 +25,19 @@ jobs:
     permissions:
       contents: write # create the GitHub release
       packages: write # push to ghcr.io
+      actions: read
     steps:
+      # Only a commit that passed ci as a push to main is released, whoever pushed the tag.
+      - name: ci must have succeeded for this commit on main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          n=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --event push --branch main --status success --limit 1 --json databaseId --jq length)
+          [ "$n" = 1 ] || { echo "no successful ci run (push to main) for $GITHUB_SHA; not releasing" >&2; exit 1; }
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
       - name: Tag must be an ancestor of main
         run: |
           case "$GITHUB_REF" in refs/tags/v*) ;; *) echo "run release on a vX.Y.Z tag ref" >&2; exit 1;; esac

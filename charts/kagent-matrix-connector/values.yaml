@@ -25,6 +25,7 @@ resources: {}
 podAnnotations: {}
 
 metrics:
+  # The /metrics endpoint arrives with the metrics task; until then a ServiceMonitor scrapes a 404.
   serviceMonitor:
     # Renders a prometheus-operator ServiceMonitor (needs its CRD installed).
     enabled: false

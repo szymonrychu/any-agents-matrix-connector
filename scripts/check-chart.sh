@@ -45,12 +45,39 @@ done
 # Probes on 9090.
 has 'path: /healthz$' 'liveness probe path /healthz'
 has 'path: /readyz$' 'readiness probe path /readyz'
-[ "$(grep -Ec '^ *port: 9090$' <<<"$out")" -ge 2 ] || bad "probes must use port 9090"
-has 'runAsNonRoot: true' 'runAsNonRoot'
-has 'readOnlyRootFilesystem: true' 'readOnlyRootFilesystem'
-has 'allowPrivilegeEscalation: false' 'allowPrivilegeEscalation: false'
-has 'drop: \[ALL\]|^ *- ALL$' 'capabilities.drop ALL'
-has 'type: RuntimeDefault' 'seccompProfile RuntimeDefault'
+# section TEXT INDENT LINE: the lines of the block that starts at the line LINE with
+# INDENT leading spaces, up to the next line indented INDENT or less.
+section() {
+  awk -v n="$2" -v want="$3" '
+    { match($0, /^ */); ind = RLENGTH }
+    on && ind <= n { exit }
+    !on && ind == n && substr($0, n + 1) == want { on = 1 }
+    on { print }
+  ' <<<"$1"
+}
+deploy=$(helm template rel "$chart" -s templates/deployment.yaml --set secretEnv.MATRIX_ACCESS_TOKEN.secretName=matrix --set secretEnv.MATRIX_ACCESS_TOKEN.key=token)
+main=$(section "$deploy" 8 '- name: kagent-matrix-connector')
+init=$(section "$deploy" 8 '- name: migrate')
+[ -n "$main" ] || bad "container kagent-matrix-connector not found"
+[ -n "$init" ] || bad "init container migrate not found"
+# Each probe on its own: path and port 9090.
+for probe in livenessProbe:/healthz readinessProbe:/readyz; do
+  blk=$(section "$main" 10 "${probe%%:*}:")
+  grep -Eq "^ *path: ${probe##*:}$" <<<"$blk" && grep -Eq '^ *port: 9090$' <<<"$blk" || bad "${probe%%:*} must use ${probe##*:} on port 9090"
+done
+# Every container, init container included, carries all four settings.
+for c in main init; do
+  sc=$(section "${!c}" 10 'securityContext:')
+  for want in 'runAsNonRoot: true' 'readOnlyRootFilesystem: true' 'allowPrivilegeEscalation: false' 'type: RuntimeDefault'; do
+    grep -Eq "^ *${want}$" <<<"$sc" || bad "$c container securityContext lacks $want"
+  done
+  grep -Eq '^ *- ALL$' <<<"$sc" || bad "$c container securityContext does not drop ALL capabilities"
+done
+# The pod settings, separately.
+pod=$(section "$deploy" 6 'securityContext:')
+for want in 'runAsNonRoot: true' 'type: RuntimeDefault'; do
+  grep -Eq "^ *${want}$" <<<"$pod" || bad "pod securityContext lacks $want"
+done
 has '^      automountServiceAccountToken: false$' 'automountServiceAccountToken: false'
 has 'name: MATRIX_ACCESS_TOKEN$' 'secretEnv variable'
 has 'name: DATABASE_URL$' 'databaseUrl becomes DATABASE_URL'
