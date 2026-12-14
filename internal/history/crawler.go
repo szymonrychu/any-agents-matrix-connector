@@ -1,0 +1,370 @@
+package history
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+)
+
+const (
+	crawlEvery      = 3 * time.Second
+	pageMax         = 100
+	retryDefault    = 60 * time.Second
+	retryMax        = 600 * time.Second
+	reasonComplete  = "complete"
+	reasonCap       = "cap"
+	reasonNotSeen   = "not_visible"
+	reasonMatrixErr = "matrix_error"
+)
+
+var crawlTypes = []string{"m.room.message", "m.sticker", "m.room.redaction"}
+
+// Crawler reads the messages from before the bot joined a room, backwards from where the sync
+// begins, and stores them as history rows that never become an order. It reads one page of one
+// room per tick, and at most CrawlMaxEvents events per room.
+type Crawler struct {
+	p       *pgxpool.Pool
+	m       contract.Matrix
+	cfg     config.History
+	now     func() time.Time
+	log     *slog.Logger
+	skipped atomic.Int64
+}
+
+// NewCrawler returns a crawler; CrawlMaxEvents 0 turns it off.
+func NewCrawler(p *pgxpool.Pool, m contract.Matrix, cfg config.History) *Crawler {
+	return &Crawler{p: p, m: m, cfg: cfg, now: time.Now, log: slog.Default()}
+}
+
+// Skipped counts the events that Postgres refused for their own data.
+func (c *Crawler) Skipped() int64 { return c.skipped.Load() }
+
+// Run crawls until ctx ends (nil) or the homeserver refuses the access token (ErrMatrixAuth).
+func (c *Crawler) Run(ctx context.Context) error {
+	t := time.NewTicker(crawlEvery)
+	defer t.Stop()
+	for {
+		if err := c.tick(ctx); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+	}
+}
+
+// tick moves the oldest crawl that may run by one page. Only ErrMatrixAuth and the end of ctx are
+// errors: every other failure ends or defers that one crawl and leaves the others alone.
+func (c *Crawler) tick(ctx context.Context) error {
+	if c.cfg.CrawlMaxEvents <= 0 {
+		return nil
+	}
+	if _, err := store.EnqueueBoundCrawls(ctx, c.p); err != nil {
+		return c.dbFailure(ctx, err)
+	}
+	crawl, err := store.NextReadyCrawl(ctx, c.p, c.now())
+	if err != nil {
+		return c.dbFailure(ctx, err)
+	}
+	if crawl == nil {
+		return nil
+	}
+	reason, err := c.advance(ctx, crawl)
+	return c.settle(ctx, crawl, reason, err)
+}
+
+func (c *Crawler) dbFailure(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	c.log.Error("history crawl: database failed", slog.String("error_type", fmt.Sprintf("%T", err)))
+	return nil
+}
+
+// settle records how a step ended.
+func (c *Crawler) settle(ctx context.Context, crawl *store.HistoryCrawl, reason string, err error) error {
+	finish := func(status, why string) error {
+		if _, ferr := store.FinishCrawl(ctx, c.p, crawl.ID, status, why); ferr != nil {
+			return c.dbFailure(ctx, ferr)
+		}
+		c.log.Info("history crawl ended", slog.String("room", crawl.RoomID), slog.String("status", status), slog.String("reason", why),
+			slog.Int("events", crawl.Events), slog.Int("inserted", crawl.Inserted))
+		return nil
+	}
+	var mxErr *matrix.Error
+	var wait *contract.Unavailable
+	switch {
+	case err == nil && reason != "":
+		return finish("done", reason)
+	case err == nil:
+		return nil
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case errors.Is(err, contract.ErrMatrixAuth):
+		return err
+	case errors.As(err, &wait):
+		d := wait.RetryAfter
+		if d <= 0 {
+			d = retryDefault
+		}
+		d = min(d, retryMax)
+		if _, derr := store.DeferCrawl(ctx, c.p, crawl.ID, crawl.Status, c.now().Add(d)); derr != nil {
+			return c.dbFailure(ctx, derr)
+		}
+		c.log.Warn("history crawl deferred, homeserver unavailable", slog.String("room", crawl.RoomID), slog.Duration("wait", d))
+		return nil
+	case errors.Is(err, contract.ErrForbidden):
+		return finish("done", reasonNotSeen)
+	case errors.Is(err, contract.ErrMatrixNotFound), errors.As(err, &mxErr):
+		return finish("failed", reasonMatrixErr)
+	}
+	c.log.Error("history crawl failed", slog.String("room", crawl.RoomID), slog.String("error_type", fmt.Sprintf("%T", err)))
+	return finish("failed", store.CrawlInternalError)
+}
+
+// startToken is where a crawl begins: at the oldest event the sync stored, else where the sync
+// begins, else at the edge of the timeline (empty).
+func (c *Crawler) startToken(ctx context.Context, roomID string) (string, error) {
+	oldest, err := store.OldestSyncEventID(ctx, c.p, roomID)
+	if err != nil {
+		return "", err
+	}
+	if oldest != "" {
+		token, err := c.m.EventToken(ctx, roomID, oldest)
+		switch {
+		case err == nil && token != "":
+			return token, nil
+		case err != nil && !errors.Is(err, contract.ErrMatrixNotFound) && !errors.Is(err, contract.ErrForbidden):
+			return "", err
+		}
+	}
+	state, err := store.GetSyncState(ctx, c.p)
+	if err != nil {
+		return "", err
+	}
+	if state.NextBatch != nil {
+		return *state.NextBatch, nil
+	}
+	return "", nil
+}
+
+// advance reads and stores one page. A reason says the crawl is over.
+func (c *Crawler) advance(ctx context.Context, crawl *store.HistoryCrawl) (string, error) {
+	token := ""
+	if crawl.Token != nil {
+		token = *crawl.Token
+	}
+	if crawl.Status == "queued" {
+		var err error
+		if token, err = c.startToken(ctx, crawl.RoomID); err != nil {
+			return "", err
+		}
+		if _, err := store.StartCrawl(ctx, c.p, crawl.ID, token); err != nil {
+			return "", err
+		}
+		crawl.Status = "crawling"
+	}
+	room, err := store.RoomByID(ctx, c.p, crawl.RoomID)
+	if err != nil {
+		return "", err
+	}
+	limit := min(pageMax, c.cfg.CrawlMaxEvents-crawl.Events)
+	if limit <= 0 {
+		return reasonCap, nil
+	}
+	page, err := c.m.Messages(ctx, crawl.RoomID, token, "b", limit, crawlTypes)
+	if err != nil {
+		return "", err
+	}
+	raws := slices.Clone(page.Events)
+	slices.Reverse(raws) // oldest first
+	inserted := 0
+	err = store.InTx(ctx, c.p, func(tx pgx.Tx) error {
+		n, err := c.intake(ctx, tx, room, raws)
+		if err != nil {
+			return err
+		}
+		inserted = n
+		_, err = store.CrawlProgress(ctx, tx, crawl.ID, page.End, crawl.Events+max(len(raws), 1), crawl.Inserted+n)
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	crawl.Events += max(len(raws), 1)
+	crawl.Inserted += inserted
+	c.log.Debug("history page stored", slog.String("room", crawl.RoomID), slog.Int("events", len(raws)), slog.Int("inserted", inserted))
+	switch {
+	case page.End == "":
+		return reasonComplete, nil
+	case crawl.Events >= c.cfg.CrawlMaxEvents:
+		return reasonCap, nil
+	}
+	return "", nil
+}
+
+// refused tells whether Postgres refused the data itself: SQLSTATE class 22, 23 or 54.
+func refused(err error) (string, bool) {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && (strings.HasPrefix(pe.Code, "22") || strings.HasPrefix(pe.Code, "23") || strings.HasPrefix(pe.Code, "54")) {
+		return pe.Code, true
+	}
+	return "", false
+}
+
+// intake stores the events, oldest first, each in a savepoint: data that Postgres refuses is
+// logged by id and SQLSTATE, counted and skipped, and the rest of the page is still stored.
+func (c *Crawler) intake(ctx context.Context, tx pgx.Tx, room store.Room, raws []json.RawMessage) (int, error) {
+	rules, err := c.rules(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
+	settings, err := store.RoomSettingsFor(ctx, tx, room.RoomID)
+	if err != nil {
+		return 0, err
+	}
+	inserted := 0
+	for _, raw := range raws {
+		sp, err := tx.Begin(ctx)
+		if err != nil {
+			return inserted, err
+		}
+		n, id, err := c.event(ctx, sp, room, settings.AnonymizeNames, rules, raw)
+		if err != nil {
+			_ = sp.Rollback(ctx)
+			code, ok := refused(err)
+			if !ok {
+				return inserted, err
+			}
+			c.skipped.Add(1)
+			c.log.Warn("history event not stored, Postgres refuses it", slog.String("room", room.RoomID), slog.String("event", id), slog.String("sqlstate", code))
+			continue
+		}
+		if err := sp.Commit(ctx); err != nil {
+			return inserted, err
+		}
+		inserted += n
+	}
+	return inserted, nil
+}
+
+func (c *Crawler) rules(ctx context.Context, db store.DB) ([]policy.Rule, error) {
+	rows, err := store.Rules(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]policy.Rule, len(rows))
+	for n, r := range rows {
+		out[n] = policy.Rule{ID: r.ID, List: r.List, Kind: r.Kind, Value: r.Value}
+	}
+	return out, nil
+}
+
+// event stores one event and returns how many rows are new and the event's id for the log.
+func (c *Crawler) event(ctx context.Context, tx pgx.Tx, room store.Room, anonymized bool, rules []policy.Rule, raw json.RawMessage) (int, string, error) {
+	if red, ok := matrix.ParseRedaction(raw); ok {
+		_, err := store.ApplyRedaction(ctx, tx, room.RoomID, red.Target)
+		return 0, red.EventID, err
+	}
+	if edit, ok := matrix.ParseEdit(raw); ok {
+		if c.skipSender(edit.Sender) {
+			return 0, edit.EventID, nil
+		}
+		at := edit.At
+		if at.IsZero() {
+			at = c.now()
+		}
+		_, err := store.ApplyEdit(ctx, tx, room.RoomID, edit.Target, edit.Sender, truncate(edit.Body, c.cfg.MaxInboundChars), at)
+		return 0, edit.EventID, err
+	}
+	m, perr := matrix.ParseMessage(raw)
+	if errors.Is(perr, matrix.ErrNotMessage) || c.skipSender(m.Sender) {
+		return 0, m.EventID, nil
+	}
+	m.RoomID = room.RoomID
+	if m.At.IsZero() {
+		m.At = c.now()
+	}
+	reason := store.ReasonHistory
+	switch {
+	case errors.Is(perr, matrix.ErrRedacted):
+		reason = store.ReasonRedacted
+	case errors.Is(perr, matrix.ErrUnsupported):
+		reason = store.ReasonUnsupportedContent
+	default:
+		var name string
+		err := tx.QueryRow(ctx, "SELECT COALESCE(display_name, '') FROM users WHERE user_id = $1", m.Sender).Scan(&name)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return 0, m.EventID, err
+		}
+		d := policy.Evaluate(subject(room, m.Sender, name, c.cfg.FacebookID(m.Sender)), rules, c.cfg.DefaultPolicy)
+		if !d.Allowed {
+			reason = d.Reason
+		}
+	}
+	keep := reason == store.ReasonHistory || policy.StoresBody(reason)
+	if keep {
+		m.Body = truncate(m.Body, c.cfg.MaxInboundChars)
+		if anonymized && m.Media != nil {
+			media := *m.Media
+			media.Name = ""
+			m.Media = &media
+		}
+	}
+	isNew, err := store.StoreHistoryEvent(ctx, tx, m, reason, keep)
+	if err != nil || !isNew {
+		return 0, m.EventID, err
+	}
+	if body, at, ok := matrix.BundledEdit(raw); ok && keep {
+		if _, err := store.ApplyEdit(ctx, tx, room.RoomID, m.EventID, m.Sender, truncate(body, c.cfg.MaxInboundChars), at); err != nil {
+			return 1, m.EventID, err
+		}
+	}
+	return 1, m.EventID, nil
+}
+
+// skipSender tells the senders whose messages are not history: the bot, its other accounts and the bridge's.
+func (c *Crawler) skipSender(sender string) bool {
+	return slices.Contains(c.cfg.SelfIDs(), sender) || slices.Contains(c.cfg.BridgeBots, sender)
+}
+
+func subject(room store.Room, sender, name, facebookID string) policy.Subject {
+	s := policy.Subject{RoomID: room.RoomID, Encrypted: room.Encrypted, SenderID: sender, SenderName: name, SenderFacebookID: facebookID}
+	if room.Kind != nil {
+		s.RoomKind = *room.Kind
+	}
+	if room.Alias != nil {
+		s.RoomAlias = *room.Alias
+	}
+	return s
+}
+
+// truncate cuts a text to max characters and marks the cut, as the sync does.
+func truncate(body string, max int) string {
+	r := []rune(body)
+	if len(r) <= max {
+		return body
+	}
+	return string(r[:max]) + " [truncated]"
+}
