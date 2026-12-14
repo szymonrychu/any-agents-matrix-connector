@@ -1,0 +1,19 @@
+{{define "content"}}
+{{with .Data}}
+<form method="get" action="/matrix/people" class="filters">
+<label>Search by name, Matrix id or Facebook id <input name="q" value="{{.Query}}" maxlength="100"></label>
+<button type="submit">Search</button>
+</form>
+{{if .People}}
+<ul class="cards">
+{{range .People}}
+<li class="card">
+<p><strong>{{if .Name}}{{.Name}}{{else}}{{.UserID}}{{end}}</strong><br><span class="meta">{{.UserID}}{{if .FacebookID}}, Facebook {{.FacebookID}}{{end}}</span></p>
+<p class="status {{.Access.Class}}">{{if eq .Access.Class "ok"}}allowed{{else if eq .Access.Class "no"}}blocked{{else}}not allowed yet{{end}}: {{.Access.Text}}</p>
+{{if .Rooms}}<p class="meta">In: {{range $i, $r := .Rooms}}{{if $i}}, {{end}}<a href="/matrix/rooms/{{$r.ID | pathseg}}">{{$r.Title}}</a>{{end}}</p>{{end}}
+</li>
+{{end}}
+</ul>
+{{else}}<p>Nobody found.</p>{{end}}
+{{end}}
+{{end}}

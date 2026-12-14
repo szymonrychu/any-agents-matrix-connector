@@ -1,0 +1,175 @@
+package admin
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/prompt"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+)
+
+const rulesHome = prefix + "/rules"
+
+var sampleVars = prompt.NewVars("Example chat", "!example:example.com", "Example Person", "example rule", time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+
+// checkTemplate renders a preamble with example values: a template that does not render must not
+// be stored, because the agent would then get the built-in text instead of what the owner wrote.
+func checkTemplate(tmpl string) error {
+	if tmpl == "" {
+		return nil
+	}
+	_, err := prompt.RenderPreamble(tmpl, sampleVars)
+	return err
+}
+
+type ruleRow struct {
+	ID        int64
+	List      string
+	Kind      string
+	Value     string
+	Note      string
+	Preamble  string
+	CreatedAt time.Time
+	Room      string // the title of the chat a room rule names
+}
+
+type ruleList struct {
+	Title string
+	Rules []ruleRow
+}
+
+type rulesPage struct {
+	Lists   []ruleList
+	NoRules bool
+}
+
+func (s *Server) handleRules(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	rows, _, err := s.rules(ctx)
+	if err != nil {
+		s.failed(w, r, "rules", err)
+		return
+	}
+	titles, err := s.roomTitles(ctx)
+	if err != nil {
+		s.failed(w, r, "rooms", err)
+		return
+	}
+	allow, deny := ruleList{Title: "Rules that let in"}, ruleList{Title: "Rules that block"}
+	for _, rule := range rows {
+		row := ruleRow{ID: rule.ID, List: rule.List, Kind: rule.Kind, Value: rule.Value, Note: deref(rule.Note), Preamble: deref(rule.Preamble), CreatedAt: rule.CreatedAt}
+		if rule.Kind == "room" {
+			row.Room = titles[rule.Value]
+		}
+		if rule.List == "allow" {
+			allow.Rules = append(allow.Rules, row)
+		} else {
+			deny.Rules = append(deny.Rules, row)
+		}
+	}
+	page := rulesPage{Lists: []ruleList{allow, deny}, NoRules: len(rows) == 0}
+	s.render(w, r, http.StatusOK, "rules", "rules", "Rules", page)
+}
+
+// ruleKey is the notice for a rule that policy refused; its message starts with the field.
+func ruleKey(err error) string {
+	field, _, _ := strings.Cut(err.Error(), ":")
+	switch field {
+	case "list":
+		return "rule_bad_list"
+	case "kind":
+		if strings.Contains(err.Error(), "display_name cannot be an allow rule") {
+			return "rule_bad_display_name"
+		}
+		return "rule_bad_kind"
+	}
+	return "rule_bad_value"
+}
+
+func (s *Server) handleRuleAdd(w http.ResponseWriter, r *http.Request) {
+	if !s.form(w, r) {
+		return
+	}
+	f := r.PostForm
+	rule, err := policy.ValidateRule(strings.TrimSpace(f.Get("list")), strings.TrimSpace(f.Get("kind")), f.Get("value"))
+	if err != nil {
+		back(w, r, rulesHome, ruleKey(err))
+		return
+	}
+	stored := store.AccessRule{List: rule.List, Kind: rule.Kind, Value: rule.Value}
+	if note := strings.TrimSpace(f.Get("note")); note != "" {
+		stored.Note = &note
+	}
+	if pre := f.Get("preamble"); strings.TrimSpace(pre) != "" {
+		if err := checkTemplate(pre); err != nil {
+			back(w, r, rulesHome, "rule_bad_template")
+			return
+		}
+		stored.Preamble = &pre
+	}
+	added, err := store.AddRule(r.Context(), s.p, stored)
+	switch {
+	case errors.Is(err, store.ErrRuleExists):
+		back(w, r, rulesHome, "rule_exists")
+	case err != nil:
+		s.failed(w, r, "add rule", err)
+	default:
+		s.log.Info("rule added", "rule", added.ID, "list", added.List, "kind", added.Kind, "by", subjectOf(r))
+		back(w, r, rulesHome, "rule_added")
+	}
+}
+
+func ruleID(r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	return id, err == nil && id > 0
+}
+
+func (s *Server) handleRuleDelete(w http.ResponseWriter, r *http.Request) {
+	id, ok := ruleID(r)
+	if !ok {
+		back(w, r, rulesHome, "rule_gone")
+		return
+	}
+	deleted, err := store.DeleteRule(r.Context(), s.p, id)
+	switch {
+	case err != nil:
+		s.failed(w, r, "delete rule", err)
+	case !deleted:
+		back(w, r, rulesHome, "rule_gone")
+	default:
+		s.log.Info("rule deleted", "rule", id, "by", subjectOf(r))
+		back(w, r, rulesHome, "rule_deleted")
+	}
+}
+
+func (s *Server) handleRulePreamble(w http.ResponseWriter, r *http.Request) {
+	if !s.form(w, r) {
+		return
+	}
+	id, ok := ruleID(r)
+	if !ok {
+		back(w, r, rulesHome, "rule_gone")
+		return
+	}
+	var pre *string
+	if text := r.PostForm.Get("preamble"); strings.TrimSpace(text) != "" {
+		if err := checkTemplate(text); err != nil {
+			back(w, r, rulesHome, "rule_bad_template")
+			return
+		}
+		pre = &text
+	}
+	found, err := store.SetRulePreamble(r.Context(), s.p, id, pre)
+	switch {
+	case err != nil:
+		s.failed(w, r, "rule preamble", err)
+	case !found:
+		back(w, r, rulesHome, "rule_gone")
+	default:
+		back(w, r, rulesHome, "preamble_saved")
+	}
+}

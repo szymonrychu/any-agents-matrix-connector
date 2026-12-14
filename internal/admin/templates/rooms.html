@@ -1,0 +1,34 @@
+{{define "content"}}
+{{if .Data.Requests}}<p class="notice bad"><a href="/matrix/requests">{{.Data.Requests}} request{{if ne .Data.Requests 1}}s{{end}} from agents wait for your decision.</a></p>{{end}}
+
+<h2>Waiting for you</h2>
+{{if .Data.Needs}}
+<ul class="cards">
+{{range .Data.Needs}}
+<li class="card">
+<h3><a href="/matrix/rooms/{{.ID | pathseg}}">{{.Title}}</a></h3>
+<p class="meta">{{if .Kind}}{{.Kind}}, {{end}}{{.Members}} people{{if .Last}}, last message {{.Last | when}}{{end}}</p>
+{{if .Invited}}<p>The bot was invited{{if .Inviter}} by {{.Inviter}}{{end}} and has not joined.</p>{{end}}
+{{if .MessageRequest}}<p>This is a message request: somebody wrote to the bot for the first time.</p>{{end}}
+{{range .Waiting}}<p>{{if .Name}}{{.Name}}{{else}}{{.UserID}}{{end}} wrote {{.Messages}} message{{if ne .Messages 1}}s{{end}} that nobody answered because no rule lets them in.</p>{{end}}
+<p class="status {{.Access.Class}}">{{.Access.Text}}</p>
+<p><a class="button" href="/matrix/rooms/{{.ID | pathseg}}">Look and decide</a></p>
+</li>
+{{end}}
+</ul>
+{{else}}<p>Nobody is waiting.</p>{{end}}
+
+<h2>All other chats</h2>
+{{if .Data.Others}}
+<ul class="cards">
+{{range .Data.Others}}
+<li class="card">
+<h3><a href="/matrix/rooms/{{.ID | pathseg}}">{{.Title}}</a></h3>
+<p class="meta">{{if .Kind}}{{.Kind}}, {{end}}{{.Members}} people{{if .Last}}, last message {{.Last | when}}{{end}}</p>
+<p class="status {{.Access.Class}}">{{.Access.Text}}</p>
+<p>{{if .Agent}}Answered by {{.Agent}}.{{else}}No agent set.{{end}}{{if .Queued}} {{.Queued}} waiting for an answer.{{end}}</p>
+</li>
+{{end}}
+</ul>
+{{else}}<p>No other chats yet.</p>{{end}}
+{{end}}

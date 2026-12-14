@@ -1,0 +1,54 @@
+{{define "content"}}
+{{with .Data}}
+{{if not .AgentsOK}}<p class="notice bad">The list of agents is not available (kagent does not answer). The default agent cannot be changed and no agent can get new rights now; the text below can still be changed.</p>{{end}}
+
+<section>
+<h2>Default agent</h2>
+<p>The agent that answers in chats that have no agent of their own.{{if .DefaultAgent}} Now: <strong>{{.DefaultAgent}}</strong>{{if eq .DefaultStatus "not ready"}} (<span class="bad">not ready</span>){{else if eq .DefaultStatus "does not exist"}} (<span class="bad">does not exist in kagent</span>){{end}}.{{else}} None is set.{{end}}</p>
+{{if .AgentsOK}}
+<form method="post" action="/matrix/settings">
+<label>Agent
+<select name="default_agent"><option value=""{{if not .DefaultAgent}} selected{{end}}>None</option>
+{{range .Choices}}<option value="{{.Ref}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
+</select></label>
+<button type="submit">Save</button>
+</form>
+{{end}}
+</section>
+
+<section>
+<h2>Text for the agent about every chat</h2>
+<p>Told to the agent at the start of a conversation. Empty means the built-in text. You can use {{"{{.RoomName}}"}}, {{"{{.RoomID}}"}}, {{"{{.Sender}}"}}, {{"{{.RuleName}}"}} and {{"{{.Now}}"}}; names from people are made harmless before they go in.</p>
+<form method="post" action="/matrix/settings">
+<label>Text
+<textarea name="preamble" rows="8">{{.Preamble}}</textarea></label>
+<button type="submit">Save</button>
+</form>
+<form method="post" action="/matrix/preview">
+<p>See what it looks like:</p>
+<input type="hidden" name="template" value="{{.Preamble}}">
+<button type="submit">Preview the saved text</button>
+</form>
+<details><summary>The built-in text</summary><pre>{{.DefaultPreamble}}</pre></details>
+</section>
+
+<section>
+<h2>Agents</h2>
+<p>An agent that may ask for chats can ask you to open a chat with a person, invite somebody or accept a message request. You decide each request under Requests.</p>
+{{if .Agents}}
+<ul class="cards">
+{{range .Agents}}
+<li class="card">
+<p><strong>{{.Ref}}</strong> - {{.Status}}{{if .Description}}<br><span class="meta">{{.Description}}</span>{{end}}</p>
+<p>{{if .MayRequestRooms}}This agent may ask for chats.{{else}}This agent may not ask for chats.{{end}}</p>
+<form method="post" action="/matrix/agents/{{.Ref}}/permission">
+<input type="hidden" name="allow" value="{{if .MayRequestRooms}}off{{else}}on{{end}}">
+<button type="submit">{{if .MayRequestRooms}}Take the right away{{else}}Let it ask for chats{{end}}</button>
+</form>
+</li>
+{{end}}
+</ul>
+{{else}}<p>No agents to show.</p>{{end}}
+</section>
+{{end}}
+{{end}}

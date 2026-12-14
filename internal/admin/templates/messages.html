@@ -1,0 +1,28 @@
+{{define "content"}}
+{{with .Data}}
+<p>What the connector kept. A message that nobody was allowed to see shows only why it was not answered.</p>
+<form method="get" action="/matrix/messages" class="filters">
+<label>Chat
+<select name="room"><option value="">All chats</option>
+{{$room := .Room}}{{range .Rooms}}<option value="{{.ID}}"{{if eq .ID $room}} selected{{end}}>{{.Title}}</option>{{end}}
+</select></label>
+<label>State
+<select name="status"><option value="">Any</option>
+{{$status := .Status}}{{range .Statuses}}<option value="{{.}}"{{if eq . $status}} selected{{end}}>{{.}}</option>{{end}}
+</select></label>
+<button type="submit">Show</button>
+</form>
+{{if .Room}}<p>Only the chat {{if .RoomTitle}}{{.RoomTitle}}{{else}}{{.Room}}{{end}}, with the answers of the bot.</p>{{end}}
+{{if .Rows}}
+<ul class="feed">
+{{range .Rows}}
+<li class="msg {{.Direction}}">
+<p class="meta">{{if eq .Direction "in"}}{{if .Name}}{{.Name}}{{else}}{{.Sender}}{{end}}{{else}}The bot{{end}} in <a href="/matrix/rooms/{{.Room | pathseg}}">{{.RoomTitle}}</a>, {{.At | when}} - {{.Status}}{{if .Why}} ({{.Why}}){{end}}</p>
+{{if .Kept}}{{if .Text}}<p class="text">{{.Text}}</p>{{end}}{{if .Media}}<p class="meta">attachment: {{.Media}}</p>{{end}}{{else}}<p class="withheld">(text not kept{{if .Why}}: {{.Why}}{{end}})</p>{{end}}
+</li>
+{{end}}
+</ul>
+{{else}}<p>No messages.</p>{{end}}
+{{if .Older}}<p><a class="button" href="{{.Older}}">Older messages</a></p>{{end}}
+{{end}}
+{{end}}
