@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -34,6 +33,10 @@ const (
 	messageEvents  = "m.room.message"
 	contextNoLimit = "0"
 )
+
+// ErrForeignMedia is the refusal of Download for an mxc address that is malformed or names another
+// server than the bot's own; no request is made. Task 7 maps it to the note foreign_media.
+var ErrForeignMedia = errors.New("matrix: media address is malformed or on another server")
 
 // Error is a refusal of the homeserver that is none of the errors of contract.
 type Error struct {
@@ -67,6 +70,12 @@ func New(cfg config.Matrix) (*Client, error) {
 	mx.DefaultHTTPRetries = httpRetries
 	mx.MaxHTTPBackoff = maxRetryWait
 	return &Client{cfg: cfg, mx: mx}, nil
+}
+
+// serverName is the server part of the bot's user id: the homeserver's name.
+func (c *Client) serverName() string {
+	_, name, _ := strings.Cut(c.cfg.UserID, ":")
+	return name
 }
 
 // SetBackoff sets the wait between two tries of a call that has no Retry-After; the default is
@@ -171,8 +180,8 @@ func (c *Client) Upload(ctx context.Context, data []byte, mime, name string) (st
 // file has more than maxBytes.
 func (c *Client) Download(ctx context.Context, mxc string, maxBytes int64) ([]byte, error) {
 	uri, err := id.ParseContentURI(mxc)
-	if err != nil {
-		return nil, fmt.Errorf("matrix: not an mxc address: %w", err)
+	if err != nil || uri.Homeserver != c.serverName() || uri.FileID == "" || strings.Contains(uri.FileID, "/") {
+		return nil, ErrForeignMedia
 	}
 	resp, err := c.mx.Download(ctx, uri)
 	if err != nil {
@@ -228,9 +237,9 @@ func (c *Client) Join(ctx context.Context, roomID string) error {
 	return c.request(ctx, http.MethodPost, []any{"v3", "join", roomID}, nil, nil, nil, 0)
 }
 
-// Invite invites a user to a room.
+// Invite invites a user to a room. It is not repeated after a 5xx: the caller gets the error.
 func (c *Client) Invite(ctx context.Context, roomID, userID string) error {
-	return c.request(ctx, http.MethodPost, []any{"v3", "rooms", roomID, "invite"}, nil, map[string]string{"user_id": userID}, nil, 0)
+	return c.request(ctx, http.MethodPost, []any{"v3", "rooms", roomID, "invite"}, nil, map[string]string{"user_id": userID}, nil, 1)
 }
 
 // CreateDM makes a direct room with the user, invites the user and lists the room in m.direct. A
@@ -240,7 +249,7 @@ func (c *Client) CreateDM(ctx context.Context, userID string) (string, error) {
 		RoomID string `json:"room_id"`
 	}
 	body := map[string]any{"invite": []string{userID}, "is_direct": true, "preset": directPreset}
-	if err := c.request(ctx, http.MethodPost, []any{"v3", "createRoom"}, nil, body, &out, 0); err != nil {
+	if err := c.request(ctx, http.MethodPost, []any{"v3", "createRoom"}, nil, body, &out, 1); err != nil {
 		return "", err
 	}
 	direct, err := c.direct(ctx)
@@ -347,5 +356,3 @@ func (c *Client) resolveAlias(ctx context.Context, alias string) (string, error)
 	}
 	return out.RoomID, err
 }
-
-var _ = url.PathEscape

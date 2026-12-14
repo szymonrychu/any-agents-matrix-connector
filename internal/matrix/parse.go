@@ -1,11 +1,13 @@
 package matrix
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 )
@@ -43,7 +45,33 @@ type rawEvent struct {
 	Raw      json.RawMessage `json:"-"`
 }
 
+// cleanRaw makes an event storable: Postgres refuses a NUL in text and jsonb and bytes that are
+// not UTF-8, so a \u0000 escape and invalid bytes become U+FFFD. It is the one place every
+// event, and so every body, name, alias and raw event, passes before it reaches the store.
+func cleanRaw(raw []byte) []byte {
+	if utf8.Valid(raw) && !bytes.Contains(raw, []byte(`\u0000`)) {
+		return raw
+	}
+	raw = bytes.ToValidUTF8(raw, []byte("\uFFFD"))
+	out := make([]byte, 0, len(raw))
+	for i := 0; i < len(raw); i++ {
+		if raw[i] != '\\' || i+1 >= len(raw) {
+			out = append(out, raw[i])
+			continue
+		}
+		if i+5 < len(raw) && raw[i+1] == 'u' && string(raw[i+2:i+6]) == "0000" {
+			out = append(out, `\ufffd`...)
+			i += 5
+			continue
+		}
+		out = append(out, raw[i], raw[i+1])
+		i++
+	}
+	return out
+}
+
 func decodeEvent(raw json.RawMessage) (rawEvent, bool) {
+	raw = cleanRaw(raw)
 	var e rawEvent
 	if err := json.Unmarshal(raw, &e); err != nil {
 		return rawEvent{}, false
@@ -110,7 +138,7 @@ func ParseMessage(raw json.RawMessage) (contract.Message, error) {
 	if !ok {
 		return contract.Message{}, ErrNotMessage
 	}
-	m := contract.Message{EventID: e.EventID, RoomID: e.RoomID, Sender: e.Sender, At: e.at(), Raw: raw}
+	m := contract.Message{EventID: e.EventID, RoomID: e.RoomID, Sender: e.Sender, At: e.at(), Raw: e.Raw}
 	if !e.isMessage() || e.replaces() {
 		return m, ErrNotMessage
 	}

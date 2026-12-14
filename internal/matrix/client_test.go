@@ -218,8 +218,14 @@ func TestMedia_UploadDownload(t *testing.T) {
 	if _, err := c.Download(ctx, "mxc://example.com/none", 100); !errors.Is(err, contract.ErrMatrixNotFound) {
 		t.Errorf("unknown media: %v", err)
 	}
-	if _, err := c.Download(ctx, "http://x", 100); err == nil {
-		t.Error("a non-mxc address was accepted")
+	before := len(f.Requests())
+	for _, bad := range []string{"http://x", "mxc://", "mxc://example.com", "mxc://example.com/", "mxc://other.example/abc", "mxc:///abc", "mxc://example.com/a/b"} {
+		if _, err := c.Download(ctx, bad, 100); !errors.Is(err, ErrForeignMedia) {
+			t.Errorf("%q: %v, want ErrForeignMedia", bad, err)
+		}
+	}
+	if len(f.Requests()) != before {
+		t.Error("a request was made for a foreign or malformed address")
 	}
 	if !slices.Contains(f.MediaDownloads(), "abc") {
 		t.Errorf("downloads = %v", f.MediaDownloads())
@@ -291,5 +297,30 @@ func TestClient_CancelledContext(t *testing.T) {
 	defer cancel()
 	if err := c.Typing(ctx, roomA, true); !errors.Is(err, ctx.Err()) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestCreateRoomAndInviteAreNotRepeatedAfter5xx(t *testing.T) {
+	c, f := clientRig(t)
+	f.FailNext("/createRoom", 502, 0)
+	var u *contract.Unavailable
+	if _, err := c.CreateDM(t.Context(), alice); !errors.As(err, &u) {
+		t.Errorf("CreateDM = %v", err)
+	}
+	if len(f.Created()) != 0 {
+		t.Errorf("a second room was made: %d", len(f.Created()))
+	}
+	f.FailNext("/invite", 503, 0)
+	if err := c.Invite(t.Context(), roomA, "@new:example.com"); !errors.As(err, &u) {
+		t.Errorf("Invite = %v", err)
+	}
+	n := 0
+	for _, r := range f.Requests() {
+		if strings.HasSuffix(r.Path, "/invite") || strings.HasSuffix(r.Path, "/createRoom") {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d requests, want 2 (one each)", n)
 	}
 }

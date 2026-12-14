@@ -83,17 +83,18 @@ func rawOrNil(raw []byte) any {
 }
 
 // StoreHistoryEvent stores an event of the room's history as an ignored row of source history,
-// with the reason that says why it is not an order (the policy's refusal, or ReasonHistory). Only
-// ReasonHistory keeps the text and raw event; any refusal reason keeps neither. The row is new only once:
+// with the reason that says why it is not an order (the policy's refusal, or ReasonHistory).
+// keepBody says whether the row keeps its text, media and raw event: the caller passes
+// policy.StoresBody(reason), and always true for ReasonHistory (store cannot import policy). The row is new only once:
 // false means the event was known.
-func StoreHistoryEvent(ctx context.Context, db DB, m Message, reason string) (bool, error) {
+func StoreHistoryEvent(ctx context.Context, db DB, m Message, reason string, keepBody bool) (bool, error) {
 	return InsertInbound(ctx, db, NewInbound{
 		Message:  m,
 		Status:   "ignored",
 		Reason:   reason,
 		Source:   "history",
 		Redacted: reason == ReasonRedacted,
-		NoBody:   reason != ReasonHistory,
+		NoBody:   !keepBody,
 	})
 }
 

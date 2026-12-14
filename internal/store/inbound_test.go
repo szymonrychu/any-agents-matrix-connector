@@ -127,7 +127,7 @@ func TestInsertInbound_WithheldBodyHasNoRaw(t *testing.T) {
 
 func TestStoreHistoryEvent(t *testing.T) {
 	db := storetest.New(t)
-	ok, err := store.StoreHistoryEvent(t.Context(), db, msg("$h1"), store.ReasonHistory)
+	ok, err := store.StoreHistoryEvent(t.Context(), db, msg("$h1"), store.ReasonHistory, true)
 	if err != nil || !ok {
 		t.Fatalf("StoreHistoryEvent = %v, %v", ok, err)
 	}
@@ -135,16 +135,23 @@ func TestStoreHistoryEvent(t *testing.T) {
 	if got.Source != "history" || got.Status != "ignored" || got.Reason == nil || *got.Reason != "history" || got.Body == nil || got.Raw == nil {
 		t.Errorf("row = %+v", got)
 	}
-	if ok, _ := store.StoreHistoryEvent(t.Context(), db, msg("$h1"), store.ReasonHistory); ok {
+	if ok, _ := store.StoreHistoryEvent(t.Context(), db, msg("$h1"), store.ReasonHistory, true); ok {
 		t.Error("a second store of the same event reported it as new")
 	}
-	if _, err := store.StoreHistoryEvent(t.Context(), db, msg("$h2"), "denied: room"); err != nil {
+	if _, err := store.StoreHistoryEvent(t.Context(), db, msg("$h2"), "denied: room", false); err != nil {
 		t.Fatal(err)
 	}
 	if got := rowOf(t, db, "$h2"); got.Body != nil || got.Raw != nil {
 		t.Errorf("a denied history row kept body %v raw %s", got.Body, got.Raw)
 	}
-	if _, err := store.StoreHistoryEvent(t.Context(), db, msg("$h3"), store.ReasonRedacted); err != nil {
+	// A refusal that keeps its text (the caller asks policy.StoresBody) keeps it, as OLD did.
+	if _, err := store.StoreHistoryEvent(t.Context(), db, msg("$h4"), "not_allowed", true); err != nil {
+		t.Fatal(err)
+	}
+	if got := rowOf(t, db, "$h4"); got.Body == nil || got.Raw == nil || got.Reason == nil || *got.Reason != "not_allowed" {
+		t.Errorf("not_allowed history row = %+v", got)
+	}
+	if _, err := store.StoreHistoryEvent(t.Context(), db, msg("$h3"), store.ReasonRedacted, false); err != nil {
 		t.Fatal(err)
 	}
 	if got := rowOf(t, db, "$h3"); got.Body != nil || got.Raw != nil || !got.Redacted {

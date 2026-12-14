@@ -44,8 +44,9 @@ type Event struct {
 	RoomID   string         `json:"room_id,omitempty"`
 	Unsigned map[string]any `json:"unsigned,omitempty"`
 
-	pos int
-	txn string // set when the bot sent the event
+	pos        int
+	txn        string          // set when the bot sent the event
+	rawContent json.RawMessage // served as the content when set, byte for byte
 }
 
 // State returns an event for the state argument of AddRoom.
@@ -120,6 +121,7 @@ type Server struct {
 	emptyPage     bool
 	noContext     bool
 	uploadSize    int64
+	emptyNext     bool
 }
 
 // New starts a server that is stopped when the test ends.
@@ -191,6 +193,16 @@ func (s *Server) PostType(roomID, sender, eventType string, content map[string]a
 	return s.append(s.room(roomID), eventType, sender, content, nil, ts).EventID
 }
 
+// PostRaw puts a message whose content is served exactly as given, for JSON that a Go map cannot
+// hold, like a lone surrogate escape. The content must be valid JSON.
+func (s *Server) PostRaw(roomID, sender, contentJSON string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e := s.append(s.room(roomID), "m.room.message", sender, map[string]any{}, nil, 0)
+	e.rawContent = json.RawMessage(contentJSON)
+	return e.EventID
+}
+
 // PostWithTxn puts a message as if the bot's device had sent it with this transaction id.
 func (s *Server) PostWithTxn(roomID, sender, txn string, content map[string]any) string {
 	s.mu.Lock()
@@ -252,6 +264,9 @@ func (s *Server) LimitTimeline(n int) { s.mu.Lock(); s.timelineLimit = n; s.mu.U
 // EmptyPageNext makes the next /messages answer an empty chunk that still has an end token, as
 // Synapse does when a page holds only filtered out events.
 func (s *Server) EmptyPageNext() { s.mu.Lock(); s.emptyPage = true; s.mu.Unlock() }
+
+// EmptyNextBatchOnce makes the next /sync answer with an empty next_batch.
+func (s *Server) EmptyNextBatchOnce() { s.mu.Lock(); s.emptyNext = true; s.mu.Unlock() }
 
 // OmitContextStart makes /context answer without a start token.
 func (s *Server) OmitContextStart(omit bool) { s.mu.Lock(); s.noContext = omit; s.mu.Unlock() }
@@ -460,6 +475,9 @@ func (s *Server) client(e *Event, withRoomID bool) map[string]any {
 	_ = json.Unmarshal(b, &m)
 	if !withRoomID {
 		delete(m, "room_id")
+	}
+	if e.rawContent != nil {
+		m["content"] = e.rawContent
 	}
 	if e.txn != "" {
 		u, _ := m["unsigned"].(map[string]any)
@@ -1065,7 +1083,13 @@ func (s *Server) sync(w http.ResponseWriter, req *http.Request) {
 		s.mu.Unlock()
 		empty := len(rooms["join"].(map[string]any)) == 0 && len(rooms["invite"].(map[string]any)) == 0 && len(rooms["leave"].(map[string]any)) == 0
 		if !empty || !hasSince || fullState || time.Now().After(deadline) {
-			writeJSON(w, 200, map[string]any{"next_batch": "s" + strconv.Itoa(pos), "rooms": rooms})
+			next := "s" + strconv.Itoa(pos)
+			s.mu.Lock()
+			if s.emptyNext {
+				s.emptyNext, next = false, ""
+			}
+			s.mu.Unlock()
+			writeJSON(w, 200, map[string]any{"next_batch": next, "rooms": rooms})
 			return
 		}
 		select {

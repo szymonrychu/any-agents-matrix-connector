@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -616,5 +617,91 @@ func rule(t *testing.T, r *rig, list, kind, value string) {
 	}
 	if _, err := store.AddRule(t.Context(), r.db, store.AccessRule{List: v.List, Kind: v.Kind, Value: v.Value}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func realPolicy(r *rig, mod ...func(*config.Policy)) {
+	cfg := config.Policy{
+		Identity:           r.s.cfg.Identity,
+		RoomPolicy:         config.RoomPolicy{DefaultPolicy: "deny", GroupTrigger: "mention"},
+		MaxQueuedPerRoom:   20,
+		MediaMentionWindow: 120 * time.Second,
+	}
+	cfg.PuppetPattern = regexp.MustCompile(`^@facebook_(?P<id>[0-9]+):`)
+	for _, m := range mod {
+		m(&cfg)
+	}
+	r.s.in = policy.NewIntake(cfg)
+}
+
+// TestSync_ForeignPostInRoomAllowedThroughAPerson: R31, the room is allowed by a user rule or a
+// Facebook rule, not by a room rule, and the bot works there all the same.
+func TestSync_ForeignPostInRoomAllowedThroughAPerson(t *testing.T) {
+	for name, tc := range map[string]struct{ kind, value string }{
+		"user rule":     {"user", alice},
+		"facebook rule": {"facebook", "1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			realPolicy(r)
+			person := alice
+			if tc.kind == "facebook" {
+				person = "@facebook_1:example.com"
+			}
+			r.f.AddRoom(roomA, []fakesynapse.Event{fakesynapse.State("m.bridge", "x", bridge, map[string]any{"com.beeper.room_type.v2": "dm"})},
+				map[string]string{bot: "Bot", person: "Person"})
+			r.once()
+			r.f.PostWithTxn(roomA, bot, "m1.web", text("typed by a person"))
+			r.once()
+			if r.met.foreign != 0 {
+				t.Fatalf("counted in a room that nobody allowed: %d", r.met.foreign)
+			}
+			rule(t, r, "allow", tc.kind, tc.value)
+			r.f.PostWithTxn(roomA, bot, "m2.web", text("typed by a person"))
+			r.once()
+			if r.met.foreign != 1 {
+				t.Errorf("foreign = %d, want 1", r.met.foreign)
+			}
+		})
+	}
+}
+
+// TestSync_ForeignPostLostAnswerIsOurs: an outbound row that was tried and has no event id yet
+// means a message without a transaction id may be our own send whose answer was lost.
+func TestSync_ForeignPostLostAnswerIsOurs(t *testing.T) {
+	r := newRig(t, roomA)
+	r.start(roomA)
+	exec(t, r, "INSERT INTO outbound (room_id, kind, body, txn_id, status, first_try_at) VALUES ('"+roomA+"', 'agent', 'x', 'kmc-lost', 'pending', now())")
+	r.f.Post(roomA, bot, text("our send, answer lost"))
+	r.once()
+	if r.met.foreign != 0 {
+		t.Errorf("foreign = %d, want 0", r.met.foreign)
+	}
+	exec(t, r, "UPDATE outbound SET first_try_at = NULL")
+	r.f.Post(roomA, bot, text("a person"))
+	r.once()
+	if r.met.foreign != 1 {
+		t.Errorf("foreign = %d, want 1 without an attempted row", r.met.foreign)
+	}
+}
+
+func TestSync_EmptyNextBatchChangesNothing(t *testing.T) {
+	r := newRig(t, roomA)
+	r.start(roomA)
+	before, _ := store.GetSyncState(t.Context(), r.db)
+	r.f.Post(roomA, alice, text("x"))
+	r.f.EmptyNextBatchOnce()
+	err := r.s.Once(t.Context())
+	var u *contract.Unavailable
+	if !errors.As(err, &u) {
+		t.Fatalf("Once = %v, want Unavailable", err)
+	}
+	after, _ := store.GetSyncState(t.Context(), r.db)
+	if *after.NextBatch != *before.NextBatch || len(r.bodies()) != 0 {
+		t.Errorf("state changed: %v %v", *after.NextBatch, r.bodies())
+	}
+	r.once()
+	if got := r.bodies(); !slices.Equal(got, []string{"x"}) {
+		t.Errorf("bodies = %v", got)
 	}
 }

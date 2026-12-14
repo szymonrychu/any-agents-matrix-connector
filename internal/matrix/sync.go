@@ -9,9 +9,11 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
@@ -103,7 +105,12 @@ type Syncer struct {
 	unverifiedLog map[[2]string]bool
 	rooms         map[string]store.Room // read once per room and response
 	newRows       int
+	skipped       atomic.Int64
 }
+
+// Skipped counts the events that were not stored: not parseable, or refused by Postgres for their
+// own data (SQLSTATE class 22 or 23).
+func (s *Syncer) Skipped() int64 { return s.skipped.Load() }
 
 // NewSyncer makes the sync loop. w is rung when a message waits for a turn.
 func NewSyncer(c *Client, p *pgxpool.Pool, in contract.Intake, w contract.Wake, m contract.SyncMetrics) *Syncer {
@@ -180,6 +187,10 @@ func (s *Syncer) Once(ctx context.Context) error {
 	}
 	if err != nil {
 		return err
+	}
+	if resp.NextBatch == "" {
+		s.log.Warn("sync answered without next_batch, nothing applied")
+		return &contract.Unavailable{}
 	}
 	fetched, err := s.fetchStates(ctx, resp.Rooms.Join)
 	if err != nil {
@@ -357,7 +368,7 @@ func (s *Syncer) backfillRoom(ctx context.Context, roomID, token string) ([]rawE
 		if err != nil {
 			return nil, err
 		}
-		events := decodeEvents(page.Events)
+		events := s.decode(page.Events, roomID)
 		count += max(len(events), 1) // an empty page counts too, so the loop ends
 		ids := make([]string, len(events))
 		for i, e := range events {
@@ -471,7 +482,7 @@ func (s *Syncer) applyJoined(ctx context.Context, tx pgx.Tx, roomID string, room
 			return err
 		}
 	}
-	timeline := decodeEvents(room.Timeline.Events)
+	timeline := s.decode(room.Timeline.Events, roomID)
 	if len(timeline) == 0 {
 		return nil
 	}
@@ -494,11 +505,52 @@ func (s *Syncer) applyJoined(ctx context.Context, tx pgx.Tx, roomID string, room
 		timeline = afterJoin(decodeEvents(room.State.Events), timeline, s.cfg.UserID)
 	}
 	for _, e := range append(recovered, timeline...) {
-		if err := s.applyEvent(ctx, tx, roomID, e); err != nil {
+		if err := s.applyOne(ctx, tx, roomID, e); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// applyOne applies an event in a savepoint. An event that Postgres refuses for its own data
+// (SQLSTATE class 22 or 23) is skipped, logged with its id and code and counted, so one odd event
+// never blocks the sync. Any other error ends the transaction.
+func (s *Syncer) applyOne(ctx context.Context, tx pgx.Tx, roomID string, e rawEvent) error {
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	if err := s.applyEvent(ctx, sp, roomID, e); err != nil {
+		_ = sp.Rollback(ctx)
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) && (strings.HasPrefix(pe.Code, "22") || strings.HasPrefix(pe.Code, "23")) {
+			s.skipped.Add(1)
+			s.log.Warn("event not stored, its data is refused", slog.String("room", roomID), slog.String("event", e.EventID), slog.String("sqlstate", pe.Code))
+			return nil
+		}
+		return err
+	}
+	return sp.Commit(ctx)
+}
+
+// decode reads events; one that is not an event is logged (its id and type, when it has them, and
+// its size) and counted.
+func (s *Syncer) decode(raw []json.RawMessage, roomID string) []rawEvent {
+	out := make([]rawEvent, 0, len(raw))
+	for _, r := range raw {
+		if e, ok := decodeEvent(r); ok {
+			out = append(out, e)
+			continue
+		}
+		var peek struct {
+			EventID string `json:"event_id"`
+			Type    string `json:"type"`
+		}
+		_ = json.Unmarshal(r, &peek)
+		s.skipped.Add(1)
+		s.log.Warn("event not parseable", slog.String("room", roomID), slog.String("event", peek.EventID), slog.String("type", peek.Type), slog.Int("bytes", len(r)))
+	}
+	return out
 }
 
 // applyEvent applies one timeline event: a redaction or an edit changes the stored row, a
@@ -535,7 +587,7 @@ func (s *Syncer) applyEvent(ctx context.Context, tx pgx.Tx, roomID string, e raw
 	case errors.Is(err, ErrNotMessage):
 		return nil
 	case own:
-		return s.checkForeign(ctx, tx, roomID, e, m)
+		return s.checkForeign(ctx, tx, roomID, e)
 	case errors.Is(err, ErrRedacted):
 		return s.store(ctx, tx, store.NewInbound{Message: m, Status: "ignored", Reason: store.ReasonRedacted, Redacted: true})
 	case errors.Is(err, ErrUnsupported):
@@ -624,32 +676,32 @@ func (s *Syncer) anonymized(ctx context.Context, tx pgx.Tx, roomID string) (bool
 }
 
 // checkForeign counts a message from the bot's own account that the connector did not send: a
-// person writes as the bot. It counts only in a room the policy lets the bot work in.
-func (s *Syncer) checkForeign(ctx context.Context, tx pgx.Tx, roomID string, e rawEvent, m contract.Message) error {
+// person writes as the bot. A transaction id with the prefix kmc- is ours. Without one the message
+// is ours when an outbound row has its event id, or when the room has an outbound row that was
+// tried and has no event id yet (its answer was lost). It counts only in a room the policy lets
+// agents post in.
+func (s *Syncer) checkForeign(ctx context.Context, tx pgx.Tx, roomID string, e rawEvent) error {
 	if txn, ok := str(e.Unsigned, "transaction_id"); ok {
 		if strings.HasPrefix(txn, ownTxnPrefix) {
 			return nil
 		}
 	} else {
 		var ours bool
-		if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM outbound WHERE event_id = $1)", e.EventID).Scan(&ours); err != nil {
+		err := tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM outbound WHERE event_id = $1)
+			    OR EXISTS (SELECT 1 FROM outbound WHERE room_id = $2 AND event_id IS NULL AND first_try_at IS NOT NULL)`,
+			e.EventID, roomID).Scan(&ours)
+		if err != nil || ours {
 			return err
 		}
-		if ours {
-			return nil
-		}
 	}
-	room, err := s.roomFor(ctx, tx, roomID)
-	if err != nil {
-		return err
-	}
-	verdict, err := s.in.Decide(ctx, tx, room, m)
-	if err != nil {
-		return err
-	}
-	switch r := verdict.Reason; {
-	case r == policy.ReasonPaused, r == policy.NotAllowed, !policy.StoresBody(r):
+	sp, ok := s.in.(contract.SendPolicy)
+	if !ok {
 		return nil
+	}
+	reason, err := sp.AgentMaySend(ctx, tx, roomID)
+	if err != nil || reason != "" {
+		return err
 	}
 	s.log.Warn("a message was sent from the bot's account by somebody else", slog.String("room", roomID), slog.String("event", e.EventID))
 	s.m.ForeignPost()

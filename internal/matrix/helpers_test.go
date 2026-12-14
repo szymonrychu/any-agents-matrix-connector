@@ -85,6 +85,16 @@ func (i *fakeIntake) Decide(_ context.Context, _ pgx.Tx, room store.Room, m cont
 	return contract.Verdict{Status: "new", Mentioned: true}, nil
 }
 
+// AgentMaySend: the bot works in the allowed rooms that are not paused.
+func (i *fakeIntake) AgentMaySend(_ context.Context, _ store.DB, roomID string) (string, error) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if !i.allow[roomID] || i.paused[roomID] {
+		return "room_not_allowed", nil
+	}
+	return "", nil
+}
+
 func (i *fakeIntake) MayJoin(_ context.Context, _ store.DB, room store.Room) (bool, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
