@@ -6,6 +6,7 @@
 
 - `kagent-matrix-connector migrate` creates the database schema; it needs `DATABASE_URL` only.
 - Settings of all components with checks; a missing or wrong one ends the process with exit code 78.
+- Access rules (deny beats allow, display names only deny), mention and alias detection, paused rooms, the send policy for agents, hidden names with pseudonym checks, and the storage of rules, room settings and agent permissions.
 
 ## v0.0.1 - 2026-12-14
 
