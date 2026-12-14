@@ -503,10 +503,13 @@ func (s *Syncer) applyJoined(ctx context.Context, tx pgx.Tx, roomID string, room
 	}
 	skipped, err := s.guard(ctx, tx, "room", roomID, "", func(sp pgx.Tx) error { return store.UpsertRoom(ctx, sp, upsert) })
 	if skipped && upsert.Info != nil {
-		// A name or alias Postgres refuses: drop only those two. Kind, encryption and the rest decide
+		// A name or alias Postgres refuses: leave only those two as stored. Kind, encryption and the rest decide
 		// what is stored and who may act, so they stay.
 		info := *upsert.Info
 		info.Name, info.Alias = "", ""
+		if known { // the stored ones stay, so a rule on the alias keeps matching
+			info.Name, info.Alias = deref(before.Name), deref(before.Alias)
+		}
 		upsert.Info = &info
 		skipped, err = s.guard(ctx, tx, "room", roomID, "", func(sp pgx.Tx) error { return store.UpsertRoom(ctx, sp, upsert) })
 	}
@@ -778,4 +781,11 @@ func (s *Syncer) upsertMembers(ctx context.Context, tx pgx.Tx, roomID string, me
 		}
 	}
 	return nil
+}
+
+func deref(s *string) string {
+	if s == nil {
+		return ""
+	}
+	return *s
 }

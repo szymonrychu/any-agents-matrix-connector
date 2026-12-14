@@ -161,3 +161,24 @@ func TestSync_RefusedRoomNameKeepsEncryption(t *testing.T) {
 		t.Errorf("rows = %v", got)
 	}
 }
+
+// TestSync_RefusedRoomNameKeepsStoredNameAndAlias: when a new name is refused the stored name and
+// alias stay, so a rule on the alias keeps matching.
+func TestSync_RefusedRoomNameKeepsStoredNameAndAlias(t *testing.T) {
+	r := newRig(t, roomA)
+	r.f.AddAlias("#team:example.com", roomA)
+	r.f.AddRoom(roomA, []fakesynapse.Event{
+		fakesynapse.State("m.room.name", "", alice, map[string]any{"name": "Old"}),
+		fakesynapse.State("m.room.canonical_alias", "", alice, map[string]any{"alias": "#team:example.com"}),
+	}, map[string]string{bot: "Bot", alice: "Alice"})
+	r.once()
+	exec(t, r, `CREATE FUNCTION refuse_name() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN IF NEW.name = 'REFUSED' THEN RAISE EXCEPTION 'refused' USING ERRCODE = '22000'; END IF; RETURN NEW; END $$`)
+	exec(t, r, "CREATE TRIGGER refuse_name BEFORE INSERT OR UPDATE ON rooms FOR EACH ROW EXECUTE FUNCTION refuse_name()")
+	r.f.SetState(roomA, "m.room.name", "", map[string]any{"name": "REFUSED"})
+	r.once()
+	room, err := store.RoomByID(t.Context(), r.db, roomA)
+	if err != nil || room.Name == nil || *room.Name != "Old" || room.Alias == nil || *room.Alias != "#team:example.com" {
+		t.Errorf("room = %+v, %v", room, err)
+	}
+}
