@@ -16,6 +16,10 @@ var (
 	ErrNotAccepted = errors.New("kagent: message not accepted, nothing started") // -32004 with reason KAGENT_SEND_NOT_ACCEPTED: send again with the same message id
 	ErrUnavailable = errors.New("kagent: unavailable")
 	ErrRejected    = errors.New("kagent: request rejected")
+	// ErrAnswerTooLarge: kagent's answer is over the size the client reads (10 MiB), also without the
+	// artifacts of the task. It is not ErrUnavailable: the request was taken, and sending again
+	// would start a second turn.
+	ErrAnswerTooLarge = errors.New("kagent: answer too large")
 )
 
 // Errors of Matrix, beside *Unavailable.
