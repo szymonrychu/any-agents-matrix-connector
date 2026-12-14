@@ -45,7 +45,7 @@ var checks = map[string]func(value string) (clean, problem string){
 		if err != nil || re.SubexpIndex("id") < 0 {
 			return v, `must be a regular expression with a group named "id"`
 		}
-		return v, ""
+		return `\A(?:` + v + `)\z`, "" // Identity.FacebookID needs a match of the whole text
 	},
 	"MATRIX_DEFAULT_POLICY": oneOf("deny", "allow"),
 	"MATRIX_GROUP_TRIGGER":  oneOf("mention", "all"),

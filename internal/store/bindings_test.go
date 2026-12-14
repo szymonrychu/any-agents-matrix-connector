@@ -150,6 +150,28 @@ func TestBindings_ReserveFillRelease(t *testing.T) {
 	}
 }
 
+// A session that another room already has cannot fill a reservation; the transaction stays usable.
+func TestFillBinding_SessionOfAnotherRoom(t *testing.T) {
+	ctx, db := t.Context(), storetest.New(t)
+	session := uuid.New()
+	exec(t, db, insertBinding, "!b:example.com", session, "agent", nil, 1)
+	inTx(t, db, func(tx pgx.Tx) error {
+		if _, err := store.ReserveBinding(ctx, tx, room, 10); err != nil {
+			return err
+		}
+		if err := store.FillBinding(ctx, tx, 10, session, "kagent/chat"); !errors.Is(err, store.ErrSessionBound) {
+			t.Errorf("err = %v, want ErrSessionBound", err)
+		}
+		return nil
+	})
+	if b := activeForRoom(t, db, room); b == nil || b.SessionID != nil || b.Agent != nil {
+		t.Errorf("reservation = %+v, want it unchanged", b)
+	}
+	if b := activeForSession(t, db, session); b == nil || b.RoomID != "!b:example.com" {
+		t.Errorf("binding of the session = %+v, want it unchanged", b)
+	}
+}
+
 func TestBindForSend_Outcomes(t *testing.T) {
 	ctx, db := t.Context(), storetest.New(t)
 	s, other, fresh := uuid.New(), uuid.New(), uuid.New()

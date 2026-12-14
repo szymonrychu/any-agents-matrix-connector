@@ -65,12 +65,12 @@ func (i Identity) FacebookID(userID string) string {
 	if !ok || server != own || i.PuppetPattern == nil {
 		return ""
 	}
-	whole := regexp.MustCompile(`\A(?:` + i.PuppetPattern.String() + `)\z`)
-	match := whole.FindStringSubmatch(name + ":")
-	if match == nil {
+	name += ":"
+	match := i.PuppetPattern.FindStringSubmatch(name)
+	if match == nil || match[0] != name {
 		return ""
 	}
-	return match[whole.SubexpIndex("id")]
+	return match[i.PuppetPattern.SubexpIndex("id")]
 }
 
 // RoomPolicy applies where neither a rule nor the settings of the room decide.
@@ -119,9 +119,10 @@ type Kagent struct {
 type Turns struct {
 	Identity
 	InboundLimits
-	MaxNewSessions int           `env:"MATRIX_MAX_NEW_SESSIONS" envDefault:"3" min:"1"`
-	RunTimeout     time.Duration `env:"MATRIX_RUN_TIMEOUT_SECONDS" envDefault:"1800s" min:"60s"`
-	MemoryRule     string        `env:"MATRIX_ROOM_MEMORY_RULE"` // replaces the built-in rule unless empty
+	ReplyChunkChars int           `env:"MATRIX_REPLY_CHUNK_CHARS" envDefault:"4000" min:"100" max:"20000"`
+	MaxNewSessions  int           `env:"MATRIX_MAX_NEW_SESSIONS" envDefault:"3" min:"1"`
+	RunTimeout      time.Duration `env:"MATRIX_RUN_TIMEOUT_SECONDS" envDefault:"1800s" min:"60s"`
+	MemoryRule      string        `env:"MATRIX_ROOM_MEMORY_RULE"` // replaces the built-in rule unless empty
 }
 
 // Tools is the MCP server for the agents.

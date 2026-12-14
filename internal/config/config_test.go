@@ -108,7 +108,7 @@ func TestConfig_Defaults(t *testing.T) {
 			OwnerSubject: "owner-subject",
 			SendTimeout:  90 * time.Second,
 		},
-		Turns: config.Turns{Identity: identity, InboundLimits: limits, MaxNewSessions: 3, RunTimeout: 1800 * time.Second},
+		Turns: config.Turns{Identity: identity, InboundLimits: limits, MaxNewSessions: 3, RunTimeout: 1800 * time.Second, ReplyChunkChars: 4000},
 		Tools: config.Tools{
 			Identity:             identity,
 			RoomPolicy:           policy,
@@ -221,6 +221,7 @@ func TestIdentity_FacebookID(t *testing.T) {
 		{"server that only starts like the own one", pattern, "@facebook_1:example.com.evil.example.com", ""},
 		// The pattern must cover the whole "@localpart:"; a prefix match is not enough.
 		{"loose pattern", `@facebook_(?P<id>[0-9]+)`, "@facebook_1x:example.com", ""},
+		{"only a later alternative covers it", `@facebook_[0-9]|@facebook_(?P<id>[0-9]+):`, "@facebook_1000001:example.com", "1000001"},
 		{"loose pattern in the middle", `facebook_(?P<id>[0-9]+):`, "@xfacebook_1:example.com", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

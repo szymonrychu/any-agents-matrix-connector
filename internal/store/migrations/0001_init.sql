@@ -205,6 +205,7 @@ CREATE TABLE outbound (
 );
 CREATE INDEX outbound_pending_idx ON outbound (id) WHERE status = 'pending';
 CREATE INDEX outbound_room_created_idx ON outbound (room_id, created_at, id);
+CREATE INDEX outbound_event_idx ON outbound (event_id) WHERE event_id IS NOT NULL;
 
 CREATE TABLE sends (
     id           bigserial PRIMARY KEY,
@@ -262,6 +263,7 @@ CREATE TABLE uploads (
     created_at   timestamptz NOT NULL DEFAULT now(),
     expires_at   timestamptz NOT NULL
 );
+CREATE INDEX uploads_expires_idx ON uploads (expires_at);
 
 CREATE TABLE downloads (
     id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -277,6 +279,7 @@ CREATE TABLE downloads (
     created_at   timestamptz NOT NULL DEFAULT now(),
     expires_at   timestamptz NOT NULL
 );
+CREATE INDEX downloads_expires_idx ON downloads (expires_at);
 
 CREATE TABLE attachment_fetches (
     id         bigserial PRIMARY KEY,

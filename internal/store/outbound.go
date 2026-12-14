@@ -62,7 +62,7 @@ func (o NewOutbound) txnPrefix() (string, error) {
 
 // AddOutbound queues one row per chunk and one per file, in that order, and returns their ids.
 // The body of a file row is the file's name. A second call for the same message fails on the
-// unique index of txn_id and adds nothing.
+// unique index of txn_id, adds nothing and aborts the transaction: check first or use a savepoint.
 func AddOutbound(ctx context.Context, tx pgx.Tx, o NewOutbound) ([]int64, error) {
 	prefix, err := o.txnPrefix()
 	if err != nil {

@@ -9,6 +9,6 @@ Non-obvious decisions, newest last. Each entry: date, decision, why.
 - 2026-12-14: `/readyz` never sends the reason of a failure to the caller, only the fixed text `not ready`; the reason belongs in the log.
 - 2026-12-14: `inbound.raw` holds the message text, so a check constraint allows it only beside a body. Whoever withholds or redacts a body must clear `raw` in the same update.
 - 2026-12-14: `runs.request_id`, `runs.message_id` and `questions.message_id` get their value from the database when the row is inserted, so a step repeated after a crash sends the same id to kagent.
-- 2026-12-14: `store.BindForSend` inserts under a savepoint and reads the refusal from the name of the violated index, so a race is refused like the plain case and the transaction stays usable. Renaming `bindings_active_room_idx` or `bindings_active_session_idx` breaks it.
+- 2026-12-14: `store.BindForSend` and `store.FillBinding` write under a savepoint and read the refusal from the name of the violated index, so a race is refused like the plain case and the transaction stays usable. Renaming `bindings_active_room_idx` or `bindings_active_session_idx` breaks it.
 - 2026-12-14: `MATRIX_BRIDGE_BOTS` has no default. The old one named a real server, and this repository is public; a deployment with a bridge has to set it.
 - 2026-12-14: the temporary test Postgres runs under a shell that reads from a pipe held by the test process, so it stops and removes its files also when the process is killed or a crash point ends it.
