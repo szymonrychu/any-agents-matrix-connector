@@ -1,11 +1,17 @@
 package tools_test
 
 import (
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/tools"
 )
 
 const callBody = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"chat_send","arguments":{"text":"x","room_id":"` + roomA + `"}}}`
@@ -152,3 +158,67 @@ func TestIsolation(t *testing.T) {
 type fixture struct{ message, sent, file string }
 
 var _ = store.Put[bool]
+
+// pathModule serves one path of its own and remembers what it saw.
+type pathModule struct {
+	called int
+	caller contract.Caller
+	ok     bool
+	n      int64
+}
+
+func (m *pathModule) Register(_ *mcp.Server, mux *http.ServeMux) {
+	mux.HandleFunc("PUT /files/{token}", func(_ http.ResponseWriter, r *http.Request) {
+		m.called++
+		m.caller, m.ok = contract.CallerFrom(r.Context())
+		m.n, _ = io.Copy(io.Discard, r.Body)
+	})
+}
+
+func TestModulePathsAreAuthenticated(t *testing.T) {
+	w := newWorld(t)
+	session := w.session("good")
+	m := &pathModule{}
+	srv := httptest.NewServer(tools.NewServer(w.auth, m))
+	t.Cleanup(srv.Close)
+	put := func(url, authorization string, body io.Reader) *http.Response {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, url, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if authorization != "" {
+			req.Header.Set("Authorization", authorization)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		return resp
+	}
+	resp := put(srv.URL+"/files/tok", "", strings.NewReader("x"))
+	text, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusUnauthorized || m.called != 0 || !strings.Contains(string(text), "Authorization header") {
+		t.Errorf("no login: status %d, called %d, body %q", resp.StatusCode, m.called, text)
+	}
+	if resp := put(srv.URL+"/nobody/registered", "", strings.NewReader("x")); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("unregistered path without login = %d, want 401", resp.StatusCode)
+	}
+	if resp := put(srv.URL+"/files/tok", "Bearer wrong", strings.NewReader("x")); resp.StatusCode != http.StatusUnauthorized || m.called != 0 {
+		t.Errorf("wrong login: status %d, called %d", resp.StatusCode, m.called)
+	}
+	w.auth.down = true
+	if resp := put(srv.URL+"/files/tok", "Bearer good", strings.NewReader("x")); resp.StatusCode != http.StatusServiceUnavailable || m.called != 0 {
+		t.Errorf("auth down: status %d, called %d", resp.StatusCode, m.called)
+	}
+	w.auth.down = false
+	const size = 25 << 20
+	resp = put(srv.URL+"/files/tok", "Bearer good", io.LimitReader(zeros{}, size))
+	if resp.StatusCode != http.StatusOK || m.called != 1 || !m.ok || m.caller.SessionID != session || m.n != size {
+		t.Errorf("valid login: status %d, called %d, caller ok %v session match %v, body bytes %d", resp.StatusCode, m.called, m.ok, m.caller.SessionID == session, m.n)
+	}
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) { clear(p); return len(p), nil }

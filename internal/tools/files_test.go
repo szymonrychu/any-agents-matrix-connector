@@ -117,7 +117,7 @@ func TestSend_OneTransaction(t *testing.T) {
 		t.Fatalf("sends = %d, outbound = %d: the send is not whole", w.count("sends"), w.count("outbound"))
 	}
 	for range 2 { // a restart, then another pass
-		ob := outbox.New(w.pool, client, allowAll{}, contract.NewWake(), noMetrics{})
+		ob := outbox.New(w.pool, client, allowAll{}, contract.NewWake(), noMetrics{}, "@bot:example.com")
 		if err := ob.Once(t.Context()); err != nil {
 			t.Fatal(err)
 		}

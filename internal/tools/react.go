@@ -58,12 +58,20 @@ func (c *Chat) storeReaction(ctx context.Context, tx pgx.Tx, caller contract.Cal
 		}
 		return sendOut{}, err
 	}
+	out, err := c.storeReactionIn(ctx, tx, caller, in, t, ref)
+	if ref.inbound && !t.bound {
+		err = masked(err, "to")
+	}
+	return out, err
+}
+
+func (c *Chat) storeReactionIn(ctx context.Context, tx pgx.Tx, caller contract.Caller, in reactIn, t target, ref reference) (sendOut, error) {
 	if err := c.admit(ctx, tx, caller, &t); err != nil {
 		return sendOut{}, err
 	}
 	s := store.NewSend{SessionID: caller.SessionID, Agent: caller.Agent.String(), Kind: "reaction", RoomID: t.roomID,
 		Key: &in.Key, ReplyTo: &in.To, RefEventID: &ref.eventID}
-	dup, err := store.DuplicateSend(ctx, tx, s, duplicateSeconds)
+	dup, err := store.DuplicateSend(ctx, tx, s, duplicateSeconds, nil, 0)
 	if err != nil {
 		return sendOut{}, err
 	}

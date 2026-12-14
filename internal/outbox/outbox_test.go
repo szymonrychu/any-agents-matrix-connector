@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/szymonrychu/kagent-matrix-connector/internal/anonymize"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/crash"
@@ -98,7 +99,7 @@ func newRig(t *testing.T, rooms ...string) *rig {
 	c.SetBackoff(time.Millisecond)
 	db := storetest.New(t)
 	r := &rig{t: t, f: f, db: db, pol: &policy{deny: map[string]string{}}, met: &metrics{}, m: &spy{Matrix: c, db: db}, w: contract.NewWake()}
-	r.ob = outbox.New(db, r.m, r.pol, r.w, r.met).WithUserID(bot)
+	r.ob = outbox.New(db, r.m, r.pol, r.w, r.met, bot)
 	return r
 }
 
@@ -320,7 +321,7 @@ func TestOutbox_RestartPostsOnce(t *testing.T) {
 		t.Fatalf("row after the crash = %+v", rows[0])
 	}
 	// A new process posts the same row again, with the same transaction id.
-	r.ob = outbox.New(r.db, r.m, r.pol, r.w, r.met).WithUserID(bot)
+	r.ob = outbox.New(r.db, r.m, r.pol, r.w, r.met, bot)
 	r.once()
 	r.once()
 	if got := r.bodies(roomA); !slices.Equal(got, []string{"once"}) {
@@ -331,12 +332,19 @@ func TestOutbox_RestartPostsOnce(t *testing.T) {
 	}
 }
 
+// ago is a Matrix timestamp (milliseconds) the given time before now.
+func ago(d time.Duration) int64 { return time.Now().Add(-d).UnixMilli() }
+
+func (r *rig) postAt(room, sender, body string, at int64) string {
+	return r.f.PostType(room, sender, "m.room.message", map[string]any{"msgtype": "m.text", "body": body}, at)
+}
+
 func TestOutbox_OlderThan24h(t *testing.T) {
 	r := newRig(t, roomA)
 	r.send(roomA, "the old one")
 	// The post went through, but the answer was lost, and the homeserver has forgotten the txn id.
 	r.exec("UPDATE outbound SET first_try_at = now() - interval '25 hours'")
-	posted := r.f.Post(roomA, bot, map[string]any{"msgtype": "m.text", "body": "the old one"})
+	posted := r.postAt(roomA, bot, "the old one", ago(25*time.Hour-time.Minute))
 	r.f.ForgetTxn()
 	r.once()
 	if got := r.f.Sent(roomA); len(got) != 0 {
@@ -348,18 +356,106 @@ func TestOutbox_OlderThan24h(t *testing.T) {
 	}
 }
 
+func TestOutbox_OlderThan24h_FoundBehindManyNewerMessages(t *testing.T) {
+	r := newRig(t, roomA)
+	r.send(roomA, "the old one")
+	r.exec("UPDATE outbound SET first_try_at = now() - interval '25 hours'")
+	posted := r.postAt(roomA, bot, "the old one", ago(25*time.Hour-time.Minute))
+	for i := range 200 {
+		r.postAt(roomA, alice, fmt.Sprintf("chatter %d", i), ago(time.Hour))
+	}
+	r.f.ForgetTxn()
+	r.once()
+	if got := r.f.Sent(roomA); len(got) != 0 {
+		t.Fatalf("posted again: %+v", got)
+	}
+	if rows := r.rows(); rows[0].Status != "sent" || rows[0].EventID == nil || *rows[0].EventID != posted {
+		t.Errorf("row = %+v, want sent as %s", rows[0], posted)
+	}
+}
+
+func TestOutbox_OlderThan24h_AnIdenticalOlderPostDoesNotCount(t *testing.T) {
+	r := newRig(t, roomA)
+	r.send(roomA, "same text")
+	r.exec("UPDATE outbound SET first_try_at = now() - interval '25 hours'")
+	// The bot said the same thing a day before the first try: not the post of this row.
+	r.postAt(roomA, bot, "same text", ago(60*time.Hour))
+	r.once()
+	if got := r.bodies(roomA); !slices.Equal(got, []string{"same text"}) {
+		t.Errorf("posted = %v: the row was not posted", got)
+	}
+}
+
+func TestOutbox_OlderThan24h_SearchFailureKeepsTheRowPending(t *testing.T) {
+	r := newRig(t, roomA)
+	r.send(roomA, "the old one")
+	r.exec("UPDATE outbound SET first_try_at = now() - interval '25 hours'")
+	r.f.ForgetTxn()
+	for range 5 {
+		r.f.FailNext("/messages", 500, 0)
+	}
+	r.once()
+	if got := r.f.Sent(roomA); len(got) != 0 {
+		t.Fatalf("posted blindly: %+v", got)
+	}
+	if rows := r.rows(); rows[0].Status != "pending" {
+		t.Errorf("row = %+v, want pending", rows[0])
+	}
+	// The homeserver answers again: the row is searched for, not found, and posted.
+	for range 6 {
+		if len(r.f.Sent(roomA)) > 0 {
+			break
+		}
+		r.once()
+	}
+	if got := r.bodies(roomA); !slices.Equal(got, []string{"the old one"}) {
+		t.Errorf("posted = %v", got)
+	}
+}
+
 func TestOutbox_OlderThan24h_NotFoundIsPostedAndTakenEventsAreNot(t *testing.T) {
 	r := newRig(t, roomA)
 	r.send(roomA, "same text")
 	r.send(roomA, "same text two")
 	r.exec("UPDATE outbound SET first_try_at = now() - interval '25 hours'")
 	// An identical message of a person, and one of the bot that another row owns already.
-	r.f.Post(roomA, alice, map[string]any{"msgtype": "m.text", "body": "same text"})
-	owned := r.f.Post(roomA, bot, map[string]any{"msgtype": "m.text", "body": "same text two"})
+	r.postAt(roomA, alice, "same text", ago(time.Hour))
+	owned := r.postAt(roomA, bot, "same text two", ago(time.Hour))
 	r.exec("INSERT INTO outbound (room_id, kind, body, txn_id, status, event_id) VALUES ($1, 'error', 'same text two', 'kmc-r1-error-0', 'sent', $2)", roomA, owned)
 	r.once()
 	if got := r.bodies(roomA); !slices.Equal(got, []string{"same text", "same text two"}) {
 		t.Errorf("posted = %v: neither is the lost post", got)
+	}
+}
+
+func TestOutbox_PausedRoomStillGetsAnAcceptedAnswer(t *testing.T) {
+	r := newRig(t, roomA)
+	r.send(roomA, "the last word")
+	r.pol.deny[roomA] = "room_paused"
+	r.once()
+	if got := r.bodies(roomA); !slices.Equal(got, []string{"the last word"}) {
+		t.Errorf("posted = %v", got)
+	}
+	r.pol.deny[roomA] = "denied: room"
+	r.send(roomA, "second")
+	r.once()
+	if got := r.bodies(roomA); len(got) != 1 {
+		t.Errorf("a deny rule did not refuse: %v", got)
+	}
+}
+
+func TestOutbox_NamesHiddenWhileTheRowWaited(t *testing.T) {
+	r := newRig(t, roomA)
+	text := "ask the " + anonymize.Pseudonym(alice, false) + " about it"
+	id := r.send(roomA, text)
+	r.exec("INSERT INTO room_settings (room_id, anonymize_names) VALUES ($1, true) ON CONFLICT (room_id) DO UPDATE SET anonymize_names = true", roomA)
+	r.once()
+	if got := r.f.Sent(roomA); len(got) != 0 {
+		t.Fatalf("posted: %+v", got)
+	}
+	status, reason, _ := r.sendStatus(id)
+	if status != "refused" || reason == nil || *reason != anonymize.Refusal {
+		t.Errorf("send = %s %v", status, reason)
 	}
 }
 

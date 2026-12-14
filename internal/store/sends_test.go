@@ -60,21 +60,37 @@ func TestRecentSendsCountsAnyStatusInTheWindow(t *testing.T) {
 	}
 }
 
-func TestDuplicateSendNeverMatchesASendWithFiles(t *testing.T) {
+func TestDuplicateSendComparesFiles(t *testing.T) {
 	p := storetest.New(t)
 	session := uuid.New()
 	text := "same"
 	s := store.NewSend{SessionID: session, Kind: "message", RoomID: "!a:x", Text: &text}
 	id, _ := store.InsertSend(t.Context(), p, s)
-	if d, _ := store.DuplicateSend(t.Context(), p, s, 60); d == nil || d.ID != id {
+	if d, _ := store.DuplicateSend(t.Context(), p, s, 60, nil, 0); d == nil || d.ID != id {
 		t.Fatalf("duplicate = %v", d)
 	}
 	if _, err := p.Exec(t.Context(), `INSERT INTO send_files (send_id, position, upload_id, name, mime, msgtype, size, sha256)
 		VALUES ($1, 0, gen_random_uuid(), 'f', 'text/plain', 'm.file', 1, 'x')`, id); err != nil {
 		t.Fatal(err)
 	}
-	if d, _ := store.DuplicateSend(t.Context(), p, s, 60); d != nil {
+	if d, _ := store.DuplicateSend(t.Context(), p, s, 60, nil, 0); d != nil {
 		t.Errorf("a send with files is the duplicate of one without: %v", d)
+	}
+	if d, _ := store.DuplicateSend(t.Context(), p, s, 60, []string{"x"}, 0); d == nil || d.ID != id {
+		t.Errorf("same hashes: %v", d)
+	}
+	if d, _ := store.DuplicateSend(t.Context(), p, s, 60, []string{"x"}, id); d != nil {
+		t.Errorf("the excepted send matched: %v", d)
+	}
+	var upload uuid.UUID
+	if err := p.QueryRow(t.Context(), "SELECT upload_id FROM send_files WHERE send_id = $1", id).Scan(&upload); err != nil {
+		t.Fatal(err)
+	}
+	if d, _ := store.DuplicateSendOfUploads(t.Context(), p, s, 60, []uuid.UUID{upload}); d == nil || d.ID != id {
+		t.Errorf("same uploads: %v", d)
+	}
+	if d, _ := store.DuplicateSendOfUploads(t.Context(), p, s, 60, []uuid.UUID{uuid.New()}); d != nil {
+		t.Errorf("other uploads: %v", d)
 	}
 }
 

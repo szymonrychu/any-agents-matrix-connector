@@ -43,19 +43,38 @@ func RecentSends(ctx context.Context, db DB, session uuid.UUID, seconds int) (in
 }
 
 // DuplicateSend returns the newest queued, sending or sent send of the session from the last
-// seconds with the same room, kind, text and key. A reply target counts only for a reaction,
-// where it is the target. A send with files is never the duplicate of one without.
-func DuplicateSend(ctx context.Context, db DB, s NewSend, seconds int) (*Send, error) {
+// seconds with the same room, kind, text and key, and with files of the same SHA-256 in the same
+// order (none for a send without files). A reply target counts only for a reaction, where it is
+// the target. The send with the id except is not looked at.
+func DuplicateSend(ctx context.Context, db DB, s NewSend, seconds int, fileHashes []string, except int64) (*Send, error) {
+	if fileHashes == nil {
+		fileHashes = []string{}
+	}
 	return maybe[Send](ctx, db, `
 		SELECT * FROM sends
 		WHERE session_id = $1 AND room_id = $2 AND kind = $3
 		  AND text IS NOT DISTINCT FROM $4::text AND key IS NOT DISTINCT FROM $5::text
 		  AND (kind = 'message' OR reply_to IS NOT DISTINCT FROM $6::text)
-		  AND NOT EXISTS (SELECT 1 FROM send_files f WHERE f.send_id = sends.id)
+		  AND COALESCE((SELECT array_agg(f.sha256 ORDER BY f.position) FROM send_files f WHERE f.send_id = sends.id), '{}') = $8::text[]
+		  AND id <> $9
 		  AND status IN ('queued', 'sending', 'sent')
 		  AND created_at > now() - make_interval(secs => $7)
 		ORDER BY id DESC LIMIT 1`,
-		s.SessionID, s.RoomID, s.Kind, s.Text, s.Key, s.ReplyTo, seconds)
+		s.SessionID, s.RoomID, s.Kind, s.Text, s.Key, s.ReplyTo, seconds, fileHashes, except)
+}
+
+// DuplicateSendOfUploads is DuplicateSend for a message that names uploads: the newest send of
+// the session from the last seconds that was made of the same uploads in the same order, with
+// the same room and text. The uploads are used up by then, so they are known by their ids only.
+func DuplicateSendOfUploads(ctx context.Context, db DB, s NewSend, seconds int, uploads []uuid.UUID) (*Send, error) {
+	return maybe[Send](ctx, db, `
+		SELECT * FROM sends
+		WHERE session_id = $1 AND room_id = $2 AND kind = 'message' AND text IS NOT DISTINCT FROM $3::text
+		  AND (SELECT array_agg(f.upload_id ORDER BY f.position) FROM send_files f WHERE f.send_id = sends.id) = $4::uuid[]
+		  AND status IN ('queued', 'sending', 'sent')
+		  AND created_at > now() - make_interval(secs => $5)
+		ORDER BY id DESC LIMIT 1`,
+		s.SessionID, s.RoomID, s.Text, uploads, seconds)
 }
 
 // SendSize is what the hourly chunk cap of a room needs to know about one send.

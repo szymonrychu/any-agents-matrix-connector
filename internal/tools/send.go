@@ -52,11 +52,11 @@ func NewChat(p *pgxpool.Pool, cfg config.Tools, sp contract.SendPolicy, files co
 
 // Register adds the tools.
 func (c *Chat) Register(srv *mcp.Server, _ *http.ServeMux) {
-	mcp.AddTool(srv, &mcp.Tool{Name: "chat_send", Description: sendDescription}, c.send)
-	mcp.AddTool(srv, &mcp.Tool{Name: "chat_react", Description: reactDescription}, c.react)
-	mcp.AddTool(srv, &mcp.Tool{Name: "chat_rooms", Description: roomsDescription}, c.rooms)
-	mcp.AddTool(srv, &mcp.Tool{Name: "chat_notes_get", Description: notesGetDescription}, c.notesGet)
-	mcp.AddTool(srv, &mcp.Tool{Name: "chat_notes_update", Description: notesUpdateDescription}, c.notesUpdate)
+	mcp.AddTool(srv, &mcp.Tool{Name: "chat_send", Description: sendDescription}, Guard("chat_send", c.send))
+	mcp.AddTool(srv, &mcp.Tool{Name: "chat_react", Description: reactDescription}, Guard("chat_react", c.react))
+	mcp.AddTool(srv, &mcp.Tool{Name: "chat_rooms", Description: roomsDescription}, Guard("chat_rooms", c.rooms))
+	mcp.AddTool(srv, &mcp.Tool{Name: "chat_notes_get", Description: notesGetDescription}, Guard("chat_notes_get", c.notesGet))
+	mcp.AddTool(srv, &mcp.Tool{Name: "chat_notes_update", Description: notesUpdateDescription}, Guard("chat_notes_update", c.notesUpdate))
 }
 
 const (
@@ -123,8 +123,28 @@ func caller(ctx context.Context) (contract.Caller, error) {
 	return c, nil
 }
 
-// reference is the event a reference points to.
-type reference struct{ roomID, eventID string }
+// reference is the event a reference points to. inbound is set for a message of a person (m<n>).
+type reference struct {
+	roomID, eventID string
+	inbound         bool
+}
+
+// masked answers every refusal for a message of a person in a room that is not the session's own
+// like an unknown message: a session without a room must not learn from the refusals what
+// exists elsewhere.
+func masked(err error, field string) error {
+	var te *contract.ToolError
+	if errors.As(err, &te) {
+		return unusableReference(field)
+	}
+	return err
+}
+
+// duplicateSend ends the transaction of a send that the session made before: nothing is stored,
+// the answer is the old send.
+type duplicateSend struct{ out sendOut }
+
+func (duplicateSend) Error() string { return "duplicate send" }
 
 // resolve finds what ref points to for the caller: an inbound message of any room (the caller
 // compares the room), or a sent message of the caller's own session. Everything else is the same
@@ -139,7 +159,7 @@ func resolve(ctx context.Context, db store.DB, c contract.Caller, field, ref str
 		if errors.Is(err, pgx.ErrNoRows) {
 			return reference{}, unusableReference(field)
 		}
-		return reference{in.RoomID, in.EventID}, err
+		return reference{in.RoomID, in.EventID, true}, err
 	}
 	s, err := store.SendByID(ctx, db, id)
 	if err != nil {
@@ -148,7 +168,7 @@ func resolve(ctx context.Context, db store.DB, c contract.Caller, field, ref str
 	if s == nil || s.SessionID != c.SessionID || s.Kind != "message" || s.Status != "sent" || s.EventID == nil {
 		return reference{}, unusableReference(field)
 	}
-	return reference{s.RoomID, *s.EventID}, nil
+	return reference{roomID: s.RoomID, eventID: *s.EventID}, nil
 }
 
 // target is the room of a send with what decides it.
@@ -294,6 +314,10 @@ func (c *Chat) send(ctx context.Context, _ *mcp.CallToolRequest, in sendIn) (*mc
 		out, err = c.storeSend(ctx, tx, caller, in, text)
 		return err
 	})
+	var dup duplicateSend
+	if errors.As(err, &dup) {
+		return nil, dup.out, nil
+	}
 	if err != nil {
 		return nil, sendOut{}, c.refused(caller, err)
 	}
@@ -328,6 +352,14 @@ func (c *Chat) storeSend(ctx context.Context, tx pgx.Tx, caller contract.Caller,
 			return sendOut{}, unusableReference("reply_to")
 		}
 	}
+	out, err := c.storeSendIn(ctx, tx, caller, in, text, t, ref)
+	if in.ReplyTo != "" && ref.inbound && !t.bound {
+		err = masked(err, "reply_to")
+	}
+	return out, err
+}
+
+func (c *Chat) storeSendIn(ctx context.Context, tx pgx.Tx, caller contract.Caller, in sendIn, text string, t target, ref reference) (sendOut, error) {
 	if err := c.admit(ctx, tx, caller, &t); err != nil {
 		return sendOut{}, err
 	}
@@ -343,15 +375,26 @@ func (c *Chat) storeSend(ctx context.Context, tx pgx.Tx, caller contract.Caller,
 	if in.ReplyTo != "" {
 		s.ReplyTo, s.RefEventID = &in.ReplyTo, &ref.eventID
 	}
-	if len(in.FileIDs) == 0 {
-		dup, err := store.DuplicateSend(ctx, tx, s, duplicateSeconds)
-		if err != nil || dup != nil {
-			if dup != nil {
-				c.log.Info("duplicate send", slog.String("session", caller.SessionID.String()), slog.Int64("send", dup.ID))
-				return sendOut{ID: "s" + strconv.FormatInt(dup.ID, 10), Status: dup.Status}, nil
-			}
-			return sendOut{}, err
+	var uploads []uuid.UUID
+	for _, id := range in.FileIDs {
+		if u, err := uuid.Parse(id); err == nil {
+			uploads = append(uploads, u)
 		}
+	}
+	var dup *store.Send
+	var err error
+	if len(uploads) == len(in.FileIDs) {
+		if len(uploads) == 0 {
+			dup, err = store.DuplicateSend(ctx, tx, s, duplicateSeconds, nil, 0)
+		} else {
+			dup, err = store.DuplicateSendOfUploads(ctx, tx, s, duplicateSeconds, uploads)
+		}
+	}
+	if err != nil {
+		return sendOut{}, err
+	}
+	if dup != nil {
+		return sendOut{}, c.duplicate(caller, dup)
 	}
 	pieces := chunks.Split(text, c.cfg.ReplyChunkChars)
 	if err := c.limits(ctx, tx, caller, t.roomID, max(1, len(pieces)+len(in.FileIDs))); err != nil {
@@ -365,6 +408,16 @@ func (c *Chat) storeSend(ctx context.Context, tx pgx.Tx, caller contract.Caller,
 	if len(in.FileIDs) > 0 {
 		if sendFiles, err = c.claim(ctx, tx, caller, t, id, in.FileIDs); err != nil {
 			return sendOut{}, err
+		}
+		// The same file sent again, as a new upload: the same send, and the upload stays unused.
+		hashes := make([]string, len(sendFiles))
+		for n, f := range sendFiles {
+			hashes[n] = f.SHA256
+		}
+		if dup, err := store.DuplicateSend(ctx, tx, s, duplicateSeconds, hashes, id); err != nil {
+			return sendOut{}, err
+		} else if dup != nil {
+			return sendOut{}, c.duplicate(caller, dup)
 		}
 	}
 	if err := bind(ctx, tx, caller, t, id); err != nil {
@@ -381,6 +434,12 @@ func (c *Chat) storeSend(ctx context.Context, tx pgx.Tx, caller contract.Caller,
 	}
 	c.log.Info("send queued", slog.String("session", caller.SessionID.String()), slog.Int64("send", id), slog.Int("chunks", len(pieces)), slog.Int("files", len(sendFiles)))
 	return sendOut{ID: "s" + strconv.FormatInt(id, 10), Status: "queued"}, nil
+}
+
+// duplicate is the error that ends the transaction with the answer of the earlier send.
+func (c *Chat) duplicate(caller contract.Caller, dup *store.Send) error {
+	c.log.Info("duplicate send", slog.String("session", caller.SessionID.String()), slog.Int64("send", dup.ID))
+	return duplicateSend{sendOut{ID: "s" + strconv.FormatInt(dup.ID, 10), Status: dup.Status}}
 }
 
 // claim takes the uploads of the caller for the send. In a room with hidden names a file name
