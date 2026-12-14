@@ -593,3 +593,43 @@ func TestNew_RejectsOtherAddresses(t *testing.T) {
 		}
 	}
 }
+
+func TestFollow_BigEventOnStream(t *testing.T) {
+	srv, c, _ := fake(t)
+	srv.OnTurn(func(tn fakekagent.Turn) {
+		tn.Say(strings.Repeat("x", 9<<20)) // the first event of the stream holds the whole text
+		tn.Hang()
+	})
+	session := newSession(t, c)
+	task, _ := c.Send(t.Context(), agent, session, "m-1", "hello")
+	done := make(chan contract.Task, 1)
+	go func() {
+		got, err := c.Follow(t.Context(), agent, task.ID)
+		if err != nil {
+			t.Error(err)
+		}
+		done <- got
+	}()
+	waitFor(t, "the stream", func() bool { return calls(srv, "SubscribeToTask") > 0 })
+	time.Sleep(200 * time.Millisecond)
+	if err := c.Cancel(t.Context(), agent, task.ID); err != nil {
+		t.Fatal(err)
+	}
+	// The stream carries the end; a lost stream would leave Follow waiting for the fake clock.
+	select {
+	case got := <-done:
+		if got.State != contract.TaskCanceled {
+			t.Fatalf("Follow = %+v", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Follow did not read the stream with a 9 MB event")
+	}
+}
+
+func TestErrors_NeverCarryTheAnswer(t *testing.T) {
+	s := newStub(t, 200, []byte(`{"jsonrpc":"2.0","id":"1","result":{"task":{"id":"t","secret":"FILE-CONTENT-MARKER"},"other":"FILE-CONTENT-MARKER"}}`))
+	_, err := newClient(t, s.URL).Send(t.Context(), agent, uuid.New(), "m-1", "hello")
+	if !errors.Is(err, contract.ErrUnavailable) || strings.Contains(err.Error(), "FILE-CONTENT-MARKER") {
+		t.Fatalf("err = %v", err)
+	}
+}

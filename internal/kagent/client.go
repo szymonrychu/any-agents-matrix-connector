@@ -3,19 +3,20 @@
 package kagent
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/a2aproject/a2a-go/v2/a2a"
+	"github.com/a2aproject/a2a-go/v2/a2aclient"
+	"github.com/a2aproject/a2a-go/v2/errordetails"
 	"github.com/google/uuid"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -28,17 +29,12 @@ import (
 )
 
 const (
-	a2aVersion = "1.0"
-	hitlURI    = "https://kagent.dev/extensions/hitl/v1"
+	hitlURI = "https://kagent.dev/extensions/hitl/v1"
 
 	// pollInterval is how often Follow asks for the task when it has no stream.
 	pollInterval = 3 * time.Second
 	// callTimeout bounds every call but Send, Answer, Decline (KAGENT_SEND_TIMEOUT) and Follow's stream.
 	callTimeout = 30 * time.Second
-	// maxBody caps one answer; a task can hold a file as base64.
-	maxBody = 64 << 20
-	// maxEvent caps one SSE line (the A2A SDK allows 10 MB).
-	maxEvent = 16 << 20
 )
 
 var _ contract.Kagent = (*Client)(nil)
@@ -83,6 +79,8 @@ type Client struct {
 	agents   apiv1.AgentServiceClient
 	identity apiv1.AgentIdentityServiceClient
 	clock    Clock
+	mu       sync.Mutex
+	a2a      map[contract.AgentRef]*a2aclient.Client
 }
 
 // New returns a client for cfg.URL. It does not connect yet.
@@ -112,6 +110,7 @@ func New(cfg config.Kagent, opts ...Option) (*Client, error) {
 		agents:   apiv1.NewAgentServiceClient(conn),
 		identity: apiv1.NewAgentIdentityServiceClient(conn),
 		clock:    realClock{},
+		a2a:      map[contract.AgentRef]*a2aclient.Client{},
 	}
 	for _, o := range opts {
 		o(c)
@@ -121,6 +120,11 @@ func New(cfg config.Kagent, opts ...Option) (*Client, error) {
 
 // Close releases the connections.
 func (c *Client) Close() error {
+	c.mu.Lock()
+	for _, cl := range c.a2a {
+		_ = cl.Destroy()
+	}
+	c.mu.Unlock()
 	c.hc.CloseIdleConnections()
 	return c.conn.Close()
 }
@@ -147,17 +151,6 @@ func (c *Client) withTimeout(ctx context.Context, d time.Duration) (context.Cont
 	}
 }
 
-// transportErr turns an error of the transport into ErrUnavailable, unless the caller ended it.
-func transportErr(ctx context.Context, err error) error {
-	if errors.Is(context.Cause(ctx), errTimeout) {
-		return fmt.Errorf("%w: no answer in time", contract.ErrUnavailable)
-	}
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
-	return fmt.Errorf("%w: %v", contract.ErrUnavailable, err)
-}
-
 // ownerCtx adds the owner login to the outgoing gRPC metadata.
 func (c *Client) ownerCtx(ctx context.Context) context.Context {
 	token := OwnerToken(c.cfg.OwnerIssuer, c.cfg.OwnerSubject, c.clock.Now())
@@ -166,42 +159,16 @@ func (c *Client) ownerCtx(ctx context.Context) context.Context {
 
 // ---- A2A ----
 
-type wirePart struct {
-	Text string `json:"text"`
-}
-
-type wireMessage struct {
-	MessageID  string         `json:"messageId"`
-	Role       string         `json:"role"`
-	TaskID     string         `json:"taskId,omitempty"`
-	ContextID  string         `json:"contextId,omitempty"`
-	Parts      []wirePart     `json:"parts"`
-	Extensions []string       `json:"extensions,omitempty"`
-	Metadata   map[string]any `json:"metadata,omitempty"`
-}
-
-type wireTask struct {
-	ID        string `json:"id"`
-	ContextID string `json:"contextId"`
-	Status    struct {
-		State     string `json:"state"`
-		Timestamp string `json:"timestamp"`
-		Message   *struct {
-			Metadata map[string]json.RawMessage `json:"metadata"`
-		} `json:"message"`
-	} `json:"status"`
-}
-
-var states = map[string]contract.TaskState{
-	"TASK_STATE_SUBMITTED":      contract.TaskSubmitted,
-	"TASK_STATE_WORKING":        contract.TaskWorking,
-	"TASK_STATE_INPUT_REQUIRED": contract.TaskInputRequired,
-	"TASK_STATE_COMPLETED":      contract.TaskCompleted,
-	"TASK_STATE_FAILED":         contract.TaskFailed,
-	"TASK_STATE_CANCELED":       contract.TaskCanceled,
-	"TASK_STATE_REJECTED":       contract.TaskRejected,
+var states = map[a2a.TaskState]contract.TaskState{
+	a2a.TaskStateSubmitted:     contract.TaskSubmitted,
+	a2a.TaskStateWorking:       contract.TaskWorking,
+	a2a.TaskStateInputRequired: contract.TaskInputRequired,
+	a2a.TaskStateCompleted:     contract.TaskCompleted,
+	a2a.TaskStateFailed:        contract.TaskFailed,
+	a2a.TaskStateCanceled:      contract.TaskCanceled,
+	a2a.TaskStateRejected:      contract.TaskRejected,
 	// The connector cannot log anyone in on behalf of a task; the turn ends here.
-	"TASK_STATE_AUTH_REQUIRED": contract.TaskFailed,
+	a2a.TaskStateAuthRequired: contract.TaskFailed,
 }
 
 // settled says that Follow can stop: the task ended or waits for an answer.
@@ -218,7 +185,7 @@ func live(s contract.TaskState) bool {
 	return s == contract.TaskSubmitted || s == contract.TaskWorking || s == contract.TaskInputRequired
 }
 
-func (w *wireTask) task() (contract.Task, error) {
+func toTask(w *a2a.Task) (contract.Task, error) {
 	state, ok := states[w.Status.State]
 	if !ok {
 		return contract.Task{}, fmt.Errorf("%w: unknown task state %q", contract.ErrUnavailable, w.Status.State)
@@ -227,9 +194,11 @@ func (w *wireTask) task() (contract.Task, error) {
 	if err != nil {
 		return contract.Task{}, fmt.Errorf("%w: task %q has no session id", contract.ErrUnavailable, w.ID)
 	}
-	t := contract.Task{ID: w.ID, SessionID: sid, State: state}
+	t := contract.Task{ID: string(w.ID), SessionID: sid, State: state}
 	if state == contract.TaskInputRequired && w.Status.Message != nil {
-		t.Ask = parseAsk(w.Status.Message.Metadata[hitlURI])
+		if raw, err := json.Marshal(w.Status.Message.Metadata[hitlURI]); err == nil {
+			t.Ask = parseAsk(raw)
+		}
 	}
 	return t, nil
 }
@@ -268,104 +237,117 @@ func parseAsk(raw json.RawMessage) *contract.Ask {
 	return nil
 }
 
-type rpcEnvelope struct {
-	Result json.RawMessage `json:"result"`
-	Error  *rpcError       `json:"error"`
+// a2aErr maps an error of the SDK to the errors of contract.Kagent. Text of an error that is not
+// the server's own error is left out: the SDK can put the answer, which may hold a file, into it.
+func (c *Client) a2aErr(ctx context.Context, err error) error {
+	if errors.Is(context.Cause(ctx), errTimeout) {
+		return fmt.Errorf("%w: no answer in time", contract.ErrUnavailable)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var ae *a2a.Error
+	if errors.As(err, &ae) {
+		var base error
+		switch {
+		case errors.Is(err, a2a.ErrTaskNotFound):
+			base = contract.ErrNotFound
+		case errors.Is(err, a2a.ErrUnsupportedOperation):
+			base = contract.ErrBusy
+			if errorInfoReason(ae) == reasonNotAccepted {
+				base = contract.ErrNotAccepted
+			}
+		case errors.Is(err, a2a.ErrInternalError), errors.Is(err, a2a.ErrServerError):
+			base = contract.ErrUnavailable
+		default: // wrong agent, login refused, bad request, unsupported version
+			base = contract.ErrRejected
+		}
+		return fmt.Errorf("%w: %s", base, ae.Message)
+	}
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return fmt.Errorf("%w: %v", contract.ErrUnavailable, ue)
+	}
+	return fmt.Errorf("%w: unreadable answer", contract.ErrUnavailable)
 }
 
-func (c *Client) newRequest(ctx context.Context, a contract.AgentRef, method string, params any) (*http.Request, error) {
-	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": uuid.NewString(), "method": method, "params": params})
+// reasonNotAccepted is in error.data[0].metadata.reason; error.data[0].reason alone says
+// UNSUPPORTED_OPERATION for both kinds of -32004.
+const reasonNotAccepted = "KAGENT_SEND_NOT_ACCEPTED"
+
+func errorInfoReason(e *a2a.Error) string {
+	for _, d := range e.TypedDetails {
+		if d.TypeURL != errordetails.ErrorInfoType {
+			continue
+		}
+		if m, ok := d.Value["metadata"].(map[string]string); ok {
+			return m["reason"]
+		}
+	}
+	return ""
+}
+
+// client returns the SDK client of an agent: JSON-RPC at /agents/<ns>/<name>, protocol 1.0, over
+// the http.Client without a total timeout.
+func (c *Client) client(ctx context.Context, a contract.AgentRef) (*a2aclient.Client, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if cl := c.a2a[a]; cl != nil {
+		return cl, nil
+	}
+	cl, err := a2aclient.NewFromEndpoints(ctx,
+		[]*a2a.AgentInterface{a2a.NewAgentInterface(c.base+"/agents/"+a.Namespace+"/"+a.Name, a2a.TransportProtocolJSONRPC)},
+		a2aclient.WithDefaultsDisabled(), a2aclient.WithJSONRPCTransport(c.hc))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %v", contract.ErrUnavailable, err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/agents/"+a.Namespace+"/"+a.Name, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+OwnerToken(c.cfg.OwnerIssuer, c.cfg.OwnerSubject, c.clock.Now()))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("A2A-Version", a2aVersion)
-	req.Header.Set("A2A-Extensions", hitlURI)
-	return req, nil
+	c.a2a[a] = cl
+	return cl, nil
 }
 
-// decode reads the answer of a call. Anything that is not a JSON-RPC answer, including the empty
-// 200 of kagent's catch-all, is ErrUnavailable.
-func decode(status int, data []byte, out any) error {
-	switch {
-	case status >= 500:
-		return fmt.Errorf("%w: HTTP %d", contract.ErrUnavailable, status)
-	case status == http.StatusUnauthorized || status == http.StatusForbidden:
-		return fmt.Errorf("%w: HTTP %d, login refused", contract.ErrRejected, status)
-	case status != http.StatusOK:
-		return fmt.Errorf("%w: HTTP %d", contract.ErrRejected, status)
-	case len(bytes.TrimSpace(data)) == 0:
-		return fmt.Errorf("%w: empty answer", contract.ErrUnavailable)
-	}
-	var env rpcEnvelope
-	if err := json.Unmarshal(data, &env); err != nil {
-		return fmt.Errorf("%w: answer is not JSON-RPC", contract.ErrUnavailable)
-	}
-	if env.Error != nil {
-		return env.Error.err()
-	}
-	if len(env.Result) == 0 {
-		return fmt.Errorf("%w: answer has no result", contract.ErrUnavailable)
-	}
-	if err := json.Unmarshal(env.Result, out); err != nil {
-		return fmt.Errorf("%w: unreadable result", contract.ErrUnavailable)
-	}
-	return nil
+// callCtx adds the owner login and the hitl extension to a call; the SDK adds A2A-Version.
+func (c *Client) callCtx(ctx context.Context) context.Context {
+	return a2aclient.AttachServiceParams(ctx, a2aclient.ServiceParams{
+		"Authorization":        {"Bearer " + OwnerToken(c.cfg.OwnerIssuer, c.cfg.OwnerSubject, c.clock.Now())},
+		a2a.SvcParamExtensions: {hitlURI},
+	})
 }
 
-func (c *Client) rpc(ctx context.Context, a contract.AgentRef, method string, params, out any, timeout time.Duration) error {
+// call runs f against the SDK client of the agent, under the timeout.
+func call[T any](c *Client, ctx context.Context, a contract.AgentRef, timeout time.Duration, f func(context.Context, *a2aclient.Client) (T, error)) (T, error) {
+	var zero T
 	ctx, done := c.withTimeout(ctx, timeout)
 	defer done()
-	req, err := c.newRequest(ctx, a, method, params)
+	cl, err := c.client(ctx, a)
 	if err != nil {
-		return err
+		return zero, err
 	}
-	resp, err := c.hc.Do(req)
+	v, err := f(c.callCtx(ctx), cl)
 	if err != nil {
-		return transportErr(ctx, err)
+		return zero, c.a2aErr(ctx, err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
-	if err != nil {
-		return transportErr(ctx, err)
-	}
-	return decode(resp.StatusCode, data, out)
+	return v, nil
 }
 
-func (c *Client) taskCall(ctx context.Context, a contract.AgentRef, method string, params any, wrapped bool, timeout time.Duration) (contract.Task, error) {
-	var w wireTask
-	if wrapped { // SendMessage wraps the task in result.task
-		var res struct {
-			Task *wireTask `json:"task"`
-		}
-		if err := c.rpc(ctx, a, method, params, &res, timeout); err != nil {
-			return contract.Task{}, err
-		}
-		if res.Task == nil {
-			return contract.Task{}, fmt.Errorf("%w: answer holds no task", contract.ErrUnavailable)
-		}
-		w = *res.Task
-	} else if err := c.rpc(ctx, a, method, params, &w, timeout); err != nil {
+func (c *Client) sendMessage(ctx context.Context, a contract.AgentRef, m *a2a.Message) (contract.Task, error) {
+	// The send waits for a free worker for up to KAGENT_SEND_TIMEOUT; kagent answers after about 60 s.
+	res, err := call(c, ctx, a, c.cfg.SendTimeout, func(ctx context.Context, cl *a2aclient.Client) (a2a.SendMessageResult, error) {
+		return cl.SendMessage(ctx, &a2a.SendMessageRequest{Message: m, Config: &a2a.SendMessageConfig{ReturnImmediately: true}})
+	})
+	if err != nil {
 		return contract.Task{}, err
 	}
-	return w.task()
-}
-
-func (c *Client) sendMessage(ctx context.Context, a contract.AgentRef, m wireMessage) (contract.Task, error) {
-	params := map[string]any{"message": m, "configuration": map[string]any{"returnImmediately": true}}
-	// The send waits for a free worker for up to KAGENT_SEND_TIMEOUT; kagent answers after about 60 s.
-	return c.taskCall(ctx, a, "SendMessage", params, true, c.cfg.SendTimeout)
+	task, ok := res.(*a2a.Task)
+	if !ok {
+		return contract.Task{}, fmt.Errorf("%w: answer holds no task", contract.ErrUnavailable)
+	}
+	return toTask(task)
 }
 
 // Send starts a turn. The same messageID never starts a second turn.
 func (c *Client) Send(ctx context.Context, a contract.AgentRef, session uuid.UUID, messageID, text string) (contract.Task, error) {
-	return c.sendMessage(ctx, a, wireMessage{
-		MessageID: messageID, Role: "ROLE_USER", ContextID: session.String(), Parts: []wirePart{{Text: text}},
+	return c.sendMessage(ctx, a, &a2a.Message{
+		ID: messageID, Role: a2a.MessageRoleUser, ContextID: session.String(), Parts: a2a.ContentParts{a2a.NewTextPart(text)},
 	})
 }
 
@@ -380,7 +362,7 @@ func (c *Client) Answer(ctx context.Context, a contract.AgentRef, t contract.Tas
 		wire[i] = map[string][]string{"answer": ans}
 		text = append(text, ans...)
 	}
-	return c.sendMessage(ctx, a, c.hitlMessage(t, messageID, strings.Join(text, ", "), map[string]any{
+	return c.sendMessage(ctx, a, hitlMessage(t, messageID, strings.Join(text, ", "), map[string]any{
 		"type": "ask_user_response", "id": t.Ask.ID, "answers": wire,
 	}))
 }
@@ -402,46 +384,51 @@ func (c *Client) Decline(ctx context.Context, a contract.AgentRef, t contract.Ta
 	if text == "" {
 		text = "declined"
 	}
-	return c.sendMessage(ctx, a, c.hitlMessage(t, messageID, text, map[string]any{
+	return c.sendMessage(ctx, a, hitlMessage(t, messageID, text, map[string]any{
 		"type": "tool_approval_response", "approvals": decisions,
 	}))
 }
 
-func (c *Client) hitlMessage(t contract.Task, messageID, text string, payload map[string]any) wireMessage {
-	return wireMessage{
-		MessageID: messageID, Role: "ROLE_USER", TaskID: t.ID, ContextID: t.SessionID.String(),
-		Parts: []wirePart{{Text: text}}, Extensions: []string{hitlURI}, Metadata: map[string]any{hitlURI: payload},
+func hitlMessage(t contract.Task, messageID, text string, payload map[string]any) *a2a.Message {
+	return &a2a.Message{
+		ID: messageID, Role: a2a.MessageRoleUser, TaskID: a2a.TaskID(t.ID), ContextID: t.SessionID.String(),
+		Parts: a2a.ContentParts{a2a.NewTextPart(text)}, Extensions: []string{hitlURI}, Metadata: map[string]any{hitlURI: payload},
 	}
 }
 
 // GetTask returns the stored state of a task.
 func (c *Client) GetTask(ctx context.Context, a contract.AgentRef, taskID string) (contract.Task, error) {
-	return c.taskCall(ctx, a, "GetTask", map[string]any{"id": taskID, "historyLength": 0}, false, callTimeout)
+	zero := 0
+	task, err := call(c, ctx, a, callTimeout, func(ctx context.Context, cl *a2aclient.Client) (*a2a.Task, error) {
+		return cl.GetTask(ctx, &a2a.GetTaskRequest{ID: a2a.TaskID(taskID), HistoryLength: &zero})
+	})
+	if err != nil {
+		return contract.Task{}, err
+	}
+	return toTask(task)
 }
 
 // ActiveTask returns the newest task of the session that still runs or waits.
 func (c *Client) ActiveTask(ctx context.Context, a contract.AgentRef, session uuid.UUID) (contract.Task, bool, error) {
-	var best *wireTask
+	var best *a2a.Task
 	var bestAt time.Time
 	token := ""
+	zero := 0
 	for page := 0; page < 50; page++ {
-		params := map[string]any{"contextId": session.String(), "pageSize": 100, "historyLength": 0}
-		if token != "" {
-			params["pageToken"] = token
-		}
-		var res struct {
-			Tasks         []wireTask `json:"tasks"`
-			NextPageToken string     `json:"nextPageToken"`
-		}
-		if err := c.rpc(ctx, a, "ListTasks", params, &res, callTimeout); err != nil {
+		res, err := call(c, ctx, a, callTimeout, func(ctx context.Context, cl *a2aclient.Client) (*a2a.ListTasksResponse, error) {
+			return cl.ListTasks(ctx, &a2a.ListTasksRequest{ContextID: session.String(), PageSize: 100, PageToken: token, HistoryLength: &zero})
+		})
+		if err != nil {
 			return contract.Task{}, false, err
 		}
-		for i := range res.Tasks {
-			w := &res.Tasks[i]
+		for _, w := range res.Tasks {
 			if !live(states[w.Status.State]) {
 				continue
 			}
-			at, _ := time.Parse(time.RFC3339Nano, w.Status.Timestamp)
+			var at time.Time
+			if w.Status.Timestamp != nil {
+				at = *w.Status.Timestamp
+			}
 			if best == nil || at.After(bestAt) {
 				best, bestAt = w, at
 			}
@@ -454,14 +441,16 @@ func (c *Client) ActiveTask(ctx context.Context, a contract.AgentRef, session uu
 	if best == nil {
 		return contract.Task{}, false, nil
 	}
-	t, err := best.task()
+	t, err := toTask(best)
 	return t, err == nil, err
 }
 
 // Cancel stops the turn of a task. A second cancel is harmless.
 func (c *Client) Cancel(ctx context.Context, a contract.AgentRef, taskID string) error {
-	var w wireTask
-	return c.rpc(ctx, a, "CancelTask", map[string]any{"id": taskID}, &w, callTimeout)
+	_, err := call(c, ctx, a, callTimeout, func(ctx context.Context, cl *a2aclient.Client) (*a2a.Task, error) {
+		return cl.CancelTask(ctx, &a2a.CancelTaskRequest{ID: a2a.TaskID(taskID)})
+	})
+	return err
 }
 
 // Follow returns when the task is in a final state or waits for an answer. It reads the stream of
@@ -507,64 +496,28 @@ func (c *Client) sleep(ctx context.Context, d time.Duration) error {
 }
 
 // stream reads SubscribeToTask until it ends. It says whether it saw a task that ended or waits.
+// The events are looked at and dropped; their content is not kept or logged.
 func (c *Client) stream(ctx context.Context, a contract.AgentRef, taskID string) bool {
-	req, err := c.newRequest(ctx, a, "SubscribeToTask", map[string]any{"id": taskID})
+	cl, err := c.client(ctx, a)
 	if err != nil {
 		return false
 	}
-	req.Header.Set("Accept", "text/event-stream")
-	resp, err := c.hc.Do(req)
-	if err != nil {
-		return false
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK || !strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
-		return false
-	}
-	r := bufio.NewReaderSize(resp.Body, 64<<10)
-	for {
-		line, err := readLine(r)
+	for ev, err := range cl.SubscribeToTask(c.callCtx(ctx), &a2a.SubscribeToTaskRequest{ID: a2a.TaskID(taskID)}) {
 		if err != nil {
 			return false
 		}
-		data, ok := strings.CutPrefix(line, "data:")
-		if !ok {
-			continue
+		var state a2a.TaskState
+		switch e := ev.(type) {
+		case *a2a.Task:
+			state = e.Status.State
+		case *a2a.TaskStatusUpdateEvent:
+			state = e.Status.State
 		}
-		var ev struct {
-			Result struct {
-				Task         *wireTask `json:"task"`
-				StatusUpdate *wireTask `json:"statusUpdate"`
-			} `json:"result"`
-			Error *rpcError `json:"error"`
-		}
-		if json.Unmarshal([]byte(strings.TrimSpace(data)), &ev) != nil || ev.Error != nil {
-			return false
-		}
-		for _, w := range []*wireTask{ev.Result.Task, ev.Result.StatusUpdate} {
-			if w != nil && settled(states[w.Status.State]) {
-				return true
-			}
+		if settled(states[state]) {
+			return true
 		}
 	}
-}
-
-// readLine reads one line of at most maxEvent bytes.
-func readLine(r *bufio.Reader) (string, error) {
-	var sb strings.Builder
-	for {
-		chunk, isPrefix, err := r.ReadLine()
-		if err != nil {
-			return "", err
-		}
-		sb.Write(chunk)
-		if sb.Len() > maxEvent {
-			return "", errors.New("event too large")
-		}
-		if !isPrefix {
-			return sb.String(), nil
-		}
-	}
+	return false
 }
 
 // ---- gRPC ----
