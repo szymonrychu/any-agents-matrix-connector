@@ -1,0 +1,66 @@
+[tools]
+go = "1.27.4"
+goreleaser = "2.20.4"
+helm = "3.19.0"
+"aqua:anchore/syft" = "1.57.2"
+golangci-lint = "2.15.0"
+gitleaks = "8.30.1"
+"go:github.com/google/go-licenses/v2" = "2.0.1"
+# Real server for the tests (storetest.New starts a temporary one from this tool).
+# mise 2026.12.8 or newer downloads a prebuilt server (seconds, Linux and macOS arm64);
+# older mise compiles it from source (minutes). CI pins mise to 2026.12.8.
+postgres = "16.16"
+
+[env]
+CGO_ENABLED = "0"
+
+[tasks.install]
+description = "Download Go module dependencies"
+run = "go mod download"
+
+[tasks.test]
+description = "Run all tests (build tags nodynamic,crashtest)"
+run = "go test -tags nodynamic,crashtest ./..."
+
+[tasks."test:race"]
+description = "Run all tests under the race detector against the mise Postgres (needs cgo and a C compiler)"
+env = { CGO_ENABLED = "1" }
+# -p 1: the packages share one machine and each starts its own temporary Postgres
+run = "go test -race -count=1 -p 1 -tags nodynamic,crashtest ./..."
+
+[tasks."test:critical"]
+description = "Run the tests tagged critical"
+run = "go test -tags nodynamic,crashtest -run Critical ./..."
+
+[tasks.lint]
+description = "Run golangci-lint"
+run = "golangci-lint run ./..."
+
+[tasks.fmt]
+description = "Format Go sources"
+run = "golangci-lint fmt ./..."
+
+[tasks.licenses]
+description = "Fail when a dependency has a license outside the allowlist"
+env = { GOFLAGS = "-tags=nodynamic" }
+run = "go-licenses check ./cmd/... --allowed_licenses=Apache-2.0,BSD-2-Clause,BSD-3-Clause,MIT,ISC,MPL-2.0"
+
+[tasks."check:chart"]
+description = "Check charts/kagent-matrix-connector: helm lint and template, pod hardening, ports, probes, checksum annotation, no Secret, Ingress or PVC, guards fail closed"
+run = "scripts/check-chart.sh"
+
+[tasks."check:hygiene"]
+description = "Check project hygiene: URL hosts are example domains, loopback or allowed public sites; no sibling modules; project files and mise tasks; actions pinned by SHA"
+run = "scripts/check-hygiene.sh"
+
+[tasks."smoke:image"]
+description = "Run an image and check /healthz and /readyz on the metrics port: mise run smoke:image IMAGE"
+run = "scripts/smoke-image.sh"
+
+[tasks."release:snapshot"]
+description = "Dry-run release: binaries, zips, checksums, SBOMs and images, nothing published (needs Docker for images)"
+run = "goreleaser release --snapshot --clean --skip=publish"
+
+[tasks."check:zips"]
+description = "Check the release zips in dist: contents per platform, checksums, linux amd64 binary smoke run"
+run = "scripts/check-zips.sh dist"

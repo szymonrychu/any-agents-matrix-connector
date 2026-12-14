@@ -1,0 +1,13 @@
+# Changelog
+
+## Unreleased
+
+## v0.0.1 - 2026-12-14
+
+First release: the repository skeleton.
+
+### Added
+
+- `kagent-matrix-connector serve` listens on `METRICS_ADDR` (default `:9090`) and answers `/healthz` and `/readyz`; `migrate` is a placeholder that does nothing yet; `version` prints the build.
+- Helm chart `kagent-matrix-connector`: one replica with the `Recreate` strategy, a `migrate` init container, ports `tools` (8080), `page` (8081) and `metrics` (9090), probes on 9090, a hardened pod (non-root, read-only root filesystem, no capabilities, `RuntimeDefault` seccomp, no service account token), settings from `env` and `secretEnv`, `DATABASE_URL` from `databaseUrl`, an optional ServiceMonitor.
+- CI (lint, test and race on Linux and macOS against a mise-built Postgres 16, licenses, release dry run, chart, hygiene, gitleaks), and tag and release workflows publishing zips, SBOMs, the image and the chart to GHCR.

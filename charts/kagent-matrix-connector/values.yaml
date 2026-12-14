@@ -1,0 +1,32 @@
+image:
+  repository: ghcr.io/szymonrychu/kagent-matrix-connector
+  # Defaults to the chart appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# Plain settings: every entry becomes an environment variable of the pod, through
+# a ConfigMap (the pod restarts when it changes). Values are strings.
+env: {}
+
+# Secret settings: variable name -> Secret name and key.
+# secretEnv:
+#   MATRIX_ACCESS_TOKEN: {secretName: matrix, key: token}
+secretEnv: {}
+
+# Postgres connection URL, becomes DATABASE_URL.
+databaseUrl:
+  secretName: ""
+  key: url
+
+resources: {}
+
+podAnnotations: {}
+
+metrics:
+  serviceMonitor:
+    # Renders a prometheus-operator ServiceMonitor (needs its CRD installed).
+    enabled: false
+    interval: 30s
+    labels: {}

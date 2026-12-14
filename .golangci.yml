@@ -1,0 +1,17 @@
+version: "2"
+run:
+  build-tags:
+    - nodynamic
+    - crashtest
+linters:
+  default: standard
+  enable:
+    - errcheck
+    - govet
+    - staticcheck
+    - unused
+    - misspell
+formatters:
+  enable:
+    - gofmt
+    - goimports

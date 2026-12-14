@@ -1,0 +1,58 @@
+name: tag
+
+# After ci succeeds on a push to main, tag the newest CHANGELOG.md "## vX.Y.Z"
+# section on that exact commit if the tag does not exist yet, then start release.
+# A tag pushed with GITHUB_TOKEN triggers no workflow, so release is started
+# explicitly with workflow_dispatch (which GITHUB_TOKEN may trigger).
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tag
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push the tag
+      actions: write # dispatch release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          fetch-depth: 0
+      - name: Tag the newest CHANGELOG version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          head=$(sed -n 's/^## \(.*\)$/\1/p' CHANGELOG.md | grep -v '^Unreleased\b' | head -n 1)
+          [ -n "$head" ] || { echo "no released CHANGELOG section, nothing to tag"; exit 0; }
+          printf '%s\n' "$head" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+( .*)?$' \
+            || { echo "newest CHANGELOG heading '## $head' is not '## vX.Y.Z'" >&2; exit 1; }
+          tag=${head%% *}
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            if gh release view "$tag" >/dev/null 2>&1; then
+              echo "$tag already exists and is released, nothing to do"; exit 0
+            fi
+            git show "$tag:.github/workflows/release.yml" | grep -q workflow_dispatch \
+              || { echo "notice: $tag predates dispatchable release.yml; re-push the tag or release manually"; exit 0; }
+            echo "$tag exists without a release, dispatching release"
+            gh workflow run release.yml --ref "$tag"; exit 0
+          fi
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$SHA" origin/main \
+            || { echo "$SHA is not on main, not tagging" >&2; exit 1; }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$tag" -m "$tag" "$SHA"
+          git push origin "refs/tags/$tag"
+          gh workflow run release.yml --ref "$tag"

@@ -1,0 +1,88 @@
+{{- $image := printf "%s:%s" .Values.image.repository (.Values.image.tag | default .Chart.AppVersion) -}}
+{{- $securityContext := dict "runAsNonRoot" true "runAsUser" 65532 "runAsGroup" 65532 "allowPrivilegeEscalation" false "readOnlyRootFilesystem" true "capabilities" (dict "drop" (list "ALL")) "seccompProfile" (dict "type" "RuntimeDefault") -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kagent-matrix-connector.fullname" . }}
+  labels:
+    {{- include "kagent-matrix-connector.labels" . | nindent 4 }}
+spec:
+  # One replica that is stopped before the next one starts: the connector holds
+  # the Matrix sync position and the room state, so two must never run together.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "kagent-matrix-connector.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "kagent-matrix-connector.selectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: migrate
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [migrate]
+          envFrom:
+            - configMapRef:
+                name: {{ include "kagent-matrix-connector.fullname" . }}
+          env:
+            {{- include "kagent-matrix-connector.env" . | nindent 12 }}
+          securityContext:
+            {{- toYaml $securityContext | nindent 12 }}
+      containers:
+        - name: kagent-matrix-connector
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [serve]
+          envFrom:
+            - configMapRef:
+                name: {{ include "kagent-matrix-connector.fullname" . }}
+          env:
+            {{- include "kagent-matrix-connector.env" . | nindent 12 }}
+          ports:
+            - name: tools
+              containerPort: 8080
+            - name: page
+              containerPort: 8081
+            - name: metrics
+              containerPort: 9090
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 9090
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 9090
+            periodSeconds: 5
+          securityContext:
+            {{- toYaml $securityContext | nindent 12 }}
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

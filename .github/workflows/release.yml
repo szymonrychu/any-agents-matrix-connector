@@ -1,0 +1,72 @@
+name: release
+
+# Tag-driven: pushing vX.Y.Z (or the tag workflow dispatching this one on the tag ref) publishes zips, checksums, SBOMs and the image.
+# The tag commit must be on main; the notes come from CHANGELOG.md "## vX.Y.Z".
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch: # run on a tag ref, started by tag.yml (a GITHUB_TOKEN tag push triggers nothing)
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CGO_ENABLED: "0"
+  MISE_DISABLE_TOOLS: postgres
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the GitHub release
+      packages: write # push to ghcr.io
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Tag must be an ancestor of main
+        run: |
+          case "$GITHUB_REF" in refs/tags/v*) ;; *) echo "run release on a vX.Y.Z tag ref" >&2; exit 1;; esac
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "tag $GITHUB_REF_NAME is not on main" >&2; exit 1; }
+      - name: Release notes from CHANGELOG
+        run: scripts/changelog-section.sh "$GITHUB_REF_NAME" > "$RUNNER_TEMP/notes.md"
+      - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
+        with:
+          version: 2026.12.8
+      - run: mise run licenses
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Move "latest" (and the X.Y tag) only forward: only when this tag is the
+      # highest semver vX.Y.Z tag in the repo (resp. in its X.Y line).
+      - name: Floating tag flags
+        run: |
+          git fetch --tags --force origin
+          all=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V)
+          minor=${GITHUB_REF_NAME%.*}
+          [ "$(printf '%s\n' "$all" | tail -n 1)" = "$GITHUB_REF_NAME" ] && echo "TAG_LATEST=true" >> "$GITHUB_ENV" || echo "TAG_LATEST=false" >> "$GITHUB_ENV"
+          [ "$(printf '%s\n' "$all" | grep -E "^${minor//./\\.}\." | tail -n 1)" = "$GITHUB_REF_NAME" ] && echo "TAG_MINOR=true" >> "$GITHUB_ENV" || echo "TAG_MINOR=false" >> "$GITHUB_ENV"
+      - name: goreleaser
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: goreleaser release --clean --release-notes "$RUNNER_TEMP/notes.md"
+      # Chart version and appVersion equal the release version. The chart
+      # is the one in charts/kagent-matrix-connector; pushing needs only GITHUB_TOKEN.
+      - name: Publish chart to GHCR (OCI)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          helm package charts/kagent-matrix-connector --version "$version" --app-version "$version" --destination "$RUNNER_TEMP"
+          echo "$GITHUB_TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
+          helm push "$RUNNER_TEMP/kagent-matrix-connector-$version.tgz" oci://ghcr.io/szymonrychu/charts
