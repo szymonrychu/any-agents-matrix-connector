@@ -3,11 +3,11 @@ package matrix
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"github.com/jackc/pgx/v5"
-
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
