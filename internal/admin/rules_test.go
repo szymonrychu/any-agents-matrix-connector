@@ -48,14 +48,27 @@ func TestRules_AddListDelete(t *testing.T) {
 	if strings.Contains(w.get("/matrix/rules").Body.String(), `<form method="post" action="`+path) {
 		t.Error("the list has a delete button of its own")
 	}
-	del := w.post(path, "confirm", "yes")
+	seen := seenOf(t, ask.Body.String())
+	// The rule changed after the page was shown: refused.
+	w.exec("UPDATE access_rules SET note = 'changed' WHERE id = $1", id)
+	if got := noticeKey(t, w.post(path, "confirm", "yes", "seen", seen)); got != "rule_changed" {
+		t.Errorf("a changed rule: notice = %q, want rule_changed", got)
+	}
+	if got := noticeKey(t, w.post(path, "confirm", "yes")); got != "rule_changed" {
+		t.Errorf("no seen: notice = %q", got)
+	}
+	if n := w.count("SELECT count(*) FROM access_rules WHERE id = $1", id); n != 1 {
+		t.Fatal("a changed rule was deleted")
+	}
+	seen = seenOf(t, w.get(path).Body.String())
+	del := w.post(path, "confirm", "yes", "seen", seen)
 	if got := noticeKey(t, del); got != "rule_deleted" {
 		t.Errorf("notice = %q", got)
 	}
 	if n := w.count("SELECT count(*) FROM access_rules WHERE id = $1", id); n != 0 {
 		t.Error("rule not deleted")
 	}
-	if got := noticeKey(t, w.post("/matrix/rules/99999/delete", "confirm", "yes")); got != "rule_gone" {
+	if got := noticeKey(t, w.post("/matrix/rules/99999/delete", "confirm", "yes", "seen", "x")); got != "rule_gone" {
 		t.Errorf("unknown rule: notice = %q, want rule_gone", got)
 	}
 	if rec := w.post("/matrix/rules/abc/delete"); rec.Code != http.StatusNotFound && noticeKey(t, rec) != "rule_gone" {

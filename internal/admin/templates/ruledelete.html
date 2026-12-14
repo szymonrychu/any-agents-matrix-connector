@@ -2,9 +2,11 @@
 {{with .Data.Rule}}
 <p>This rule will be gone for good:</p>
 <p class="card"><strong>{{if eq .List "allow"}}lets in{{else}}blocks{{end}}</strong>, {{.Kind}}: {{.Value}}{{if .Note}}<br>Note: {{.Note}}{{end}}</p>
+{{if .Preamble}}<p>Text for the agent that goes with it:</p><pre>{{.Preamble}}</pre>{{end}}
 <p>Chats and people that this rule decided will be judged by the other rules and the default setting.</p>
 <form method="post" action="/matrix/rules/{{.ID}}/delete">
 <input type="hidden" name="confirm" value="yes">
+<input type="hidden" name="seen" value="{{.Seen}}">
 <button type="submit" class="danger">Yes, delete the rule</button>
 </form>
 <p><a class="button" href="/matrix/rules">No, keep it</a></p>

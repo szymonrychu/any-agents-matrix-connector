@@ -222,6 +222,7 @@ type req struct {
 	form         url.Values
 	header       http.Header
 	noToken      bool
+	bare         bool // a post without Sec-Fetch-Site
 	token        string
 }
 
@@ -243,7 +244,7 @@ func (w *world) do(r req) *httptest.ResponseRecorder {
 	if r.form != nil {
 		hr.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}
-	if r.method == http.MethodPost {
+	if r.method == http.MethodPost && !r.bare {
 		hr.Header.Set("Sec-Fetch-Site", "same-origin")
 	}
 	for k, v := range r.header {

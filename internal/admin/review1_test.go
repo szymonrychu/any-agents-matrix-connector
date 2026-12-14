@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -57,7 +58,7 @@ func TestLinksWork(t *testing.T) {
 		for _, m := range linkRe.FindAllStringSubmatch(body, -1) {
 			link := html.UnescapeString(m[1])
 			// Forms that change something are posts; only follow addresses of pages.
-			if strings.HasPrefix(link, "/matrix/") && !strings.Contains(link, "/allow") && !strings.Contains(link, "/block") &&
+			if strings.HasPrefix(link, "/matrix/") && !strings.Contains(link, "/allow") && !strings.Contains(link, "block") &&
 				!strings.Contains(link, "/settings") || link == "/matrix/settings" {
 				if !strings.HasSuffix(link, "/new-conversation") && !strings.Contains(link, "/permission") && !strings.HasSuffix(link, "/preview") && !strings.Contains(link, "/approve") && !strings.Contains(link, "/reject") && !strings.Contains(link, "/preamble") && link != "/matrix/rules" || link == "/matrix/rules" {
 					queue = append(queue, link)
@@ -282,4 +283,86 @@ func TestRoomList_QueriesDoNotGrowWithRooms(t *testing.T) {
 		t.Errorf("the chat list ran %d queries for 1 room and %d for 16", few, many)
 	}
 	var _ store.DB = counted
+}
+
+func TestPost_WithoutOriginAndFetchSiteRefused(t *testing.T) {
+	w := newWorld(t)
+	rec := w.do(req{method: http.MethodPost, path: "/matrix/rules", form: url.Values{"list": {"deny"}, "kind": {"user"}, "value": {bob}}, bare: true})
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("a post with neither header = %d, want 403", rec.Code)
+	}
+	if n := w.count("SELECT count(*) FROM access_rules"); n != 0 {
+		t.Error("it changed the rules")
+	}
+	if rec.Header().Get("Content-Security-Policy") != wantPolicy {
+		t.Error("no policy header on the refusal")
+	}
+	// Either header alone is enough.
+	if rec := w.do(req{method: http.MethodPost, path: "/matrix/rules", form: url.Values{"list": {"deny"}, "kind": {"user"}, "value": {bob}}, bare: true, header: http.Header{"Origin": {"https://kagent.example.com"}}}); rec.Code != http.StatusSeeOther {
+		t.Errorf("Origin alone = %d", rec.Code)
+	}
+}
+
+func TestUnblock(t *testing.T) {
+	w := newWorld(t)
+	w.addRoom(group, "group", "Team", alice, "Alice")
+	w.exec("INSERT INTO access_rules (list, kind, value) VALUES ('allow', 'room', $1)", group)
+	before := w.get(roomPath(group)).Body.String()
+	contains(t, before, "allowed by rule")
+	lacks(t, before, "Unblock this chat")
+
+	// Blocking: says what happens to waiting answers, then there is a way back.
+	contains(t, before, "Nothing more is sent to the chat")
+	w.post(roomPath(group, "block"))
+	blocked := w.get(roomPath(group)).Body.String()
+	contains(t, blocked, "This chat is blocked", "Unblock this chat")
+	lacks(t, blocked, `action="/matrix/rooms/`+url.PathEscape(group)+`/block"`)
+	rule := w.ruleID("deny", "room", group)
+	seen := seenOf(t, blocked)
+
+	// Refused when the rule changed after it was shown, or is not about this chat.
+	other := w.ruleID("allow", "room", group)
+	w.exec("UPDATE access_rules SET note = 'edited' WHERE id = $1", rule)
+	if got := noticeKey(t, w.post(roomPath(group, "unblock"), "rule", strconv.FormatInt(rule, 10), "seen", seen)); got != "rule_changed" {
+		t.Errorf("changed: %q", got)
+	}
+	blocked = w.get(roomPath(group)).Body.String()
+	seen = seenOf(t, blocked)
+	if got := noticeKey(t, w.post(roomPath(group, "unblock"), "rule", strconv.FormatInt(other, 10), "seen", seen)); got != "rule_changed" {
+		t.Errorf("another rule: %q", got)
+	}
+	if n := w.count("SELECT count(*) FROM access_rules"); n != 2 {
+		t.Fatalf("rules = %d, refusals must delete nothing", n)
+	}
+	if got := noticeKey(t, w.post(roomPath(group, "unblock"), "rule", strconv.FormatInt(rule, 10), "seen", seen)); got != "unblocked" {
+		t.Fatalf("notice = %q", got)
+	}
+	if n := w.count("SELECT count(*) FROM access_rules"); n != 1 {
+		t.Errorf("rules = %d, want only the allow rule", n)
+	}
+	after := w.get(roomPath(group)).Body.String()
+	contains(t, after, "allowed by rule")
+	lacks(t, after, "Unblock this chat")
+	// Gone meanwhile.
+	if got := noticeKey(t, w.post(roomPath(group, "unblock"), "rule", strconv.FormatInt(rule, 10), "seen", seen)); got != "rule_gone" {
+		t.Errorf("gone: %q", got)
+	}
+}
+
+func TestUnblock_NotOfferedWhenAnotherRuleBlocks(t *testing.T) {
+	w := newWorld(t)
+	w.addRoom(group, "group", "Team", alice, "Alice")
+	w.exec("INSERT INTO access_rules (list, kind, value) VALUES ('allow', 'room', $1), ('deny', 'user', $2)", group, alice)
+	body := w.get(roomPath(group)).Body.String()
+	contains(t, body, "Kept shut by another rule", "rule #2", "/matrix/rules")
+	lacks(t, body, "Unblock this chat", "This chat is blocked")
+}
+
+func TestReasonsAreWordsNotCodes(t *testing.T) {
+	w := newWorld(t)
+	w.addRequest(store.NewRoomRequest{Action: "open", Status: store.RequestPending, TargetKind: "matrix", Target: alice, DisplayName: "Zed"})
+	w.exec("UPDATE room_requests SET status = 'failed', reason = 'some_new_code'")
+	body := w.get("/matrix/requests").Body.String()
+	contains(t, body, "no words for (code: some_new_code)")
+	lacks(t, body, "Reason: ")
 }

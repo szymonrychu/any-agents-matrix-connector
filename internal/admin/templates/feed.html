@@ -3,7 +3,7 @@
 <ul class="feed">
 {{range .}}
 <li class="msg {{.Direction}}">
-<p class="meta">{{if eq .Direction "in"}}{{if .Name}}{{.Name}}{{else}}{{.Sender}}{{end}}{{else}}The bot{{end}}, {{.At | when}} - {{.Status}}{{if .Why}} ({{.Why}}){{end}}</p>
+<p class="meta">{{if eq .Direction "in"}}{{if .Name}}{{.Name}} ({{.Sender}}){{else}}{{.Sender}}{{end}}{{else}}The bot{{end}}, {{.At | when}} - {{.Status}}{{if .Why}} ({{.Why}}){{end}}</p>
 {{if .Kept}}{{if .Text}}<p class="text">{{.Text}}</p>{{end}}{{if .Media}}<p class="meta">attachment: {{.Media}}</p>{{end}}{{else}}<p class="withheld">(text not kept{{if .Why}}: {{.Why}}{{end}})</p>{{end}}
 </li>
 {{end}}

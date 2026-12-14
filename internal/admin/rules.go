@@ -3,6 +3,7 @@ package admin
 import (
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +36,7 @@ type ruleRow struct {
 	Preamble  string
 	CreatedAt time.Time
 	Room      string // the title of the chat a room rule names
+	Seen      string
 }
 
 type ruleList struct {
@@ -146,7 +148,7 @@ func (s *Server) handleRuleDeleteAsk(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, rule := range rows {
 		if rule.ID == id {
-			row := ruleRow{ID: rule.ID, List: rule.List, Kind: ruleKindWord(rule.Kind), Value: safe(rule.Value), Note: safe(deref(rule.Note))}
+			row := ruleRow{ID: rule.ID, List: rule.List, Kind: ruleKindWord(rule.Kind), Value: safe(rule.Value), Note: safe(deref(rule.Note)), Preamble: safe(deref(rule.Preamble)), Seen: ruleToken(rule)}
 			s.render(w, r, http.StatusOK, "ruledelete", "rules", "Delete this rule?", deletePage{Rule: row})
 			return
 		}
@@ -165,6 +167,20 @@ func (s *Server) handleRuleDelete(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.PostForm.Get("confirm") != "yes" {
 		http.Redirect(w, r, rulesHome+"/"+strconv.FormatInt(id, 10)+"/delete", http.StatusSeeOther)
+		return
+	}
+	rows, _, err := s.rules(r.Context())
+	if err != nil {
+		s.failed(w, r, "rules", err)
+		return
+	}
+	i := slices.IndexFunc(rows, func(a store.AccessRule) bool { return a.ID == id })
+	switch {
+	case i < 0:
+		back(w, r, rulesHome, "rule_gone")
+		return
+	case ruleToken(rows[i]) != r.PostForm.Get("seen"):
+		back(w, r, rulesHome, "rule_changed")
 		return
 	}
 	deleted, err := store.DeleteRule(r.Context(), s.p, id)

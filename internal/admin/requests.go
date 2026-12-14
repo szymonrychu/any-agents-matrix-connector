@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/roomreq"
@@ -58,8 +59,13 @@ type requestsPage struct {
 // requestToken says what the owner was shown of a request. The decision carries it, and a request
 // that looks different by then is not decided.
 func requestToken(r store.RoomRequest) string {
+	return requestHash(r.Status, r.Action, deref(r.TargetKind), deref(r.Target), deref(r.DisplayName), deref(r.RoomID), deref(r.Agent), string(r.Candidates))
+}
+
+// requestHash is a short fingerprint of what a form showed.
+func requestHash(parts ...string) string {
 	h := sha256.New()
-	for _, part := range []string{r.Status, r.Action, deref(r.TargetKind), deref(r.Target), deref(r.DisplayName), deref(r.RoomID), deref(r.Agent), string(r.Candidates)} {
+	for _, part := range parts {
 		_, _ = fmt.Fprintf(h, "%d:%s|", len(part), part)
 	}
 	return hex.EncodeToString(h.Sum(nil))[:24]
@@ -123,7 +129,7 @@ func (s *Server) describe(r store.RoomRequest, titles map[string]string) request
 	case store.RequestRejected:
 		row.State, row.Class = "Rejected", "no"
 	default:
-		row.State, row.Class = r.Status, "run"
+		row.State, row.Class = "In a state this page does not know (code: "+safe(r.Status)+")", "run"
 	}
 	row.Note = reasonNote(r, person)
 	return row
@@ -152,8 +158,11 @@ func reasonNote(r store.RoomRequest, person string) string {
 	case r.Status == store.RequestRejected && reason == "owner_declined":
 		return "You said no."
 	case r.Status == store.RequestRejected, r.Status == store.RequestFailed, r.Status == store.RequestDone:
+		if code, ok := strings.CutPrefix(reason, "bridge_error: "); ok {
+			return "The Messenger bridge answered with an error (code: " + safe(code) + ")."
+		}
 		if reason != "" {
-			return "Reason: " + reason
+			return "It ended for a reason this page has no words for (code: " + safe(reason) + ")."
 		}
 	}
 	return ""

@@ -39,10 +39,27 @@
 </section>
 {{end}}
 
+{{if .OwnBlock}}
+<section>
+<h2>This chat is blocked</h2>
+<p>A rule blocks this whole chat (rule #{{.OwnBlock.ID}}, {{.OwnBlock.Kind}}: {{.OwnBlock.Text}}). Removing it puts the chat back as it was before the block: whether it is let in then depends on the other rules.</p>
+<form method="post" action="/matrix/rooms/{{.ID | pathseg}}/unblock">
+<input type="hidden" name="rule" value="{{.OwnBlock.ID}}">
+<input type="hidden" name="seen" value="{{.OwnBlock.Seen}}">
+<button type="submit">Unblock this chat</button>
+</form>
+</section>
+{{end}}
+{{if .OtherBlock}}
+<section>
+<h2>Kept shut by another rule</h2>
+<p>This chat does not reach an agent because of rule #{{.OtherBlock.ID}} ({{.OtherBlock.Kind}}: {{.OtherBlock.Text}}), which is not about this chat alone. <a href="/matrix/rules">See the rules</a>; the rule can be deleted there.</p>
+</section>
+{{end}}
 {{if .CanBlock}}
 <section>
 <h2>Block this chat</h2>
-<p>Adds a rule that blocks this whole chat ({{.Title}}, {{.ID}}): nobody in it reaches an agent. A block always wins over an allow.</p>
+<p>Adds a rule that blocks this whole chat ({{.Title}}, {{.ID}}): nobody in it reaches an agent. A block always wins over an allow. Nothing more is sent to the chat, and an answer that is being written is not posted.</p>
 <form method="post" action="/matrix/rooms/{{.ID | pathseg}}/block"><button type="submit" class="danger">Block this chat</button></form>
 </section>
 {{end}}

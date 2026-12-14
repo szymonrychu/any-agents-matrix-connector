@@ -100,6 +100,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	post("/rooms/{id}/settings", s.handleRoomSettings)
 	post("/rooms/{id}/allow", s.handleRoomAllow)
 	post("/rooms/{id}/block", s.handleRoomBlock)
+	post("/rooms/{id}/unblock", s.handleRoomUnblock)
 	post("/rooms/{id}/new-conversation", s.handleNewConversation)
 	post("/rules", s.handleRuleAdd)
 	get("/rules/{id}/delete", s.handleRuleDeleteAsk)
@@ -157,6 +158,12 @@ func (s *Server) guard(next http.Handler) http.Handler {
 func (s *Server) sameOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			// The login comes with a cookie at the gateway, so a forged form would carry it. Browsers
+			// send one of these two headers on a post; a post without both is not from a browser.
+			if r.Header.Get("Origin") == "" && r.Header.Get("Sec-Fetch-Site") == "" {
+				s.refuse(w, http.StatusForbidden, "That request did not come from this page.")
+				return
+			}
 			if origin := r.Header.Get("Origin"); origin != "" && strings.ToLower(origin) != s.trusted {
 				s.refuse(w, http.StatusForbidden, "That request did not come from this page.")
 				return
@@ -202,6 +209,8 @@ var notices = map[string]notice{
 	"allowed_not_ready":         {true, "The chat is allowed, but its agent is not ready yet, so it cannot answer until it is."},
 	"nothing_to_save":           {false, "Nothing was saved: the form had no field to save."},
 	"room_never":                {false, "Nothing was changed: this chat is never answered, whatever a rule says."},
+	"unblocked":                 {true, "The chat is not blocked by its own rule any more. Whether it is let in now depends on the other rules, as before the block."},
+	"rule_changed":              {false, "Nothing changed: the rule is different from what you were shown. Look at it again, then decide."},
 	"blocked":                   {true, "The chat is blocked. Nobody in it reaches an agent."},
 	"allow_no_agent":            {false, "Not allowed yet: this chat has no agent. Pick an agent for it (or set a default agent under Settings) and allow it again."},
 	"new_conversation_done":     {true, "Done. The next message in this chat starts a new conversation, and the agent starts with its current instructions."},

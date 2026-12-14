@@ -238,6 +238,24 @@ type bindingView struct {
 	RunOpen                bool
 }
 
+// blockRule is a deny rule as the room page shows it. Seen says what the owner was shown, so that
+// removing it is refused when the rule has changed since.
+type blockRule struct {
+	ID   int64
+	Kind string
+	Text string
+	Seen string
+}
+
+func ruleToken(r store.AccessRule) string {
+	return requestHash(r.List, r.Kind, r.Value, deref(r.Note), deref(r.Preamble))
+}
+
+// namesRoom tells whether the deny rule is about this chat itself.
+func namesRoom(r store.AccessRule, room store.Room) bool {
+	return r.List == "deny" && ((r.Kind == "room" && r.Value == room.RoomID) || (r.Kind == "alias" && room.Alias != nil && r.Value == *room.Alias))
+}
+
 type roomPage struct {
 	roomRow
 	Alias            string
@@ -256,6 +274,8 @@ type roomPage struct {
 	Messages         []msgRow
 	CanAllow         bool
 	CanBlock         bool
+	OwnBlock         *blockRule // a deny rule that names this chat itself
+	OtherBlock       *blockRule // any other rule that keeps it shut
 	Never            bool
 }
 
@@ -280,7 +300,7 @@ func (s *Server) handleRoom(w http.ResponseWriter, r *http.Request) {
 		s.failed(w, r, "room", err)
 		return
 	}
-	_, rules, err := s.rules(ctx)
+	ruleRows, rules, err := s.rules(ctx)
 	if err != nil {
 		s.failed(w, r, "rules", err)
 		return
@@ -325,13 +345,14 @@ func (s *Server) handleRoom(w http.ResponseWriter, r *http.Request) {
 	}
 	page.Never = refusedRoom(room)
 	page.CanAllow = !page.Never && page.Access.Class != "ok"
-	page.CanBlock = !page.Never && page.Access.Class != "no"
+	page.CanBlock = !page.Never
 
 	members, err := store.RoomMembers(ctx, s.p, id)
 	if err != nil {
 		s.failed(w, r, "members", err)
 		return
 	}
+	var subjects []policy.Subject
 	own := append(s.cfg.SelfIDs(), s.cfg.BridgeBots...)
 	for _, m := range members {
 		if m.Membership != "join" {
@@ -343,6 +364,22 @@ func (s *Server) handleRoom(w http.ResponseWriter, r *http.Request) {
 			row.Own = row.Own || o == m.UserID
 		}
 		page.MembersList = append(page.MembersList, row)
+		if !row.Own {
+			subjects = append(subjects, s.personSubject(room, m.UserID, name))
+		}
+	}
+	if d := policy.EvaluateAgentRoom(roomSubject(room), subjects, rules, s.cfg.DefaultPolicy); !d.Allowed && d.Source == policy.SourceRule {
+		for _, rule := range ruleRows {
+			if rule.ID != d.RuleID {
+				continue
+			}
+			b := &blockRule{ID: rule.ID, Kind: ruleKindWord(rule.Kind), Text: safe(rule.Value), Seen: ruleToken(rule)}
+			if namesRoom(rule, room) {
+				page.OwnBlock, page.CanBlock = b, false
+			} else {
+				page.OtherBlock = b
+			}
+		}
 	}
 	if b, err := store.ActiveBindingForRoom(ctx, s.p, id); err != nil {
 		s.failed(w, r, "binding", err)
@@ -652,6 +689,51 @@ func (s *Server) handleRoomBlock(w http.ResponseWriter, r *http.Request) {
 	}
 	s.log.Info("room blocked", "room", room.RoomID, "by", subjectOf(r))
 	back(w, r, home, "blocked")
+}
+
+func (s *Server) handleRoomUnblock(w http.ResponseWriter, r *http.Request) {
+	if !s.form(w, r) {
+		return
+	}
+	ctx := r.Context()
+	room, ok := s.knownRoom(w, r)
+	if !ok {
+		return
+	}
+	home := roomHref(room.RoomID)
+	id, err := strconv.ParseInt(r.PostForm.Get("rule"), 10, 64)
+	if err != nil || id < 1 {
+		back(w, r, home, "rule_gone")
+		return
+	}
+	key := "unblocked"
+	err = store.InTx(ctx, s.p, func(tx pgx.Tx) error {
+		if err := store.LockRoom(ctx, tx, room.RoomID); err != nil {
+			return err
+		}
+		rows, err := store.Rules(ctx, tx)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(rows, func(a store.AccessRule) bool { return a.ID == id })
+		switch {
+		case i < 0:
+			key = "rule_gone"
+		case !namesRoom(rows[i], room) || ruleToken(rows[i]) != r.PostForm.Get("seen"):
+			key = "rule_changed"
+		default:
+			_, err = store.DeleteRule(ctx, tx, id)
+		}
+		return err
+	})
+	if err != nil {
+		s.failed(w, r, "unblock room", err)
+		return
+	}
+	if key == "unblocked" {
+		s.log.Info("room unblocked", "room", room.RoomID, "rule", id, "by", subjectOf(r))
+	}
+	back(w, r, home, key)
 }
 
 func (s *Server) handleNewConversation(w http.ResponseWriter, r *http.Request) {
