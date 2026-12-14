@@ -100,6 +100,7 @@ type Server struct {
 	params   map[string][]json.RawMessage
 	reverted []uuid.UUID
 	drops    map[string]int
+	swallow  int
 	holds    []time.Duration
 	refuse   int
 	seq      int
@@ -278,6 +279,15 @@ func (s *Server) DropNextResponse(method string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.drops[method]++
+}
+
+// SwallowNextFinalEvent makes the next stream of SubscribeToTask stay open without sending the
+// event that ends the task, as a stream that lost its last event does. The stream ends with the
+// request.
+func (s *Server) SwallowNextFinalEvent() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.swallow++
 }
 
 // HoldNextSend makes the next SendMessage wait d on the fake's clock before it is looked at, as
@@ -485,6 +495,11 @@ func (s *Server) dispatch(method string, agent contract.AgentRef, params json.Ra
 		if fault != nil {
 			return nil, fault
 		}
+		if t.echo != nil {
+			echo := t.echo
+			t.echo = nil
+			return map[string]any{"task": echo}, nil
+		}
 		return map[string]any{"task": s.taskJSON(t, hitl)}, nil
 	case "GetTask", "CancelTask":
 		var p struct {
@@ -502,8 +517,13 @@ func (s *Server) dispatch(method string, agent contract.AgentRef, params json.Ra
 		}
 		return s.taskJSON(t, hitl), nil
 	case "ListTasks":
+		// session/interactions.go:105-142 of kagent: page size 0 means 50 and 1 to 100 is valid,
+		// oldest task first (database/session_tasks.go:529), artifacts only on request.
 		var p struct {
-			ContextID string `json:"contextId"`
+			ContextID        string `json:"contextId"`
+			PageSize         int    `json:"pageSize"`
+			PageToken        string `json:"pageToken"`
+			IncludeArtifacts bool   `json:"includeArtifacts"`
 		}
 		if json.Unmarshal(params, &p) != nil {
 			return nil, &rpcFault{code: -32602, message: "invalid params"}
@@ -513,11 +533,31 @@ func (s *Server) dispatch(method string, agent contract.AgentRef, params json.Ra
 		if err != nil || ss == nil || ss.Deleted {
 			return nil, errGone
 		}
-		tasks := []any{}
-		for i := len(ss.turns) - 1; i >= 0; i-- { // newest first
-			tasks = append(tasks, s.taskJSON(ss.turns[i], hitl))
+		if ss.Agent != agent {
+			return nil, &rpcFault{code: -31403, message: "context does not belong to this Agent"}
 		}
-		return map[string]any{"tasks": tasks, "nextPageToken": "", "totalSize": len(tasks)}, nil
+		size := p.PageSize
+		if size == 0 {
+			size = 50
+		}
+		from, perr := strconv.Atoi(p.PageToken)
+		if size < 1 || size > 100 || (p.PageToken != "" && perr != nil) {
+			return nil, &rpcFault{code: -32600, message: "invalid page size or page token"}
+		}
+		tasks := []any{}
+		next := ""
+		for i := from; i < len(ss.turns); i++ {
+			if len(tasks) == size {
+				next = strconv.Itoa(i)
+				break
+			}
+			j := s.taskJSON(ss.turns[i], hitl)
+			if !p.IncludeArtifacts {
+				delete(j, "artifacts")
+			}
+			tasks = append(tasks, j)
+		}
+		return map[string]any{"tasks": tasks, "nextPageToken": next, "pageSize": size, "totalSize": len(ss.turns)}, nil
 	}
 	return nil, &rpcFault{code: -32601, message: "method not found"}
 }
@@ -572,13 +612,15 @@ func (s *Server) sendLocked(agent contract.AgentRef, p sendParams, msgText strin
 	return t, nil
 }
 
+// answerLocked takes the answer to a waiting task. As in kagent (session/interactions.go:518-524,
+// database/session_tasks.go:38-63) a message that continues a task is not remembered by its id: a
+// second answer meets a task that works or ended and is refused as a conflict. The task it returns
+// is the one the runtime had when it took the answer, which can still be the waiting one
+// (a2asrv/handler.go:509-516 of a2a-go: the first task event answers a send that returns at once).
 func (s *Server) answerLocked(taskID, messageID string, md map[string]json.RawMessage) (*turn, *rpcFault) {
 	t := s.tasks[taskID]
 	if t == nil || t.sess.Deleted {
 		return nil, errGone
-	}
-	if t.answeredBy[messageID] {
-		return t, nil
 	}
 	if t.state != stInput {
 		return nil, errConflict
@@ -596,7 +638,7 @@ func (s *Server) answerLocked(taskID, messageID string, md map[string]json.RawMe
 		} `json:"approvals"`
 	}
 	_ = json.Unmarshal(md[hitlURI], &payload)
-	t.answeredBy[messageID] = true
+	t.echo = s.taskJSON(t, true) // what the runtime answers with
 	if t.askType+"_response" != payload.Type || (t.askID != "" && payload.ID != t.askID) {
 		t.end(stFailed, "answer does not match the question") // the kagent harness fails the whole task
 		return t, nil
@@ -650,11 +692,13 @@ func (s *Server) subscribe(w http.ResponseWriter, r *http.Request, id, params js
 	s.mu.Lock()
 	t := s.tasks[p.ID]
 	var fault *rpcFault
-	switch {
-	case t == nil || t.sess.Deleted:
+	if t == nil || t.sess.Deleted {
 		fault = errGone
-	case final(t.state):
-		fault = &rpcFault{code: -32004, message: "task is in a terminal state"}
+	}
+	swallow := false
+	if fault == nil && s.swallow > 0 {
+		s.swallow--
+		swallow = true
 	}
 	s.mu.Unlock()
 	if fault != nil {
@@ -672,18 +716,24 @@ func (s *Server) subscribe(w http.ResponseWriter, r *http.Request, id, params js
 			flusher.Flush()
 		}
 	}
+	// kagent (a2agateway/interactions.go:116-129) answers a task that ended or waits with that
+	// task alone, and ends the stream; a live stream ends the same way, with the stored task.
 	first := true
 	for {
 		s.mu.Lock()
 		task, state, changed := s.taskJSON(t, hitl), t.state, t.changed
 		s.mu.Unlock()
-		if first {
+		quiet := final(state) || state == stInput
+		switch {
+		case quiet && swallow && !first:
+			// the last event is lost; the stream stays open
+		case quiet || first:
 			send(map[string]any{"task": task})
-		} else {
+		default:
 			send(map[string]any{"statusUpdate": map[string]any{"taskId": t.id, "contextId": t.sess.ID.String(), "status": task["status"]}})
 		}
 		first = false
-		if final(state) || state == stInput {
+		if quiet && !swallow {
 			return
 		}
 		select {
@@ -704,28 +754,28 @@ type reply struct {
 }
 
 type turn struct {
-	s          *Server
-	sess       *session
-	id         string
-	messageID  string
-	text       string
-	state      string
-	out        strings.Builder
-	failure    string
-	ask        map[string]any
-	askID      string
-	askType    string
-	answeredBy map[string]bool
-	replies    chan reply
-	changed    chan struct{}
-	stopped    chan struct{} // closed when the turn ends
+	s         *Server
+	sess      *session
+	id        string
+	messageID string
+	text      string
+	state     string
+	out       strings.Builder
+	failure   string
+	ask       map[string]any
+	askID     string
+	askType   string
+	echo      map[string]any // the task as it was when an answer was taken, for the answer
+	replies   chan reply
+	changed   chan struct{}
+	stopped   chan struct{} // closed when the turn ends
 }
 
 // newTurn adds a turn in state working. The caller holds s.mu.
 func (s *Server) newTurn(ss *session, messageID, text string) *turn {
 	t := &turn{
 		s: s, sess: ss, id: uuid.NewString(), messageID: messageID, text: text, state: stWorking,
-		answeredBy: map[string]bool{}, replies: make(chan reply, 1), changed: make(chan struct{}), stopped: make(chan struct{}),
+		replies: make(chan reply, 1), changed: make(chan struct{}), stopped: make(chan struct{}),
 	}
 	ss.turns = append(ss.turns, t)
 	ss.byMessage[messageID] = t
@@ -958,18 +1008,29 @@ func (g *sessionSvc) proto(ss *session) *apiv1.Session {
 	return &apiv1.Session{Id: ss.ID.String(), ContextId: ss.ID.String(), Name: ss.Name, State: apiv1.RuntimeState_RUNTIME_STATE_READY}
 }
 
+// CreateSession follows session/service.go:436-447 and database/sessions.go:51-72 of kagent: a
+// repeated request id returns the session when the agent is the same, AlreadyExists when it is
+// another, FailedPrecondition when the session was deleted (the id stays reserved).
 func (g *sessionSvc) CreateSession(_ context.Context, r *apiv1.CreateSessionRequest) (*apiv1.CreateSessionResponse, error) {
 	g.s.mu.Lock()
 	defer g.s.mu.Unlock()
-	key := r.GetAgent().GetNamespace() + "/" + r.GetAgent().GetName() + "/" + r.GetRequestId()
-	if id, ok := g.s.requests[key]; ok && r.GetRequestId() != "" {
-		return &apiv1.CreateSessionResponse{Session: g.proto(g.s.sessions[id])}, nil
-	}
-	if r.GetRequestId() == "" || len(r.GetName()) > 200 {
+	id := r.GetRequestId()
+	if id == "" || strings.TrimSpace(id) != id || len(id) > 128 || len(r.GetName()) > 200 {
 		return nil, status.Error(codes.InvalidArgument, "invalid request")
 	}
-	ss := g.s.newSession(contract.AgentRef{Namespace: r.GetAgent().GetNamespace(), Name: r.GetAgent().GetName()}, r.GetName(), r.GetRequestId())
-	g.s.requests[key] = ss.ID
+	agent := contract.AgentRef{Namespace: r.GetAgent().GetNamespace(), Name: r.GetAgent().GetName()}
+	if sid, ok := g.s.requests[id]; ok {
+		ss := g.s.sessions[sid]
+		switch {
+		case ss.Agent != agent:
+			return nil, status.Error(codes.AlreadyExists, "request_id was already used for a different Session")
+		case ss.Deleted:
+			return nil, status.Error(codes.FailedPrecondition, "request_id belongs to a deleted Session")
+		}
+		return &apiv1.CreateSessionResponse{Session: g.proto(ss)}, nil
+	}
+	ss := g.s.newSession(agent, r.GetName(), id)
+	g.s.requests[id] = ss.ID
 	return &apiv1.CreateSessionResponse{Session: g.proto(ss)}, nil
 }
 
@@ -1032,7 +1093,7 @@ type identitySvc struct {
 }
 
 func (g *identitySvc) ResolveAgentIdentity(ctx context.Context, _ *apiv1.ResolveAgentIdentityRequest) (*apiv1.ResolveAgentIdentityResponse, error) {
-	denied := status.Error(codes.Unauthenticated, "token refused")
+	denied := status.Error(codes.Unauthenticated, "token refused") // agentidentity/service.go:52-56
 	token, _ := strings.CutPrefix(bearerOf(ctx), "Bearer ")
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
@@ -1053,8 +1114,12 @@ func (g *identitySvc) ResolveAgentIdentity(ctx context.Context, _ *apiv1.Resolve
 	defer g.s.mu.Unlock()
 	id, err := uuid.Parse(claims.SID)
 	ss := g.s.sessions[id]
-	if err != nil || ss == nil || ss.Deleted || claims.Exp <= g.s.clk.Now().Unix() {
-		return nil, denied
+	if claims.Exp <= g.s.clk.Now().Unix() {
+		return nil, denied // an expired token does not verify
+	}
+	if err != nil || ss == nil || ss.Deleted {
+		// agentidentity/service.go:75: no active session for the actor
+		return nil, status.Error(codes.PermissionDenied, "actor does not belong to an active session")
 	}
 	return &apiv1.ResolveAgentIdentityResponse{
 		Agent:           &apiv1.AgentIdentity{Namespace: ss.Agent.Namespace, Name: ss.Agent.Name, Uid: "uid-" + ss.Agent.Name},

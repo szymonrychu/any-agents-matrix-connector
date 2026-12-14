@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -22,7 +23,12 @@ func (c *Client) ResolveIdentity(ctx context.Context, authorization string) (con
 	defer done()
 	res, err := c.identity.ResolveAgentIdentity(ctx, &apiv1.ResolveAgentIdentityRequest{})
 	if err != nil {
-		return contract.Caller{}, c.grpcErr(ctx, err, true)
+		// Only two answers are possible: kagent does not know the token, or it could not say.
+		err = c.grpcErr(ctx, err, true)
+		if !errors.Is(err, contract.ErrUnauthenticated) {
+			err = fmt.Errorf("%w: %v", contract.ErrUnavailable, err)
+		}
+		return contract.Caller{}, err
 	}
 	session, err := uuid.Parse(res.GetSessionId())
 	ref := contract.AgentRef{Namespace: res.GetAgent().GetNamespace(), Name: res.GetAgent().GetName()}
@@ -39,7 +45,12 @@ type authenticator struct {
 
 // NewAuthenticator returns the Authenticator of the tool port: kagent says which agent and session
 // own the token, the token must also be meant for audience (kagent does not check that).
+//
+// It panics on an empty audience: a check against nothing would let every token through.
 func NewAuthenticator(k contract.Kagent, audience string) contract.Authenticator {
+	if audience == "" {
+		panic("kagent: NewAuthenticator needs an audience")
+	}
 	return &authenticator{k: k, audience: audience}
 }
 

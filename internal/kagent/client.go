@@ -7,9 +7,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -80,6 +83,7 @@ type Client struct {
 	identity apiv1.AgentIdentityServiceClient
 	clock    Clock
 	mu       sync.Mutex
+	warned   sync.Map // task states already logged
 	a2a      map[contract.AgentRef]*a2aclient.Client
 }
 
@@ -104,7 +108,7 @@ func New(cfg config.Kagent, opts ...Option) (*Client, error) {
 	c := &Client{
 		cfg:      cfg,
 		base:     strings.TrimRight(u.Scheme+"://"+u.Host, "/"),
-		hc:       &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}, // no total timeout: a stream can be silent for hours
+		hc:       newHTTPClient(),
 		conn:     conn,
 		sessions: apiv1.NewSessionServiceClient(conn),
 		agents:   apiv1.NewAgentServiceClient(conn),
@@ -116,6 +120,53 @@ func New(cfg config.Kagent, opts ...Option) (*Client, error) {
 		o(c)
 	}
 	return c, nil
+}
+
+// maxAnswer is the largest answer to a call that is not a stream; it fits the 10 MB events of the
+// A2A SDK. A larger one is an error, not memory.
+const maxAnswer = 10 << 20
+
+var errTooLarge = errors.New("answer too large")
+
+// newHTTPClient returns the client of the A2A calls. It has no total timeout (a stream can be
+// silent for hours), follows no redirect (the owner login must not travel to another address)
+// and reads at most maxAnswer bytes of an answer that is not a stream.
+func newHTTPClient() *http.Client {
+	return &http.Client{
+		Transport:     limitTransport{http.DefaultTransport.(*http.Transport).Clone()},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+type limitTransport struct{ next http.RoundTripper }
+
+func (t limitTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(r)
+	if err != nil || strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream") {
+		return resp, err
+	}
+	resp.Body = &limitedBody{ReadCloser: resp.Body, left: maxAnswer}
+	return resp, nil
+}
+
+type limitedBody struct {
+	io.ReadCloser
+	left int64
+}
+
+func (b *limitedBody) Read(p []byte) (int, error) {
+	if b.left < 0 {
+		return 0, errTooLarge
+	}
+	if int64(len(p)) > b.left+1 {
+		p = p[:b.left+1]
+	}
+	n, err := b.ReadCloser.Read(p)
+	b.left -= int64(n)
+	if b.left < 0 {
+		return n, errTooLarge
+	}
+	return n, err
 }
 
 // Close releases the connections.
@@ -185,9 +236,15 @@ func live(s contract.TaskState) bool {
 	return s == contract.TaskSubmitted || s == contract.TaskWorking || s == contract.TaskInputRequired
 }
 
-func toTask(w *a2a.Task) (contract.Task, error) {
+// toTask reads a task. A state this client does not know is an error and is logged once, by state
+// only (the SDK reads every unknown name as TASK_STATE_UNSPECIFIED, a2a/core.go:322-335, so that is
+// the name that can be logged); callers that poll go on polling.
+func (c *Client) toTask(w *a2a.Task) (contract.Task, error) {
 	state, ok := states[w.Status.State]
 	if !ok {
+		if _, seen := c.warned.LoadOrStore(w.Status.State, true); !seen {
+			slog.Warn("kagent: unknown task state", "state", w.Status.State.String())
+		}
 		return contract.Task{}, fmt.Errorf("%w: unknown task state %q", contract.ErrUnavailable, w.Status.State)
 	}
 	sid, err := uuid.Parse(w.ContextID)
@@ -228,10 +285,14 @@ func parseAsk(raw json.RawMessage) *contract.Ask {
 		}
 		return a
 	case "tool_approval_request":
-		a := &contract.Ask{ID: p.ID, Kind: contract.AskApproval}
+		// The request has no id of its own; the ids of its tools say which request it is.
+		a := &contract.Ask{Kind: contract.AskApproval}
+		ids := make([]string, 0, len(p.Tools))
 		for _, t := range p.Tools {
 			a.Approvals = append(a.Approvals, contract.Approval{ID: t.ID, Name: t.Name})
+			ids = append(ids, t.ID)
 		}
+		a.ID = "approval:" + strings.Join(ids, ",")
 		return a
 	}
 	return nil
@@ -275,21 +336,38 @@ func (c *Client) a2aErr(ctx context.Context, err error) error {
 // UNSUPPORTED_OPERATION for both kinds of -32004.
 const reasonNotAccepted = "KAGENT_SEND_NOT_ACCEPTED"
 
+// errorInfoReason reads metadata.reason from any entry of error.data, with or without @type: an
+// entry without it reaches us as Details.
 func errorInfoReason(e *a2a.Error) string {
-	for _, d := range e.TypedDetails {
-		if d.TypeURL != errordetails.ErrorInfoType {
-			continue
-		}
-		if m, ok := d.Value["metadata"].(map[string]string); ok {
-			return m["reason"]
+	for _, m := range append([]map[string]any{e.Details}, detailValues(e.TypedDetails)...) {
+		switch meta := m["metadata"].(type) {
+		case map[string]string:
+			if r := meta["reason"]; r != "" {
+				return r
+			}
+		case map[string]any:
+			if r, _ := meta["reason"].(string); r != "" {
+				return r
+			}
 		}
 	}
 	return ""
 }
 
+func detailValues(ds []*errordetails.Typed) []map[string]any {
+	out := make([]map[string]any, 0, len(ds))
+	for _, d := range ds {
+		out = append(out, d.Value)
+	}
+	return out
+}
+
 // client returns the SDK client of an agent: JSON-RPC at /agents/<ns>/<name>, protocol 1.0, over
 // the http.Client without a total timeout.
 func (c *Client) client(ctx context.Context, a contract.AgentRef) (*a2aclient.Client, error) {
+	if err := validAgent(a); err != nil {
+		return nil, err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if cl := c.a2a[a]; cl != nil {
@@ -303,6 +381,20 @@ func (c *Client) client(ctx context.Context, a contract.AgentRef) (*a2aclient.Cl
 	}
 	c.a2a[a] = cl
 	return cl, nil
+}
+
+var (
+	dnsLabel     = regexp.MustCompile(`\A[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?\z`)
+	dnsSubdomain = regexp.MustCompile(`\A[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)*\z`)
+)
+
+// validAgent checks that the agent is a DNS label and a DNS subdomain, as kagent requires; both
+// become part of a URL path, so nothing else gets through.
+func validAgent(a contract.AgentRef) error {
+	if !dnsLabel.MatchString(a.Namespace) || len(a.Name) > 253 || !dnsSubdomain.MatchString(a.Name) {
+		return fmt.Errorf("%w: invalid agent namespace or name", contract.ErrRejected)
+	}
+	return nil
 }
 
 // callCtx adds the owner login and the hitl extension to a call; the SDK adds A2A-Version.
@@ -341,7 +433,7 @@ func (c *Client) sendMessage(ctx context.Context, a contract.AgentRef, m *a2a.Me
 	if !ok {
 		return contract.Task{}, fmt.Errorf("%w: answer holds no task", contract.ErrUnavailable)
 	}
-	return toTask(task)
+	return c.toTask(task)
 }
 
 // Send starts a turn. The same messageID never starts a second turn.
@@ -405,7 +497,7 @@ func (c *Client) GetTask(ctx context.Context, a contract.AgentRef, taskID string
 	if err != nil {
 		return contract.Task{}, err
 	}
-	return toTask(task)
+	return c.toTask(task)
 }
 
 // ActiveTask returns the newest task of the session that still runs or waits.
@@ -429,7 +521,7 @@ func (c *Client) ActiveTask(ctx context.Context, a contract.AgentRef, session uu
 			if w.Status.Timestamp != nil {
 				at = *w.Status.Timestamp
 			}
-			if best == nil || at.After(bestAt) {
+			if best == nil || !at.Before(bestAt) { // the list is oldest first
 				best, bestAt = w, at
 			}
 		}
@@ -441,7 +533,7 @@ func (c *Client) ActiveTask(ctx context.Context, a contract.AgentRef, session uu
 	if best == nil {
 		return contract.Task{}, false, nil
 	}
-	t, err := toTask(best)
+	t, err := c.toTask(best)
 	return t, err == nil, err
 }
 
@@ -453,25 +545,39 @@ func (c *Client) Cancel(ctx context.Context, a contract.AgentRef, taskID string)
 	return err
 }
 
+// streamCheck is how often Follow asks for the task while its stream is open: a stream that stays
+// open without its last event would otherwise hide the end of the turn.
+const streamCheck = time.Minute
+
 // Follow returns when the task is in a final state or waits for an answer. It reads the stream of
-// the task and asks for the task every 3 s while it has none. It has no timeout of its own: a tool
-// call can be silent for a long time; the context ends it.
-func (c *Client) Follow(ctx context.Context, a contract.AgentRef, taskID string) (contract.Task, error) {
+// the task, asks for the task every 3 s while it has none and every minute while it is open. It has
+// no timeout of its own: a tool call can be silent for a long time; the context ends it.
+//
+// answeredAsk is the id of a question the caller has just answered. kagent can still show that
+// question for a moment after the answer was taken; an input_required task with that Ask.ID counts
+// as working. An empty answeredAsk switches this off.
+func (c *Client) Follow(ctx context.Context, a contract.AgentRef, taskID, answeredAsk string) (contract.Task, error) {
+	stale := func(t contract.Task) bool {
+		return answeredAsk != "" && t.State == contract.TaskInputRequired && t.Ask != nil && t.Ask.ID == answeredAsk
+	}
 	for {
 		t, err := c.GetTask(ctx, a, taskID)
 		switch {
-		case err == nil && settled(t.State):
+		case err == nil && settled(t.State) && !stale(t):
 			return t, nil
 		case err != nil && !errors.Is(err, contract.ErrUnavailable):
 			return contract.Task{}, err
 		case ctx.Err() != nil:
 			return contract.Task{}, ctx.Err()
 		}
-		if err == nil {
-			sawEnd := c.stream(ctx, a, taskID)
+		if err == nil && !stale(t) {
+			got, sawEnd := c.watch(ctx, a, taskID)
+			if got != nil && !stale(*got) {
+				return *got, nil
+			}
 			// The task can have ended between the two calls, and then kagent refuses the stream:
 			// look once more before waiting.
-			if t, err = c.GetTask(ctx, a, taskID); err == nil && settled(t.State) {
+			if t, err = c.GetTask(ctx, a, taskID); err == nil && settled(t.State) && !stale(t) {
 				return t, nil
 			}
 			if sawEnd {
@@ -495,35 +601,72 @@ func (c *Client) sleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// stream reads SubscribeToTask until it ends. It says whether it saw a task that ended or waits.
-// The events are looked at and dropped; their content is not kept or logged.
-func (c *Client) stream(ctx context.Context, a contract.AgentRef, taskID string) bool {
+// watch reads SubscribeToTask until it ends. It says whether it saw a task that ended or waits,
+// and returns the stored task when its own check, every minute, found one that ended or waits.
+// The events are looked at and dropped; their content is not kept or logged. It leaves no
+// goroutine behind.
+func (c *Client) watch(ctx context.Context, a contract.AgentRef, taskID string) (*contract.Task, bool) {
 	cl, err := c.client(ctx, a)
 	if err != nil {
-		return false
+		return nil, false
 	}
-	for ev, err := range cl.SubscribeToTask(c.callCtx(ctx), &a2a.SubscribeToTaskRequest{ID: a2a.TaskID(taskID)}) {
-		if err != nil {
-			return false
+	sctx, cancel := context.WithCancel(ctx)
+	events := make(chan a2a.TaskState)
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		defer close(events)
+		for ev, err := range cl.SubscribeToTask(c.callCtx(sctx), &a2a.SubscribeToTaskRequest{ID: a2a.TaskID(taskID)}) {
+			if err != nil {
+				return
+			}
+			var state a2a.TaskState
+			switch e := ev.(type) {
+			case *a2a.Task:
+				state = e.Status.State
+			case *a2a.TaskStatusUpdateEvent:
+				state = e.Status.State
+			}
+			select {
+			case events <- state:
+			case <-sctx.Done():
+				return
+			}
 		}
-		var state a2a.TaskState
-		switch e := ev.(type) {
-		case *a2a.Task:
-			state = e.Status.State
-		case *a2a.TaskStatusUpdateEvent:
-			state = e.Status.State
-		}
-		if settled(states[state]) {
-			return true
+	}()
+	defer func() {
+		cancel()
+		<-finished
+	}()
+	for {
+		tm := c.clock.NewTimer(streamCheck)
+		select {
+		case state, ok := <-events:
+			tm.Stop()
+			if !ok {
+				return nil, false
+			}
+			if settled(states[state]) {
+				return nil, true
+			}
+		case <-tm.C():
+			if t, err := c.GetTask(ctx, a, taskID); err == nil && settled(t.State) {
+				return &t, true
+			}
+		case <-ctx.Done():
+			tm.Stop()
+			return nil, false
 		}
 	}
-	return false
 }
 
 // ---- gRPC ----
 
 // CreateSession returns the same session for the same requestID.
 func (c *Client) CreateSession(ctx context.Context, a contract.AgentRef, requestID, name string) (uuid.UUID, error) {
+	if err := validAgent(a); err != nil {
+		return uuid.Nil, err
+	}
 	ctx, done := c.withTimeout(c.ownerCtx(ctx), callTimeout)
 	defer done()
 	res, err := c.sessions.CreateSession(ctx, &apiv1.CreateSessionRequest{

@@ -126,15 +126,22 @@ type Kagent interface {
 	// Send starts a turn and returns its task. It waits up to KAGENT_SEND_TIMEOUT for a free
 	// worker. The same messageID never starts a second turn; after ErrNotAccepted send again with it.
 	Send(ctx context.Context, a AgentRef, session uuid.UUID, messageID, text string) (Task, error)
-	// Answer gives one list of answers per question of t.Ask.
+	// Answer gives one list of answers per question of t.Ask. After ErrUnavailable from Answer or
+	// Decline the answer may or may not have been taken: the caller asks GetTask first and sends
+	// again, with the same message id, only when the same ask (Ask.ID) is still open. The task
+	// that Answer and Decline return can still show the old ask; see Follow.
 	Answer(ctx context.Context, a AgentRef, t Task, messageID string, answers [][]string) (Task, error)
 	// Decline refuses every approval of t.Ask.
 	Decline(ctx context.Context, a AgentRef, t Task, messageID, reason string) (Task, error)
 	GetTask(ctx context.Context, a AgentRef, taskID string) (Task, error)
 	// ActiveTask returns the task the session works on or waits with, if any.
 	ActiveTask(ctx context.Context, a AgentRef, session uuid.UUID) (Task, bool, error)
-	// Follow returns when the task is in a final state or input_required.
-	Follow(ctx context.Context, a AgentRef, taskID string) (Task, error)
+	// Follow returns when the task is in a final state or input_required. answeredAsk is the
+	// Ask.ID of a question the caller has just answered: kagent can show that question for a
+	// moment after it took the answer, and an input_required task with that Ask.ID counts as still
+	// working. An empty answeredAsk switches this off. Ask.ID is never empty for a question or an
+	// approval; an approval's is derived from the ids of its tools.
+	Follow(ctx context.Context, a AgentRef, taskID, answeredAsk string) (Task, error)
 	Cancel(ctx context.Context, a AgentRef, taskID string) error
 	ListAgents(ctx context.Context) ([]AgentInfo, error)
 	// ResolveIdentity takes the Authorization header value as received, unchanged.

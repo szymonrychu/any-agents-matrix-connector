@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"1","error":{"code":-32004,"message":"input was not accepted; retry after the session becomes available","data":[{"reason":"UNSUPPORTED_OPERATION","metadata":{"reason":"KAGENT_SEND_NOT_ACCEPTED","retryAfterMs":"100"}}]}}

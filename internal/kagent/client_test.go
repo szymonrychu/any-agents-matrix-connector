@@ -29,7 +29,7 @@ func TestHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "question", func() bool { return srv.Turns(session)[0].State() == contract.TaskInputRequired })
-	if task, err = c.Follow(ctx, agent, task.ID); err != nil || task.Ask == nil {
+	if task, err = c.Follow(ctx, agent, task.ID, ""); err != nil || task.Ask == nil {
 		t.Fatalf("Follow = %+v, %v", task, err)
 	}
 	if _, _, err := c.ActiveTask(ctx, agent, session); err != nil {
@@ -49,7 +49,7 @@ func TestHeaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	followed := make(chan error, 1)
-	go func() { _, err := c.Follow(ctx, agent, working.ID); followed <- err }()
+	go func() { _, err := c.Follow(ctx, agent, working.ID, ""); followed <- err }()
 	waitFor(t, "the stream", func() bool { return calls(srv, "SubscribeToTask") > 0 })
 	if err := c.Cancel(ctx, agent, working.ID); err != nil {
 		t.Fatal(err)
@@ -440,7 +440,7 @@ func TestAnswer_RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	asked, err := c.Follow(t.Context(), agent, task.ID)
+	asked, err := c.Follow(t.Context(), agent, task.ID, "")
 	if err != nil || asked.State != contract.TaskInputRequired || asked.Ask == nil || len(asked.Ask.Questions) != 1 {
 		t.Fatalf("Follow = %+v, %v", asked, err)
 	}
@@ -450,7 +450,7 @@ func TestAnswer_RoundTrip(t *testing.T) {
 	if a := <-got; len(a) != 1 || len(a[0]) != 1 || a[0][0] != "blue" {
 		t.Fatalf("the agent got %v", a)
 	}
-	done, err := c.Follow(t.Context(), agent, task.ID)
+	done, err := c.Follow(t.Context(), agent, task.ID, "")
 	if err != nil || done.State != contract.TaskCompleted {
 		t.Fatalf("Follow after the answer = %+v, %v", done, err)
 	}
@@ -461,7 +461,7 @@ func TestAnswer_WrongIDFailsTheTask(t *testing.T) {
 	srv.OnTurn(func(tn fakekagent.Turn) { _, _ = tn.Ask(contract.Question{Text: "Which colour?"}) })
 	session := newSession(t, c)
 	task, _ := c.Send(t.Context(), agent, session, "m-1", "hello")
-	asked, err := c.Follow(t.Context(), agent, task.ID)
+	asked, err := c.Follow(t.Context(), agent, task.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -469,7 +469,7 @@ func TestAnswer_WrongIDFailsTheTask(t *testing.T) {
 	if _, err := c.Answer(t.Context(), agent, asked, "m-2", [][]string{{"x"}}); err != nil {
 		t.Fatal(err)
 	}
-	if done, err := c.Follow(t.Context(), agent, task.ID); err != nil || done.State != contract.TaskFailed {
+	if done, err := c.Follow(t.Context(), agent, task.ID, ""); err != nil || done.State != contract.TaskFailed {
 		t.Fatalf("Follow = %+v, %v, want failed", done, err)
 	}
 }
@@ -482,7 +482,7 @@ func TestFollow_Stream(t *testing.T) {
 	task, _ := c.Send(t.Context(), agent, session, "m-1", "hello")
 	done := make(chan contract.Task, 1)
 	go func() {
-		got, err := c.Follow(t.Context(), agent, task.ID)
+		got, err := c.Follow(t.Context(), agent, task.ID, "")
 		if err != nil {
 			t.Error(err)
 		}
@@ -505,7 +505,7 @@ func TestFollow_StreamLost(t *testing.T) {
 
 	done := make(chan contract.Task, 1)
 	go func() {
-		got, err := c.Follow(t.Context(), agent, task.ID)
+		got, err := c.Follow(t.Context(), agent, task.ID, "")
 		if err != nil {
 			t.Error(err)
 		}
@@ -536,7 +536,7 @@ func TestFollow_SilentFiveMinutes(t *testing.T) {
 	var got contract.Task
 	go func() {
 		var err error
-		got, err = c.Follow(t.Context(), agent, task.ID)
+		got, err = c.Follow(t.Context(), agent, task.ID, "")
 		done <- err
 	}()
 	waitFor(t, "the stream", func() bool { return calls(srv, "SubscribeToTask") > 0 })
@@ -561,7 +561,7 @@ func TestFollow_EndsWithContext(t *testing.T) {
 	task, _ := c.Send(t.Context(), agent, session, "m-1", "hello")
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { _, err := c.Follow(ctx, agent, task.ID); done <- err }()
+	go func() { _, err := c.Follow(ctx, agent, task.ID, ""); done <- err }()
 	waitFor(t, "the stream", func() bool { return calls(srv, "SubscribeToTask") > 0 })
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
@@ -574,14 +574,14 @@ func TestFollow_FailedTask(t *testing.T) {
 	srv.OnTurn(func(tn fakekagent.Turn) { tn.Fail("model not reachable") })
 	session := newSession(t, c)
 	task, _ := c.Send(t.Context(), agent, session, "m-1", "hello")
-	if got, err := c.Follow(t.Context(), agent, task.ID); err != nil || got.State != contract.TaskFailed {
+	if got, err := c.Follow(t.Context(), agent, task.ID, ""); err != nil || got.State != contract.TaskFailed {
 		t.Fatalf("Follow = %+v, %v", got, err)
 	}
 }
 
 func TestFollow_UnknownTask(t *testing.T) {
 	_, c, _ := fake(t)
-	if _, err := c.Follow(t.Context(), agent, "no-such-task"); !errors.Is(err, contract.ErrNotFound) {
+	if _, err := c.Follow(t.Context(), agent, "no-such-task", ""); !errors.Is(err, contract.ErrNotFound) {
 		t.Fatalf("err = %v, want ErrNotFound", err)
 	}
 }
@@ -604,7 +604,7 @@ func TestFollow_BigEventOnStream(t *testing.T) {
 	task, _ := c.Send(t.Context(), agent, session, "m-1", "hello")
 	done := make(chan contract.Task, 1)
 	go func() {
-		got, err := c.Follow(t.Context(), agent, task.ID)
+		got, err := c.Follow(t.Context(), agent, task.ID, "")
 		if err != nil {
 			t.Error(err)
 		}
