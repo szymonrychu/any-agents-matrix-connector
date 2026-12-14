@@ -6,6 +6,7 @@
 
 - `kagent-matrix-connector migrate` creates the database schema; it needs `DATABASE_URL` only.
 - Settings of all components with checks; a missing or wrong one ends the process with exit code 78.
+- Client of kagent: turns over A2A, sessions, agents and the identity lookup of tool calls over gRPC, with a fake controller for tests.
 
 ## v0.0.1 - 2026-12-14
 
