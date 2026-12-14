@@ -125,13 +125,16 @@ type Kagent interface {
 	RevertSession(ctx context.Context, session uuid.UUID) error
 	// Send starts a turn and returns its task. It waits up to KAGENT_SEND_TIMEOUT for a free
 	// worker. The same messageID never starts a second turn; after ErrNotAccepted send again with it.
+	// With ErrAnswerTooLarge the message was taken: do not send again, find the task with ActiveTask.
 	Send(ctx context.Context, a AgentRef, session uuid.UUID, messageID, text string) (Task, error)
 	// Answer gives one list of answers per question of t.Ask. After ErrUnavailable from Answer or
 	// Decline the answer may or may not have been taken: the caller asks GetTask first and sends
 	// again, with the same message id, only when the same ask (Ask.ID) is still open. The task
 	// that Answer and Decline return can still show the old ask; see Follow.
+	// With ErrAnswerTooLarge the answer was taken: do not send again, find the task with ActiveTask.
 	Answer(ctx context.Context, a AgentRef, t Task, messageID string, answers [][]string) (Task, error)
-	// Decline refuses every approval of t.Ask.
+	// Decline refuses every approval of t.Ask. With ErrAnswerTooLarge the decision was taken: do
+	// not send again, find the task with ActiveTask.
 	Decline(ctx context.Context, a AgentRef, t Task, messageID, reason string) (Task, error)
 	// GetTask returns the stored state of a task of the session. kagent returns the artifacts of a
 	// task with it, and the files of an agent can make that more than the client reads; the session
