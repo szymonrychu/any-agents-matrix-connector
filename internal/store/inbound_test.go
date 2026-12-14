@@ -30,24 +30,6 @@ func put(t *testing.T, db store.DB, in store.NewInbound) bool {
 	return ok
 }
 
-func statuses(t *testing.T, db store.DB) map[string]string {
-	t.Helper()
-	rows, err := db.Query(t.Context(), "SELECT event_id, status FROM inbound")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer rows.Close()
-	got := map[string]string{}
-	for rows.Next() {
-		var id, status string
-		if err := rows.Scan(&id, &status); err != nil {
-			t.Fatal(err)
-		}
-		got[id] = status
-	}
-	return got
-}
-
 func rowOf(t *testing.T, db store.DB, eventID string) store.Inbound {
 	t.Helper()
 	id := scalar[int64](t, db, "SELECT id FROM inbound WHERE event_id = $1", eventID)
