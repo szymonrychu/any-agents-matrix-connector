@@ -23,12 +23,13 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/tools"
 )
 
-// A session without a room learns nothing about the rooms of others: every refusal for an
-// m<n> of another room is the same.
-func TestMasksEveryRefusalForAnInboundReference(t *testing.T) {
+// A session without a room learns nothing about the rooms of others: a message of another room
+// is bad_reference in every state, also when it does not exist.
+func TestMasksReferencesOfOtherRooms(t *testing.T) {
 	w := newWorld(t)
 	w.session("a")
 	other := w.session("b")
+	open(w, roomD)
 	w.room(roomA, "dm", "paused", store.RoomSettingsPatch{Paused: on(true), AgentsMayInitiate: on(true)})
 	w.room(roomB, "dm", "denied", store.RoomSettingsPatch{AgentsMayInitiate: on(true)})
 	w.room(roomC, "dm", "bound", store.RoomSettingsPatch{AgentsMayInitiate: on(true)})
@@ -38,16 +39,29 @@ func TestMasksEveryRefusalForAnInboundReference(t *testing.T) {
 	refs["paused"], _ = w.inbound(roomA)
 	refs["denied"], _ = w.inbound(roomB)
 	refs["bound"], _ = w.inbound(roomC)
-	rooms := map[string]string{"paused": roomA, "denied": roomB, "bound": roomC, "unknown id": roomA}
 	for name, ref := range refs {
 		t.Run(name, func(t *testing.T) {
 			refused(t, w.call("a", "chat_react", map[string]any{"to": ref, "key": "\U0001f44d"}), "bad_reference")
-			refused(t, w.call("a", "chat_send", map[string]any{"text": "x", "reply_to": ref, "room_id": rooms[name]}), "bad_reference")
+			refused(t, w.call("a", "chat_send", map[string]any{"text": "x", "reply_to": ref, "room_id": roomD}), "bad_reference")
 		})
 	}
-	if w.count("sends")+w.count("outbound")+w.count("bindings") != 1 {
+	// A room the session named itself keeps its own refusals.
+	refused(t, w.call("a", "chat_send", map[string]any{"text": "x", "room_id": roomA}), "room_paused")
+	refused(t, w.call("a", "chat_send", map[string]any{"text": "x", "room_id": roomB}), "room_not_allowed")
+	refused(t, w.call("a", "chat_send", map[string]any{"text": "x", "room_id": roomC}), "room_bound")
+	if w.count("sends")+w.count("outbound") != 0 {
 		t.Error("a refusal stored something")
 	}
+}
+
+// Refusals that are about the session itself are not masked.
+func TestReactionKeepsRefusalsAboutTheSession(t *testing.T) {
+	w := newWorld(t)
+	session := w.session("a")
+	open(w, roomD)
+	m, _ := w.inbound(roomD)
+	w.run(roomD, session, "failed", "timeout")
+	refused(t, w.call("a", "chat_react", map[string]any{"to": m, "key": "\U0001f44d"}), "turn_ended")
 }
 
 func TestSend_SameFilesReturnTheExistingSend(t *testing.T) {
@@ -90,7 +104,10 @@ func TestSend_PostedAfterRunEndedAndRoomPaused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ob := outbox.New(w.pool, client, w.policy, contract.NewWake(), noMetrics{}, f.UserID)
+	ob, err := outbox.New(w.pool, client, w.policy, contract.NewWake(), noMetrics{}, f.UserID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		if err := ob.Once(t.Context()); err != nil {
 			t.Fatal(err)

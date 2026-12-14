@@ -7,10 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/anonymize"
@@ -36,6 +39,9 @@ const (
 	reasonFileGone    = "file_unavailable"
 	reasonTooLarge    = "too_large_for_homeserver"
 	reasonUpload      = "upload_failed"
+	// reasonUnclear ends a row whose old post could not be searched for in time: it may be in the
+	// room already, and posting it again could show it twice.
+	reasonUnclear = "unclear"
 )
 
 const (
@@ -50,7 +56,20 @@ const (
 	searchPages = 100
 	// clockSkew is how far before the first try a post of the same row may be dated.
 	clockSkew = 5 * time.Minute
+	// A search that fails is repeated after searchPause, doubling to searchPauseMax, with no call
+	// in between; searchGiveUp after the first failure the row ends as unclear.
+	searchPause    = 30 * time.Second
+	searchPauseMax = 10 * time.Minute
+	searchGiveUp   = 2 * time.Hour
 )
+
+// searchState is what the outbox remembers of a row whose search for an old post failed. It lives
+// in memory: the schema has no field for it, so after a restart the two hours count again from
+// the first failed search of the new process.
+type searchState struct {
+	first, next time.Time
+	pause       time.Duration
+}
 
 // Outbox posts the pending rows, oldest first. The rows of one room keep their order: when one
 // cannot be posted for now, the later rows of that room wait.
@@ -64,14 +83,47 @@ type Outbox struct {
 	user   string
 	log    *slog.Logger
 	period time.Duration
+
+	searches map[int64]*searchState // by outbound id; touched by the one loop only
+	unclear  atomic.Int64
 }
+
+// Unclear counts the rows that ended as unclear since the start of the process. Task 12 exposes
+// it as kmc_outbound_unclear_total, 0 from the start.
+func (o *Outbox) Unclear() int64 { return o.unclear.Load() }
+
+// SetClock replaces the clock; for tests.
+func (o *Outbox) SetClock(now func() time.Time) { o.now = now }
 
 // New makes the outbox. userID is the Matrix id of the bot: a row that was first tried more than
 // 24 hours ago may have been posted without us knowing, and is looked for among the messages
 // from that id before it is posted again. Without a user id no such row is ever posted again.
 // It runs when w rings and every 3 seconds.
-func New(p *pgxpool.Pool, m contract.Matrix, sp contract.SendPolicy, w contract.Wake, sm contract.SendMetrics, userID string) *Outbox {
-	return &Outbox{p: p, m: m, sp: sp, w: w, sm: sm, now: time.Now, user: userID, log: slog.Default(), period: idle}
+func New(p *pgxpool.Pool, m contract.Matrix, sp contract.SendPolicy, w contract.Wake, sm contract.SendMetrics, userID string) (*Outbox, error) {
+	if userID == "" {
+		return nil, errors.New("outbox: the Matrix user id of the bot is empty")
+	}
+	return &Outbox{p: p, m: m, sp: sp, w: w, sm: sm, now: time.Now, user: userID, log: slog.Default(), period: idle,
+		searches: map[int64]*searchState{}}, nil
+}
+
+// errKind names an error for the log without its text, which can hold what a homeserver sent: the
+// SQLSTATE of a database error, the text of a fixed sentinel, the type of anything else.
+func errKind(err error) string {
+	var pg *pgconn.PgError
+	switch {
+	case errors.As(err, &pg):
+		return "sqlstate " + pg.Code
+	case errors.Is(err, contract.ErrMatrixAuth):
+		return contract.ErrMatrixAuth.Error()
+	case errors.Is(err, contract.ErrForbidden):
+		return contract.ErrForbidden.Error()
+	case errors.Is(err, contract.ErrMatrixNotFound):
+		return contract.ErrMatrixNotFound.Error()
+	case errors.Is(err, errSearchIncomplete):
+		return errSearchIncomplete.Error()
+	}
+	return fmt.Sprintf("%T", err)
 }
 
 // Run posts until ctx ends (it returns nil then). A refused token ends it with
@@ -88,7 +140,7 @@ func (o *Outbox) Run(ctx context.Context) error {
 			o.log.Error("matrix token refused")
 			return err
 		case err != nil:
-			o.log.Error("outbox pass failed", slog.String("error", err.Error()))
+			o.log.Error("outbox pass failed", slog.String("error_kind", errKind(err)))
 		}
 		select {
 		case <-ctx.Done():
@@ -150,13 +202,25 @@ func (o *Outbox) post(ctx context.Context, row store.Outbound) (wait, refusedSen
 	if row.Kind != "notice" {
 		reason, err := o.sp.AgentMaySend(ctx, o.p, row.RoomID)
 		if err != nil {
-			o.log.Warn("send policy failed", slog.Int64("outbound", row.ID), slog.String("error", err.Error()))
+			o.log.Warn("send policy failed", slog.Int64("outbound", row.ID), slog.String("error_kind", errKind(err)))
 			return true, false, nil
 		}
 		// Pause means no new turns: a message that was accepted while its run was open is still
 		// posted. Deny rules and everything else still refuse it.
 		if reason != "" && reason != policy.ReasonRoomPaused {
 			return false, true, o.refuse(ctx, row, reason)
+		}
+	}
+	if row.Kind == "agent" {
+		// The flag or a name can change while a row waits: ask again right before the post, and
+		// before a file is uploaded. The body of a file row is its name.
+		refused, err := o.disclosesNames(ctx, row)
+		if err != nil {
+			o.log.Warn("room settings failed", slog.Int64("outbound", row.ID), slog.String("error_kind", errKind(err)))
+			return true, false, nil
+		}
+		if refused {
+			return false, true, o.refuse(ctx, row, anonymize.Refusal)
 		}
 	}
 	content, failure, err := o.content(ctx, row)
@@ -168,29 +232,22 @@ func (o *Outbox) post(ctx context.Context, row store.Outbound) (wait, refusedSen
 	case failure != "":
 		return false, false, o.fail(ctx, row, failure)
 	}
-	if row.Kind == "agent" {
-		// The flag or a name can change while a row waits: ask again right before the post.
-		refused, err := o.disclosesNames(ctx, row, content)
-		if err != nil {
-			o.log.Warn("room settings failed", slog.Int64("outbound", row.ID), slog.String("error", err.Error()))
-			return true, false, nil
-		}
-		if refused {
-			return false, true, o.refuse(ctx, row, anonymize.Refusal)
-		}
-	}
 	if row.EventID == nil && store.OutboundAged(row, o.now(), txnTTL) {
+		st := o.searches[row.ID]
+		if st != nil && o.now().Before(st.next) {
+			return true, false, nil // no call before the next try
+		}
 		id, found, err := o.findPosted(ctx, row)
 		switch {
 		case errors.Is(err, contract.ErrMatrixAuth):
 			return false, false, err
 		case err != nil:
-			// Not looked through: the row stays pending, and is not posted blindly.
-			o.log.Warn("the search for an old post is incomplete, the row stays pending", slog.Int64("outbound", row.ID), slog.String("reason", err.Error()))
-			return true, false, nil
+			return o.searchFailed(ctx, row, st, err)
 		case found:
+			delete(o.searches, row.ID)
 			return false, false, o.sent(ctx, row, id)
 		}
+		delete(o.searches, row.ID)
 	}
 	if err := store.MarkOutboundTried(ctx, o.p, row.ID); err != nil {
 		return false, false, err
@@ -276,21 +333,41 @@ func (o *Outbox) content(ctx context.Context, row store.Outbound) (content json.
 // errSearchIncomplete says that the room could not be searched back to the first try.
 var errSearchIncomplete = errors.New("the room was not searched back to the first try")
 
-// disclosesNames says that the room hides names and the text, caption or file name of the
-// content has a pseudonym in it.
-func (o *Outbox) disclosesNames(ctx context.Context, row store.Outbound, content json.RawMessage) (bool, error) {
+// searchFailed keeps the row pending with a growing pause, and ends it as unclear two hours after
+// the first failed search. The rows of the room behind it wait meanwhile; other rooms do not.
+func (o *Outbox) searchFailed(ctx context.Context, row store.Outbound, st *searchState, err error) (wait, refusedSend bool, _ error) {
+	now := o.now()
+	if st == nil {
+		st = &searchState{first: now, pause: searchPause}
+		o.searches[row.ID] = st
+	}
+	if now.Sub(st.first) >= searchGiveUp {
+		delete(o.searches, row.ID)
+		o.unclear.Add(1)
+		o.log.Warn("old row ended as unclear", slog.Int64("outbound", row.ID), slog.Int64("send", sendID(row)))
+		return false, false, o.fail(ctx, row, reasonUnclear)
+	}
+	st.next = now.Add(st.pause)
+	st.pause = min(st.pause*2, searchPauseMax)
+	o.log.Warn("the search for an old post failed, the row stays pending", slog.Int64("outbound", row.ID), slog.String("error_kind", errKind(err)))
+	return true, false, nil
+}
+
+func sendID(row store.Outbound) int64 {
+	if row.SendID == nil {
+		return 0
+	}
+	return *row.SendID
+}
+
+// disclosesNames says that the room hides names and the text, caption or file name of the row has
+// a pseudonym in it.
+func (o *Outbox) disclosesNames(ctx context.Context, row store.Outbound) (bool, error) {
 	settings, err := store.RoomSettingsFor(ctx, o.p, row.RoomID)
 	if err != nil || !settings.AnonymizeNames {
 		return false, err
 	}
-	var c struct {
-		Body     string `json:"body"`
-		Filename string `json:"filename"`
-	}
-	if json.Unmarshal(content, &c) != nil {
-		return false, nil
-	}
-	return len(anonymize.Disclosed(c.Body)) > 0 || len(anonymize.Disclosed(c.Filename)) > 0, nil
+	return len(anonymize.Disclosed(row.Body)) > 0, nil
 }
 
 // findPosted looks for a post of the row in its room, paging back from the newest message to the
@@ -335,6 +412,9 @@ func (o *Outbox) findPosted(ctx context.Context, row store.Outbound) (eventID st
 			}
 			if json.Unmarshal(raw, &e) != nil {
 				continue
+			}
+			if e.TS == 0 {
+				continue // no time: not evidence that the search has passed the first try
 			}
 			if e.TS < since {
 				return "", false, nil // everything from here on is older than the first try

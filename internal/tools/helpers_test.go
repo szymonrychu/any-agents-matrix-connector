@@ -26,6 +26,7 @@ const (
 	roomA  = "!a:example.com"
 	roomB  = "!b:example.com"
 	roomC  = "!c:example.com"
+	roomD  = "!d:example.com"
 	agentX = "ns/agent-x"
 )
 

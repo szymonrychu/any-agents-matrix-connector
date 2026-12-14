@@ -129,13 +129,17 @@ type reference struct {
 	inbound         bool
 }
 
-// masked answers every refusal for a message of a person in a room that is not the session's own
-// like an unknown message: a session without a room must not learn from the refusals what
-// exists elsewhere.
+// masked answers a refusal that tells something about a room (policy, pause, binding, the
+// permission to start a chat) like an unknown message, for a message of a person in a room the
+// session did not name: a session without a room must not learn what exists elsewhere. Other
+// refusals are about the session itself and stay as they are.
 func masked(err error, field string) error {
 	var te *contract.ToolError
 	if errors.As(err, &te) {
-		return unusableReference(field)
+		switch te.Code {
+		case codeRoomNotAllowed, codeRoomPaused, codeRoomBound, codeRoomNotAuthorised:
+			return unusableReference(field)
+		}
 	}
 	return err
 }
@@ -352,14 +356,6 @@ func (c *Chat) storeSend(ctx context.Context, tx pgx.Tx, caller contract.Caller,
 			return sendOut{}, unusableReference("reply_to")
 		}
 	}
-	out, err := c.storeSendIn(ctx, tx, caller, in, text, t, ref)
-	if in.ReplyTo != "" && ref.inbound && !t.bound {
-		err = masked(err, "reply_to")
-	}
-	return out, err
-}
-
-func (c *Chat) storeSendIn(ctx context.Context, tx pgx.Tx, caller contract.Caller, in sendIn, text string, t target, ref reference) (sendOut, error) {
 	if err := c.admit(ctx, tx, caller, &t); err != nil {
 		return sendOut{}, err
 	}
@@ -382,7 +378,6 @@ func (c *Chat) storeSendIn(ctx context.Context, tx pgx.Tx, caller contract.Calle
 		}
 	}
 	var dup *store.Send
-	var err error
 	if len(uploads) == len(in.FileIDs) {
 		if len(uploads) == 0 {
 			dup, err = store.DuplicateSend(ctx, tx, s, duplicateSeconds, nil, 0)

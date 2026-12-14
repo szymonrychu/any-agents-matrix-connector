@@ -99,8 +99,17 @@ func newRig(t *testing.T, rooms ...string) *rig {
 	c.SetBackoff(time.Millisecond)
 	db := storetest.New(t)
 	r := &rig{t: t, f: f, db: db, pol: &policy{deny: map[string]string{}}, met: &metrics{}, m: &spy{Matrix: c, db: db}, w: contract.NewWake()}
-	r.ob = outbox.New(db, r.m, r.pol, r.w, r.met, bot)
+	r.ob = mustNew(t, db, r.m, r.pol, r.w, r.met, bot)
 	return r
+}
+
+func mustNew(t *testing.T, db *pgxpool.Pool, m contract.Matrix, sp contract.SendPolicy, w contract.Wake, sm contract.SendMetrics, user string) *outbox.Outbox {
+	t.Helper()
+	ob, err := outbox.New(db, m, sp, w, sm, user)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ob
 }
 
 func (r *rig) once() {
@@ -321,7 +330,7 @@ func TestOutbox_RestartPostsOnce(t *testing.T) {
 		t.Fatalf("row after the crash = %+v", rows[0])
 	}
 	// A new process posts the same row again, with the same transaction id.
-	r.ob = outbox.New(r.db, r.m, r.pol, r.w, r.met, bot)
+	r.ob = mustNew(t, r.db, r.m, r.pol, r.w, r.met, bot)
 	r.once()
 	r.once()
 	if got := r.bodies(roomA); !slices.Equal(got, []string{"once"}) {
@@ -386,30 +395,89 @@ func TestOutbox_OlderThan24h_AnIdenticalOlderPostDoesNotCount(t *testing.T) {
 	}
 }
 
-func TestOutbox_OlderThan24h_SearchFailureKeepsTheRowPending(t *testing.T) {
+// clock is a clock a test moves.
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+func (c *clock) add(d time.Duration) {
+	c.mu.Lock()
+	c.t = c.t.Add(d)
+	c.mu.Unlock()
+}
+
+func (r *rig) clock() *clock {
+	c := &clock{t: time.Now()}
+	r.ob.SetClock(c.now)
+	return c
+}
+
+func TestOutbox_NewRefusesAnEmptyUserID(t *testing.T) {
+	if _, err := outbox.New(nil, nil, nil, nil, nil, ""); err == nil {
+		t.Error("an empty user id was taken")
+	}
+}
+
+func TestOutbox_OlderThan24h_SearchWorksAtTheThirdTry(t *testing.T) {
 	r := newRig(t, roomA)
+	c := r.clock()
 	r.send(roomA, "the old one")
 	r.exec("UPDATE outbound SET first_try_at = now() - interval '25 hours'")
+	posted := r.postAt(roomA, bot, "the old one", ago(25*time.Hour-time.Minute))
 	r.f.ForgetTxn()
-	for range 5 {
-		r.f.FailNext("/messages", 500, 0)
+	r.f.FailNext("/messages", 400, 0) // a rejection is not retried by the client
+	r.once()
+	r.once() // inside the pause: no call
+	c.add(31 * time.Second)
+	r.f.FailNext("/messages", 400, 0)
+	r.once()
+	if rows := r.rows(); rows[0].Status != "pending" || len(r.f.Sent(roomA)) != 0 {
+		t.Fatalf("row = %+v", rows[0])
+	}
+	c.add(61 * time.Second)
+	r.once()
+	if rows := r.rows(); rows[0].Status != "sent" || rows[0].EventID == nil || *rows[0].EventID != posted || len(r.f.Sent(roomA)) != 0 {
+		t.Errorf("row = %+v, want sent as %s", rows[0], posted)
+	}
+	if r.ob.Unclear() != 0 {
+		t.Error("unclear counted")
+	}
+}
+
+func TestOutbox_OlderThan24h_SearchFailsForGoodEndsAsUnclear(t *testing.T) {
+	r := newRig(t, roomA, roomB)
+	c := r.clock()
+	r.send(roomA, "the old one")
+	r.exec("UPDATE outbound SET first_try_at = now() - interval '25 hours'")
+	r.send(roomB, "another room")
+	r.send(roomA, "the next one")
+	r.f.ForgetTxn()
+	for range 40 {
+		r.f.FailNext("/messages", 400, 0)
 	}
 	r.once()
-	if got := r.f.Sent(roomA); len(got) != 0 {
-		t.Fatalf("posted blindly: %+v", got)
+	// The other room is not held up, the later row of this room waits.
+	if got := r.bodies(roomB); !slices.Equal(got, []string{"another room"}) {
+		t.Errorf("other room = %v", got)
 	}
-	if rows := r.rows(); rows[0].Status != "pending" {
-		t.Errorf("row = %+v, want pending", rows[0])
+	if got := r.bodies(roomA); len(got) != 0 {
+		t.Errorf("room A = %v", got)
 	}
-	// The homeserver answers again: the row is searched for, not found, and posted.
-	for range 6 {
-		if len(r.f.Sent(roomA)) > 0 {
-			break
-		}
+	for range 20 {
+		c.add(11 * time.Minute)
 		r.once()
 	}
-	if got := r.bodies(roomA); !slices.Equal(got, []string{"the old one"}) {
-		t.Errorf("posted = %v", got)
+	rows := r.rows()
+	if rows[0].Status != "failed" || rows[0].Reason == nil || *rows[0].Reason != "unclear" {
+		t.Fatalf("row = %+v", rows[0])
+	}
+	if got := r.bodies(roomA); !slices.Equal(got, []string{"the next one"}) {
+		t.Errorf("room A = %v: the old row must not be posted, the next one must", got)
+	}
+	if r.ob.Unclear() != 1 {
+		t.Errorf("unclear = %d", r.ob.Unclear())
 	}
 }
 
@@ -715,5 +783,32 @@ func TestOutbox_RefusedTokenEndsRun(t *testing.T) {
 	}
 	if rows := r.rows(); rows[0].Status != "pending" {
 		t.Errorf("row = %+v", rows[0])
+	}
+}
+
+func TestOutbox_HiddenNameInAFileNameIsRefusedBeforeTheUpload(t *testing.T) {
+	r := newRig(t, roomA)
+	name := anonymize.Pseudonym(alice, false) + ".txt"
+	var id int64
+	r.tx(func(tx pgx.Tx) error {
+		var err error
+		id, err = store.InsertSend(t.Context(), tx, store.NewSend{SessionID: uuid.New(), Agent: "ns/a", Kind: "message", RoomID: roomA})
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec(t.Context(), `INSERT INTO send_files (send_id, position, upload_id, name, mime, msgtype, size, sha256, data)
+			VALUES ($1, 0, gen_random_uuid(), $2, 'text/plain', 'm.file', 4, 'x', '\x01020304')`, id, name); err != nil {
+			return err
+		}
+		_, err = store.AddOutbound(t.Context(), tx, store.NewOutbound{RoomID: roomA, Kind: "agent", SendID: id, Files: []store.SendFile{{Position: 0, Name: name}}})
+		return err
+	})
+	r.exec("INSERT INTO room_settings (room_id, anonymize_names) VALUES ($1, true) ON CONFLICT (room_id) DO UPDATE SET anonymize_names = true", roomA)
+	r.once()
+	if got := r.f.Uploads(); len(got) != 0 {
+		t.Errorf("uploaded before the check: %d", len(got))
+	}
+	if status, reason, _ := r.sendStatus(id); status != "refused" || reason == nil || *reason != anonymize.Refusal {
+		t.Errorf("send = %s %v", status, reason)
 	}
 }
