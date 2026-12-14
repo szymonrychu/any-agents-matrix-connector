@@ -4,6 +4,7 @@
 
 ### Added
 
+- Matrix client and sync loop: one /sync response is stored with its position in one transaction (a message is stored once, also across a crash), limited timelines are backfilled, own posts from another device are counted, and media goes through the authenticated endpoints.
 - `kagent-matrix-connector migrate` creates the database schema; it needs `DATABASE_URL` only.
 - Settings of all components with checks; a missing or wrong one ends the process with exit code 78.
 - Prompt texts and rendering, splitting of long messages, and conversion of photos and files (JPEG, PNG, GIF, WebP, HEIC) with size limits checked before decoding and metadata removal.

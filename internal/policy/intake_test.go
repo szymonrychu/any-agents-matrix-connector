@@ -556,3 +556,27 @@ func TestAgentMaySend_ErrorRefuses(t *testing.T) {
 		t.Errorf("a database error refuses: %q, %v", reason, err)
 	}
 }
+
+func TestIntake_MediaPromotionStaysInRoomAndOnMedia(t *testing.T) {
+	w := newWorld(t)
+	g := w.addRoom(group, "group", alice, "Alice")
+	other := w.addRoom("!other:example.com", "group", alice, "Alice")
+	w.rule("allow", "room", group)
+	w.rule("allow", "room", "!other:example.com")
+	w.aliases(group, "hermes")
+	w.receive(other, alice, "", t0.Add(-10*time.Second), photo("elsewhere"))
+	w.receive(g, alice, "plain text before", t0.Add(-10*time.Second))
+	w.receive(g, alice, "hermes look", t0)
+	equal(t, w.statuses(), []string{"ignored/not_mentioned", "ignored/not_mentioned", "new/"})
+}
+
+func TestIntake_MediaAfterHandledMentionIsStillAccepted(t *testing.T) {
+	w := newWorld(t)
+	g := w.addRoom(group, "group", alice, "Alice")
+	w.rule("allow", "room", group)
+	w.aliases(group, "hermes")
+	w.receive(g, alice, "hermes look", t0)
+	w.exec("UPDATE inbound SET status = 'handled'")
+	w.receive(g, alice, "", t0.Add(30*time.Second), photo("after"))
+	equal(t, w.statuses(), []string{"handled/", "new/"})
+}
