@@ -3,6 +3,7 @@ package chunks
 import (
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -75,5 +76,27 @@ func TestSplit_NoChunkLongerThanLimitAndNothingLost(t *testing.T) {
 		if strings.Join(strings.Fields(joined), "") != strings.Join(strings.Fields(text), "") {
 			t.Fatalf("limit %d: text lost", limit)
 		}
+	}
+}
+
+func TestSplit_LongTextWithManyBlankLinesIsLinear(t *testing.T) {
+	text := strings.Repeat("ab\n\n", 200_000) // 800k characters
+	start := time.Now()
+	got := Split(text, 100)
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("took %v: every part searches the whole rest again", d)
+	}
+	if len(got) != 200_000/25 {
+		t.Fatalf("%d chunks", len(got))
+	}
+	for _, c := range got {
+		if utf8.RuneCountInString(c) > 100 {
+			t.Fatal("chunk over the limit")
+		}
+	}
+	blank := strings.Repeat("\n \n", 300_000) + "x"
+	start = time.Now()
+	if got := Split(blank, 100); len(got) != 1 || got[0] != "x" || time.Since(start) > 3*time.Second {
+		t.Fatalf("blank run: %q after %v", got, time.Since(start))
 	}
 }

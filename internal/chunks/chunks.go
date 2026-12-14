@@ -1,13 +1,7 @@
 // Package chunks splits an agent's text into Matrix message bodies.
 package chunks
 
-import (
-	"regexp"
-	"strings"
-	"unicode/utf8"
-)
-
-var blankLine = regexp.MustCompile(`\n[ \t]*\n`)
+import "strings"
 
 // Split cuts text into chunks of at most limit characters (limit below 1 counts as 1). It cuts at
 // the last blank line that starts within the limit, else at the last line break, else at the limit,
@@ -17,7 +11,7 @@ func Split(text string, limit int) []string {
 	var out []string
 	rest := stripBlankLines(text)
 	for rest != "" {
-		if utf8.RuneCountInString(rest) <= limit {
+		if runeOffset(rest, limit) == len(rest) { // at most limit characters
 			out = append(out, rest)
 			break
 		}
@@ -30,27 +24,54 @@ func Split(text string, limit int) []string {
 	return out
 }
 
-func stripBlankLines(text string) string {
-	lines := strings.Split(text, "\n")
-	start, end := 0, len(lines)
-	for start < end && strings.TrimSpace(lines[start]) == "" {
-		start++
+// isBlank tells that a line has nothing but white space.
+func isBlank(line string) bool { return strings.TrimSpace(line) == "" }
+
+// stripBlankLines removes blank lines from the start and the end. It looks only at those lines.
+func stripBlankLines(s string) string {
+	for {
+		nl := strings.IndexByte(s, '\n')
+		if nl < 0 {
+			if isBlank(s) {
+				return ""
+			}
+			break
+		}
+		if !isBlank(s[:nl]) {
+			break
+		}
+		s = s[nl+1:]
 	}
-	for end > start && strings.TrimSpace(lines[end-1]) == "" {
-		end--
+	for {
+		nl := strings.LastIndexByte(s, '\n')
+		if nl < 0 || !isBlank(s[nl+1:]) {
+			return s
+		}
+		s = s[:nl]
 	}
-	return strings.Join(lines[start:end], "\n")
 }
 
 // cutAt is the byte offset where the chunk that starts text ends; text is longer than limit characters.
+// It looks only at the first limit+1 characters (a blank line has to start inside them).
 func cutAt(text string, limit int) int {
-	window := runeOffset(text, limit+1) // bytes of the first limit+1 characters
+	window := runeOffset(text, limit+1)
 	paragraph := 0
-	for _, m := range blankLine.FindAllStringIndex(text, -1) {
-		if utf8.RuneCountInString(text[:m[0]]) > limit {
+	for i := 0; i < window; {
+		j := strings.IndexByte(text[i:window], '\n')
+		if j < 0 {
 			break
 		}
-		paragraph = m[0]
+		j += i
+		k := j + 1
+		for k < len(text) && (text[k] == ' ' || text[k] == '\t') {
+			k++
+		}
+		if k < len(text) && text[k] == '\n' { // a blank line starts here; the next search starts after it
+			paragraph = j
+			i = k + 1
+		} else {
+			i = j + 1
+		}
 	}
 	if paragraph > 0 {
 		return paragraph

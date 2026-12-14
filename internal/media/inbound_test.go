@@ -2,6 +2,7 @@ package media
 
 import (
 	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -10,8 +11,11 @@ import (
 	"math/rand/v2"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/gen2brain/heic"
 	"golang.org/x/image/webp"
 )
 
@@ -505,4 +509,104 @@ func TestInbound_DoesNotChangeTheCallersBytes(t *testing.T) {
 	if !bytes.Equal(src, keep) {
 		t.Fatal("the input was changed")
 	}
+}
+
+func TestHEIC_DeclaredSizeSmallCodedSizeLarge(t *testing.T) {
+	// The decoder reports the size of the ispe box and decodes the size that the file codes. With
+	// every ispe box changed to 64x48 it still reports 64x48 and then returns 4100x4146 pixels:
+	// the file must be refused from what it codes.
+	big, err := os.ReadFile("testdata/solid-17mp.heic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lie := append([]byte{}, big...)
+	n := 0
+	for off := 0; ; {
+		i := bytes.Index(lie[off:], []byte("ispe"))
+		if i < 0 {
+			break
+		}
+		i += off
+		binary.BigEndian.PutUint32(lie[i+8:], 64)
+		binary.BigEndian.PutUint32(lie[i+12:], 48)
+		off = i + 4
+		n++
+	}
+	if n < 2 {
+		t.Fatalf("only %d ispe boxes patched", n)
+	}
+	if cfg, err := heic.DecodeConfig(bytes.NewReader(lie)); err != nil || cfg.Width != 64 {
+		t.Fatalf("the fixture no longer shows the problem: %v %v", cfg, err)
+	}
+	_, err = PrepareInbound(lie, testLimits())
+	wantRefused(t, err, "too_large")
+}
+
+func TestHEIC_CodedSizesAreReadFromTheFile(t *testing.T) {
+	big, err := os.ReadFile("testdata/solid-17mp.heic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := heicPixels(big); err != nil || n != 4100*4146 {
+		t.Fatalf("grid file: %d %v, want %d", n, err, 4100*4146)
+	}
+	// A single picture: the coded size is the 64x48 picture padded to the coding blocks.
+	if n, err := heicPixels(heicGradient(t)); err != nil || n < 64*48 || n > 128*128 {
+		t.Fatalf("single picture: %d %v", n, err)
+	}
+	// A file at the limit is decoded, not refused by the check.
+	l := testLimits()
+	l.InboundImageMaxPixels = 4100 * 4146
+	if p, err := PrepareInbound(big, l); err != nil || p.H != 2576 {
+		t.Fatalf("17 MP with a limit of 17 MP: %v %v", p.H, err)
+	}
+	for name, cut := range map[string][]byte{"empty": nil, "box too long": append([]byte{0, 0, 0xff, 0xff}, big[4:64]...), "truncated": big[:100]} {
+		if _, err := heicPixels(cut); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+func TestHEIC_OnlyTwoDecodesRunAtOnce(t *testing.T) {
+	if cap(heicSlots) != 2 {
+		t.Fatalf("slots: %d", cap(heicSlots))
+	}
+	src := heicGradient(t)
+	var running, peak atomic.Int32
+	done := make(chan struct{})
+	for i := 0; i < 6; i++ {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			heicSlots <- struct{}{}
+			n := running.Add(1)
+			for {
+				p := peak.Load()
+				if n <= p || peak.CompareAndSwap(p, n) {
+					break
+				}
+			}
+			time.Sleep(20 * time.Millisecond)
+			running.Add(-1)
+			<-heicSlots
+		}()
+	}
+	for i := 0; i < 6; i++ {
+		<-done
+	}
+	if peak.Load() > 2 {
+		t.Fatalf("%d at once", peak.Load())
+	}
+	// And the real path takes a slot: with both taken, a decode waits.
+	heicSlots <- struct{}{}
+	heicSlots <- struct{}{}
+	finished := make(chan struct{})
+	go func() { inbound(t, src); close(finished) }()
+	select {
+	case <-finished:
+		t.Fatal("a decode ran without a free slot")
+	case <-time.After(100 * time.Millisecond):
+	}
+	<-heicSlots
+	<-heicSlots
+	<-finished
 }

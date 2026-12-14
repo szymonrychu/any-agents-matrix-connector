@@ -12,6 +12,7 @@ import (
 	"strings"
 	"text/template"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -23,7 +24,29 @@ const maxPreambleBytes = 16 << 10
 
 var escaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;")
 
-func esc(s string) string { return escaper.Replace(s) }
+// escText makes text from a stranger safe for the body of an element: markup is escaped and control
+// characters other than line breaks and tabs are removed.
+func escText(s string) string {
+	return escaper.Replace(strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' || !isControl(r) {
+			return r
+		}
+		return -1
+	}, s))
+}
+
+// escAttr makes text from a stranger safe for an attribute value or for a line of instructions:
+// markup is escaped and every control character, line break and line separator is removed.
+func escAttr(s string) string {
+	return escaper.Replace(strings.Map(func(r rune) rune {
+		if isControl(r) {
+			return -1
+		}
+		return r
+	}, s))
+}
+
+func isControl(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }
 
 // Attachment is the media of a message. Available says that the agent can fetch it with
 // chat_attachment; otherwise Reason says why not. Empty Mime, OriginalName and Reason and a Size
@@ -80,7 +103,7 @@ func Render(in Input) string {
 
 	var b strings.Builder
 	b.WriteString(head)
-	fmt.Fprintf(&b, "\n<chat room=\"%s\" kind=\"%s\" room_id=\"%s\">", esc(in.RoomName), esc(in.RoomKind), esc(in.RoomID))
+	fmt.Fprintf(&b, "\n<chat room=\"%s\" kind=\"%s\" room_id=\"%s\">", escAttr(in.RoomName), escAttr(in.RoomKind), escAttr(in.RoomID))
 	for _, m := range msgs {
 		at := ""
 		if !m.At.IsZero() {
@@ -91,7 +114,7 @@ func Render(in Input) string {
 			role = ` role="admin"`
 		}
 		fmt.Fprintf(&b, "\n<message id=\"m%d\" from=\"%s\" facebook_id=\"%s\" at=\"%s\"%s>%s%s</message>",
-			m.ID, esc(m.From), esc(m.FacebookID), esc(at), role, esc(m.Body), attachmentTag(m, in.HideMediaNames))
+			m.ID, escAttr(m.From), escAttr(m.FacebookID), escAttr(at), role, escText(m.Body), attachmentTag(m, in.HideMediaNames))
 	}
 	b.WriteString("\n</chat>")
 	return b.String()
@@ -132,7 +155,7 @@ func attachmentTag(m Message, hideName bool) string {
 	return "\n<attachment " + strings.Join(attrs, " ") + "/>\n"
 }
 
-func attr(name, value string) string { return name + `="` + esc(value) + `"` }
+func attr(name, value string) string { return name + `="` + escAttr(value) + `"` }
 
 // cut keeps the first n characters of s.
 func cut(s string, n int) string {
@@ -157,13 +180,16 @@ func NewVars(roomName, roomID, sender, ruleName string, now time.Time) Vars {
 	return Vars{RoomName: roomName, RoomID: roomID, Sender: sender, RuleName: ruleName, Now: now.Format("2006-01-02T15:04:05-07:00")}
 }
 
-// RenderPreamble renders a preamble template. A broken template, a variable that does not exist
+// RenderPreamble renders a preamble template; the variables are escaped and made one line first. A broken template, a variable that does not exist
 // and an output of more than 16 KiB are errors.
 func RenderPreamble(tmpl string, v Vars) (string, error) {
 	t, err := template.New("preamble").Option("missingkey=error").Parse(tmpl)
 	if err != nil {
 		return "", fmt.Errorf("preamble: %w", err)
 	}
+	// Names come from strangers and the template output stands among instructions: they are
+	// escaped and put on one line, like attribute values.
+	v = Vars{RoomName: escAttr(v.RoomName), RoomID: escAttr(v.RoomID), Sender: escAttr(v.Sender), RuleName: escAttr(v.RuleName), Now: escAttr(v.Now)}
 	w := &limitedBuilder{max: maxPreambleBytes}
 	if err := t.Execute(w, v); err != nil {
 		return "", fmt.Errorf("preamble: %w", err)
@@ -243,7 +269,7 @@ func MemoryBlock(rule string, sections []Section) string {
 		}
 	}
 	if len(shown) > 0 {
-		parts = append(parts, NotesHeader+"\n<room-notes>\n"+esc(strings.Join(shown, "\n\n"))+"\n</room-notes>")
+		parts = append(parts, NotesHeader+"\n<room-notes>\n"+escText(strings.Join(shown, "\n\n"))+"\n</room-notes>")
 	}
 	if len(index) > 0 {
 		parts = append(parts, NotesIndexHeader+"\n"+strings.Join(index, "\n"))

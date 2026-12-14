@@ -162,6 +162,14 @@ func decodable(data []byte, mime string, l Limits) (src []byte, still bool, err 
 			return nil, false, refused(ReasonUndecodable)
 		}
 		w, h = cfg.Width, cfg.Height
+		// The size above is what the file declares; the largest size it codes is judged as well.
+		pixels, perr := heicPixels(data)
+		if perr != nil {
+			return nil, false, refused(ReasonUndecodable)
+		}
+		if pixels > int64(l.InboundImageMaxPixels) {
+			return nil, false, refused(ReasonTooLarge)
+		}
 	case "image/gif":
 		w, h, err = gifFirstFrameSize(data)
 		if err != nil {
@@ -195,6 +203,8 @@ func decode(src []byte, mime string) (image.Image, error) {
 	case "image/webp":
 		return webp.Decode(r)
 	default:
+		heicSlots <- struct{}{}
+		defer func() { <-heicSlots }()
 		return heic.Decode(r)
 	}
 }
