@@ -301,7 +301,7 @@ func (f *Files) put(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release.Release()
-	defer f.setDeadline(http.NewResponseController(w).SetReadDeadline)()
+	f.setDeadline(http.NewResponseController(w).SetReadDeadline)
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	var tooBig *http.MaxBytesError
 	switch {

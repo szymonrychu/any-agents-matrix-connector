@@ -48,7 +48,7 @@ func (f *Files) get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release.Release()
-	defer f.setDeadline(http.NewResponseController(w).SetWriteDeadline)()
+	f.setDeadline(http.NewResponseController(w).SetWriteDeadline)
 	data, err := store.DownloadBytes(r.Context(), f.p, d.ID)
 	if err != nil {
 		f.log.Error("download bytes not read", slog.Any("error", err))
