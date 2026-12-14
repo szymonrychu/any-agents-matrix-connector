@@ -14,6 +14,7 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 )
@@ -71,9 +72,9 @@ func (i *fakeIntake) Decide(_ context.Context, _ pgx.Tx, room store.Room, m cont
 	i.seen = append(i.seen, m)
 	switch {
 	case room.Encrypted:
-		return contract.Verdict{Status: "ignored", Reason: store.ReasonRoomEncrypted}, nil
+		return contract.Verdict{Status: "ignored", Reason: policy.RoomEncrypted}, nil
 	case room.Kind != nil && *room.Kind == "infrastructure":
-		return contract.Verdict{Status: "ignored", Reason: store.ReasonRoomInfrastructure}, nil
+		return contract.Verdict{Status: "ignored", Reason: policy.RoomInfrastructure}, nil
 	case i.deny[m.Sender]:
 		return contract.Verdict{Status: "ignored", Reason: "denied: user"}, nil
 	case !i.allow[room.RoomID]:

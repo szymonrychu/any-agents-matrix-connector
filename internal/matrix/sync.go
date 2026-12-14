@@ -17,6 +17,7 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/crash"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -538,7 +539,7 @@ func (s *Syncer) applyEvent(ctx context.Context, tx pgx.Tx, roomID string, e raw
 	case errors.Is(err, ErrRedacted):
 		return s.store(ctx, tx, store.NewInbound{Message: m, Status: "ignored", Reason: store.ReasonRedacted, Redacted: true})
 	case errors.Is(err, ErrUnsupported):
-		return s.store(ctx, tx, store.NewInbound{Message: m, Status: "ignored", Reason: store.ReasonUnsupportedContent})
+		return s.store(ctx, tx, store.NewInbound{Message: m, Status: "ignored", Reason: store.ReasonUnsupportedContent, NoBody: true})
 	}
 	return s.intake(ctx, tx, roomID, e, m)
 }
@@ -567,7 +568,7 @@ func (s *Syncer) roomFor(ctx context.Context, tx pgx.Tx, roomID string) (store.R
 
 // intake lets the policy decide about a message and stores it. A text the policy only refuses
 // for now keeps its text, cut at MATRIX_MAX_INBOUND_CHARS; a refusal that withholds the body
-// (see store.WithholdsBody) keeps nothing. A room that hides names loses the media's file name.
+// (see policy.StoresBody) keeps nothing. A room that hides names loses the media's file name.
 func (s *Syncer) intake(ctx context.Context, tx pgx.Tx, roomID string, e rawEvent, m contract.Message) error {
 	// Decide acts on earlier rows (media around a mention), so it runs once per event id (R26).
 	var stored bool
@@ -583,7 +584,7 @@ func (s *Syncer) intake(ctx context.Context, tx pgx.Tx, roomID string, e rawEven
 		return err
 	}
 	bundledBody, bundledAt, bundled := BundledEdit(e.Raw)
-	if !store.WithholdsBody(verdict.Reason) {
+	if policy.StoresBody(verdict.Reason) {
 		m.Body = truncate(m.Body, s.cfg.MaxInboundChars)
 		if m.Media != nil {
 			anonymized, err := s.anonymized(ctx, tx, roomID)
@@ -597,7 +598,7 @@ func (s *Syncer) intake(ctx context.Context, tx pgx.Tx, roomID string, e rawEven
 			}
 		}
 	}
-	in := store.NewInbound{Message: m, Mentioned: verdict.Mentioned, Status: verdict.Status, Reason: verdict.Reason, RuleID: verdict.RuleID}
+	in := store.NewInbound{Message: m, Mentioned: verdict.Mentioned, Status: verdict.Status, Reason: verdict.Reason, RuleID: verdict.RuleID, NoBody: !policy.StoresBody(verdict.Reason)}
 	inserted, err := store.InsertInbound(ctx, tx, in)
 	if err != nil || !inserted {
 		return err
@@ -606,7 +607,7 @@ func (s *Syncer) intake(ctx context.Context, tx pgx.Tx, roomID string, e rawEven
 	if in.Status == "new" {
 		s.newRows++
 	}
-	if bundled && !store.WithholdsBody(verdict.Reason) {
+	if bundled && policy.StoresBody(verdict.Reason) {
 		at := bundledAt
 		_, err = store.ApplyEdit(ctx, tx, roomID, m.EventID, m.Sender, truncate(bundledBody, s.cfg.MaxInboundChars), at)
 	}
@@ -647,7 +648,7 @@ func (s *Syncer) checkForeign(ctx context.Context, tx pgx.Tx, roomID string, e r
 		return err
 	}
 	switch r := verdict.Reason; {
-	case r == "paused", r == "not_allowed", store.WithholdsBody(r):
+	case r == policy.ReasonPaused, r == policy.NotAllowed, !policy.StoresBody(r):
 		return nil
 	}
 	s.log.Warn("a message was sent from the bot's account by somebody else", slog.String("room", roomID), slog.String("event", e.EventID))

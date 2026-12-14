@@ -69,13 +69,6 @@ func TestInsertInbound_Idempotent(t *testing.T) {
 	if got := scalar[string](t, db, "SELECT status FROM inbound"); got != "new" {
 		t.Errorf("status = %s, the first insert must win", got)
 	}
-	if n, err := store.CountNew(t.Context(), db, room); err != nil || n != 1 {
-		t.Errorf("CountNew = %d, %v, want 1", n, err)
-	}
-	put(t, db, store.NewInbound{Message: msg("$2"), Status: "ignored", Reason: "not_allowed"})
-	if n, _ := store.CountNew(t.Context(), db, room); n != 1 {
-		t.Errorf("CountNew = %d after an ignored row, want 1", n)
-	}
 }
 
 func TestInsertInbound_MediaRoundTrip(t *testing.T) {
@@ -133,9 +126,9 @@ func TestInsertInbound_WithheldBodyHasNoRaw(t *testing.T) {
 	db := storetest.New(t)
 	m := msg("$d")
 	m.Media = &store.Media{Kind: "image", URL: "mxc://example.com/p"}
-	for i, reason := range []string{"denied: room", "denied: facebook", store.ReasonRoomEncrypted, store.ReasonRoomInfrastructure, store.ReasonUnsupportedContent} {
+	for i, reason := range []string{"denied: room", "denied: facebook", "room_encrypted", "room_infrastructure", store.ReasonUnsupportedContent} {
 		m.EventID = "$w" + string(rune('a'+i))
-		put(t, db, store.NewInbound{Message: m, Status: "ignored", Reason: reason})
+		put(t, db, store.NewInbound{Message: m, Status: "ignored", Reason: reason, NoBody: true})
 		got := rowOf(t, db, m.EventID)
 		if got.Body != nil || got.Raw != nil || got.MediaKind != nil || got.MediaURL != nil {
 			t.Errorf("reason %q kept body %v raw %s media %v", reason, got.Body, got.Raw, got.MediaKind)
@@ -199,7 +192,7 @@ func TestApplyEdit_OtherSenderWithheldOrRedactedIgnored(t *testing.T) {
 	db := storetest.New(t)
 	t1 := t0.Add(5 * time.Minute)
 	put(t, db, store.NewInbound{Message: msg("$e")})
-	put(t, db, store.NewInbound{Message: msg("$w"), Status: "ignored", Reason: "denied: user"})
+	put(t, db, store.NewInbound{Message: msg("$w"), Status: "ignored", Reason: "denied: user", NoBody: true})
 	put(t, db, store.NewInbound{Message: msg("$r")})
 	if _, err := store.ApplyRedaction(t.Context(), db, room, "$r"); err != nil {
 		t.Fatal(err)
@@ -274,93 +267,4 @@ func TestOldestSyncEventID_SkipsHistoryRows(t *testing.T) {
 	if got := get(); got != "$s1" {
 		t.Errorf("oldest = %q, want $s1", got)
 	}
-}
-
-func photoAt(id string, at time.Time, sender, reason string, withMedia bool) store.NewInbound {
-	m := msg(id)
-	m.At, m.Sender, m.Body = at, sender, ""
-	if withMedia {
-		m.Media = &store.Media{Kind: "image", URL: "mxc://example.com/p", Mime: "image/jpeg", Size: 1234, Name: "IMG_1.jpg", W: 30, H: 20}
-	}
-	return store.NewInbound{Message: m, Status: "ignored", Reason: reason}
-}
-
-func TestPromoteMedia_BeforeMention(t *testing.T) {
-	db := storetest.New(t)
-	mention := t0.Add(10 * time.Minute)
-	put(t, db, photoAt("$30", mention.Add(-30*time.Second), alice, "not_mentioned", true))
-	put(t, db, photoAt("$100", mention.Add(-100*time.Second), alice, "not_mentioned", true))
-	put(t, db, photoAt("$130", mention.Add(-130*time.Second), alice, "not_mentioned", true))
-	put(t, db, photoAt("$text", mention.Add(-10*time.Second), alice, "not_mentioned", false))
-	put(t, db, photoAt("$denied", mention.Add(-10*time.Second), alice, "not_allowed", true))
-	n, err := store.PromoteMedia(t.Context(), db, room, alice, mention, 120*time.Second, 10)
-	if err != nil || n != 2 {
-		t.Fatalf("PromoteMedia = %d, %v, want 2", n, err)
-	}
-	got := statuses(t, db)
-	if got["$30"] != "new" || got["$100"] != "new" || got["$130"] != "ignored" || got["$text"] != "ignored" || got["$denied"] != "ignored" {
-		t.Errorf("statuses = %v", got)
-	}
-	if r := scalar[*string](t, db, "SELECT reason FROM inbound WHERE event_id = '$30'"); r != nil {
-		t.Errorf("promoted reason = %v, want null", *r)
-	}
-}
-
-func TestPromoteMedia_OtherSenderAndRoomUntouched(t *testing.T) {
-	db := storetest.New(t)
-	put(t, db, photoAt("$mine", t0, alice, "not_mentioned", true))
-	put(t, db, photoAt("$theirs", t0, "@v:example.com", "not_mentioned", true))
-	other := photoAt("$other_room", t0, alice, "not_mentioned", true)
-	other.RoomID = "!b:example.com"
-	put(t, db, other)
-	n, err := store.PromoteMedia(t.Context(), db, room, alice, t0, 120*time.Second, 10)
-	if err != nil || n != 1 {
-		t.Fatalf("PromoteMedia = %d, %v, want 1", n, err)
-	}
-	got := statuses(t, db)
-	if got["$mine"] != "new" || got["$theirs"] != "ignored" || got["$other_room"] != "ignored" {
-		t.Errorf("statuses = %v", got)
-	}
-}
-
-func TestPromoteMedia_RespectsQueueCap(t *testing.T) {
-	db := storetest.New(t)
-	mention := t0.Add(10 * time.Minute)
-	for _, s := range []int{10, 20, 30} {
-		put(t, db, photoAt("$"+string(rune('a'+s/10)), mention.Add(-time.Duration(s)*time.Second), alice, "not_mentioned", true))
-	}
-	n, err := store.PromoteMedia(t.Context(), db, room, alice, mention, 120*time.Second, 2)
-	if err != nil || n != 2 {
-		t.Fatalf("PromoteMedia = %d, %v, want 2", n, err)
-	}
-	got := statuses(t, db)
-	if got["$b"] != "new" || got["$c"] != "new" || got["$d"] != "ignored" {
-		t.Errorf("statuses = %v: the newest two must be promoted", got)
-	}
-	if n, _ := store.PromoteMedia(t.Context(), db, room, alice, mention, 120*time.Second, 0); n != 0 {
-		t.Errorf("limit 0 promoted %d", n)
-	}
-}
-
-func TestRecentAcceptedMention(t *testing.T) {
-	db := storetest.New(t)
-	m := msg("$m")
-	m.At = t0
-	put(t, db, store.NewInbound{Message: m, Mentioned: true})
-	later := t0.Add(60 * time.Second)
-	check := func(roomID, sender string, when time.Time, want bool, what string) {
-		t.Helper()
-		got, err := store.RecentAcceptedMention(t.Context(), db, roomID, sender, when, 120*time.Second)
-		if err != nil || got != want {
-			t.Errorf("%s: %v, %v, want %v", what, got, err, want)
-		}
-	}
-	check(room, alice, later, true, "within the window")
-	check(room, "@v:example.com", later, false, "other sender")
-	check("!b:example.com", alice, later, false, "other room")
-	check(room, alice, t0.Add(121*time.Second), false, "too late")
-	exec(t, db, "UPDATE inbound SET status = 'handled'")
-	check(room, alice, later, true, "a handled mention still counts")
-	exec(t, db, "UPDATE inbound SET status = 'ignored', reason = 'not_allowed'")
-	check(room, alice, later, false, "an ignored mention does not")
 }

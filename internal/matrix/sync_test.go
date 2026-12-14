@@ -11,9 +11,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/crash"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -123,7 +125,7 @@ func TestSync_EncryptedInfrastructureUnsupported(t *testing.T) {
 	r.f.Post(roomA, alice, text("cipher"))
 	r.f.Post(roomB, alice, text("space"))
 	r.once()
-	for _, reason := range []string{store.ReasonRoomEncrypted, store.ReasonRoomInfrastructure} {
+	for _, reason := range []string{policy.RoomEncrypted, policy.RoomInfrastructure} {
 		got := r.query("SELECT COALESCE(body, '<null>') || COALESCE(raw::text, '<null>') FROM inbound WHERE reason = $1", reason)
 		if !slices.Equal(got, []string{"<null><null>"}) {
 			t.Errorf("%s rows = %v", reason, got)
@@ -544,5 +546,75 @@ func TestSync_DecideRunsOncePerEvent(t *testing.T) {
 	}
 	if len(r.in.seen) != 1 || len(r.bodies()) != 1 {
 		t.Errorf("Decide calls = %d, rows = %d, want 1 and 1", len(r.in.seen), len(r.bodies()))
+	}
+}
+
+// TestSync_RealIntake runs the sync loop with the real policy.Intake instead of the fake.
+func TestSync_RealIntake(t *testing.T) {
+	r := newRig(t)
+	cfg := policy.NewIntake(config.Policy{
+		Identity:           r.s.cfg.Identity,
+		RoomPolicy:         config.RoomPolicy{DefaultPolicy: "deny", GroupTrigger: "mention"},
+		MaxQueuedPerRoom:   20,
+		MediaMentionWindow: 120 * time.Second,
+	})
+	r.s.in = cfg
+	r.f.AddRoom(roomA, nil, map[string]string{bot: "Bot", alice: "Alice", "@mallory:example.com": "Mallory"})
+	r.f.AddRoom(roomB, nil, map[string]string{bot: "Bot", alice: "Alice"})
+	r.once()
+	rule(t, r, "allow", "room", roomA)
+	rule(t, r, "allow", "room", roomB)
+	rule(t, r, "deny", "user", "@mallory:example.com")
+	exec(t, r, "INSERT INTO room_settings (room_id, trigger) VALUES ('"+roomA+"', 'all')")
+	exec(t, r, "INSERT INTO room_settings (room_id, paused, trigger) VALUES ('"+roomB+"', true, 'all')")
+	r.f.Post(roomA, alice, text("hello"))
+	r.f.Post(roomA, "@mallory:example.com", text("secret"))
+	r.f.Post(roomB, alice, text("while paused"))
+	r.once()
+	got := r.query("SELECT room_id || '/' || sender || '/' || status || '/' || COALESCE(reason, '') || '/' || COALESCE(body, '<null>') FROM inbound ORDER BY id")
+	want := []string{
+		roomA + "/" + alice + "/new//hello",
+		roomA + "/@mallory:example.com/ignored/denied: user/<null>",
+		roomB + "/" + alice + "/ignored/paused/while paused",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("rows = %v\nwant %v", got, want)
+	}
+}
+
+// TestSync_RealIntakePromotesPictureOnce: a picture before a mention joins it, once.
+func TestSync_RealIntakePromotesPictureOnce(t *testing.T) {
+	r := newRig(t)
+	r.s.in = policy.NewIntake(config.Policy{
+		Identity:           r.s.cfg.Identity,
+		RoomPolicy:         config.RoomPolicy{DefaultPolicy: "deny", GroupTrigger: "mention"},
+		MaxQueuedPerRoom:   20,
+		MediaMentionWindow: 120 * time.Second,
+	})
+	r.f.AddRoom(roomA, []fakesynapse.Event{fakesynapse.State("m.bridge", "x", bridge, map[string]any{"com.beeper.room_type.v2": "group"})},
+		map[string]string{bot: "Bot", alice: "Alice", "@carol:example.com": "Carol"})
+	r.once()
+	rule(t, r, "allow", "room", roomA)
+	r.f.Post(roomA, alice, map[string]any{"msgtype": "m.image", "body": "p.png", "url": "mxc://example.com/p", "info": map[string]any{"mimetype": "image/png"}})
+	r.f.Post(roomA, alice, map[string]any{"msgtype": "m.text", "body": "hi", "m.mentions": map[string]any{"user_ids": []string{bot}}})
+	r.once()
+	r.once() // the same response must not promote again
+	got := r.query("SELECT COALESCE(media_kind, 'text') || '/' || status FROM inbound ORDER BY id")
+	if !slices.Equal(got, []string{"image/new", "text/new"}) {
+		t.Errorf("rows = %v", got)
+	}
+	if n := r.query("SELECT count(*)::text FROM inbound"); n[0] != "2" {
+		t.Errorf("rows = %v", n)
+	}
+}
+
+func rule(t *testing.T, r *rig, list, kind, value string) {
+	t.Helper()
+	v, err := policy.ValidateRule(list, kind, value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AddRule(t.Context(), r.db, store.AccessRule{List: v.List, Kind: v.Kind, Value: v.Value}); err != nil {
+		t.Fatal(err)
 	}
 }

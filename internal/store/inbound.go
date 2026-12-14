@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 )
 
@@ -13,23 +12,10 @@ const (
 	ReasonRedacted           = "redacted"
 	ReasonHistory            = "history"
 	ReasonUnsupportedContent = "unsupported_content"
-	ReasonRoomEncrypted      = "room_encrypted"
-	ReasonRoomInfrastructure = "room_infrastructure"
-	reasonDeniedPrefix       = "denied"
 )
 
-// WithholdsBody says whether a row with this reason keeps neither the text nor the raw event:
-// the room may not be read, the sender is denied, or the content is not text or media.
-func WithholdsBody(reason string) bool {
-	switch reason {
-	case ReasonUnsupportedContent, ReasonRoomEncrypted, ReasonRoomInfrastructure, ReasonRedacted:
-		return true
-	}
-	return strings.HasPrefix(reason, reasonDeniedPrefix)
-}
-
 // NewInbound is one message to store. Status is new or ignored; an empty Reason means none.
-// A row that withholds its body (see WithholdsBody) or is Redacted gets no body, no media and no
+// A row with NoBody (the caller asks policy.StoresBody) or Redacted gets no body, no media and no
 // raw event. Source is sync or history; a history row is always ignored.
 type NewInbound struct {
 	Message
@@ -39,6 +25,7 @@ type NewInbound struct {
 	RuleID    *int64
 	Source    string
 	Redacted  bool
+	NoBody    bool
 }
 
 // InsertInbound stores one message once: false when the event id is known already. The sender's
@@ -56,7 +43,7 @@ func InsertInbound(ctx context.Context, db DB, in NewInbound) (bool, error) {
 	var body *string
 	var raw []byte
 	var m Media
-	if !in.Redacted && !WithholdsBody(in.Reason) {
+	if !in.Redacted && !in.NoBody {
 		body = &in.Body
 		raw = in.Raw
 		if in.Media != nil {
@@ -96,8 +83,8 @@ func rawOrNil(raw []byte) any {
 }
 
 // StoreHistoryEvent stores an event of the room's history as an ignored row of source history,
-// with the reason that says why it is not an order (the policy's refusal, or ReasonHistory). A
-// reason that withholds the body keeps neither text nor raw event. The row is new only once:
+// with the reason that says why it is not an order (the policy's refusal, or ReasonHistory). Only
+// ReasonHistory keeps the text and raw event; any refusal reason keeps neither. The row is new only once:
 // false means the event was known.
 func StoreHistoryEvent(ctx context.Context, db DB, m Message, reason string) (bool, error) {
 	return InsertInbound(ctx, db, NewInbound{
@@ -106,6 +93,7 @@ func StoreHistoryEvent(ctx context.Context, db DB, m Message, reason string) (bo
 		Reason:   reason,
 		Source:   "history",
 		Redacted: reason == ReasonRedacted,
+		NoBody:   reason != ReasonHistory,
 	})
 }
 
@@ -153,42 +141,4 @@ func OldestSyncEventID(ctx context.Context, db DB, roomID string) (string, error
 		}
 	}
 	return id, rows.Err()
-}
-
-// CountNew returns the number of rows of the room that wait for a turn.
-func CountNew(ctx context.Context, db DB, roomID string) (int, error) {
-	var n int
-	err := db.QueryRow(ctx, "SELECT count(*) FROM inbound WHERE room_id = $1 AND status = 'new'", roomID).Scan(&n)
-	return n, err
-}
-
-// PromoteMedia accepts the sender's media rows that were ignored as not_mentioned within window
-// of an accepted mention at the given time: the newest first, at most limit rows (the room left
-// in the queue). The count of rows moved to new.
-func PromoteMedia(ctx context.Context, db DB, roomID, sender string, mention time.Time, window time.Duration, limit int) (int, error) {
-	if limit <= 0 {
-		return 0, nil
-	}
-	tag, err := db.Exec(ctx, `
-		UPDATE inbound SET status = 'new', reason = NULL
-		WHERE id IN (
-			SELECT id FROM inbound
-			WHERE room_id = $1 AND sender = $2 AND status = 'ignored' AND reason = 'not_mentioned'
-			  AND media_kind IS NOT NULL AND `+eventTime+` BETWEEN $3 AND $4
-			ORDER BY `+eventTime+` DESC, id DESC LIMIT $5)
-		  AND status = 'ignored' AND reason = 'not_mentioned'`,
-		roomID, sender, mention.Add(-window), mention.Add(window), limit)
-	return int(tag.RowsAffected()), err
-}
-
-// RecentAcceptedMention says whether the sender has a mention in the room that was not ignored,
-// within window before the given time.
-func RecentAcceptedMention(ctx context.Context, db DB, roomID, sender string, when time.Time, window time.Duration) (bool, error) {
-	var found bool
-	err := db.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM inbound
-		               WHERE room_id = $1 AND sender = $2 AND mentioned AND status <> 'ignored'
-		                 AND `+eventTime+` BETWEEN $3 AND $4)`,
-		roomID, sender, when.Add(-window), when).Scan(&found)
-	return found, err
 }
