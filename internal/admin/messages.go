@@ -20,7 +20,13 @@ const (
 	maxLimit     = 200
 )
 
-var inboundStatuses = []string{"new", "in-progress", "handled", "ignored", "failed"}
+type statusChoice struct{ Value, Label string }
+
+var inboundStatuses = []statusChoice{{"new", "waiting for the agent"}, {"in-progress", "being answered"}, {"handled", "answered"}, {"ignored", "not answered"}, {"failed", "failed"}}
+
+func knownStatus(s string) bool {
+	return slices.ContainsFunc(inboundStatuses, func(c statusChoice) bool { return c.Value == s })
+}
 
 // feedQuery asks for messages, newest first. Room "" is every chat, and then only what people
 // wrote; with a room the answers of the bot come in too. Before is the cursor of an older page.
@@ -121,19 +127,19 @@ func (s *Server) feed(ctx context.Context, q feedQuery) ([]msgRow, error) {
 			m.RoomTitle = room
 		}
 		if dir == 0 {
-			m.Direction, m.Sender, m.Name = "in", deref(sender), deref(name)
+			m.Direction, m.Sender, m.Name = "in", safe(deref(sender)), safe(deref(name))
 			m.Kept = body != nil && keepsText(deref(reason))
 			if m.Kept {
-				m.Text = *body
+				m.Text = safeText(*body)
 			}
 			if kind != nil {
-				m.Media = *kind
+				m.Media = safe(*kind)
 				if media != nil {
-					m.Media += " " + *media
+					m.Media += " " + safe(*media)
 				}
 			}
 		} else {
-			m.Direction, m.Sender, m.Kept, m.Text = "out", "the bot", true, deref(body)
+			m.Direction, m.Sender, m.Kept, m.Text = "out", "the bot", true, safeText(deref(body))
 		}
 		return m, nil
 	})
@@ -173,7 +179,7 @@ func statusText(out bool, status string) string {
 	case "failed":
 		return "failed"
 	}
-	return status
+	return "other (" + safe(status) + ")"
 }
 
 // reasonText says in words why a message was not answered. An unknown code is shown as it is.
@@ -205,12 +211,12 @@ func reasonText(reason string) string {
 	if kind, ok := strings.CutPrefix(reason, "denied: "); ok {
 		return "blocked by a rule (" + kind + ")"
 	}
-	return reason
+	return "other reason (" + safe(reason) + ")"
 }
 
 type messagesPage struct {
 	Room, RoomTitle, Status string
-	Statuses                []string
+	Statuses                []statusChoice
 	Rows                    []msgRow
 	Older                   string
 	Rooms                   []roomChoice
@@ -228,7 +234,7 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 		s.render(w, r, http.StatusOK, "messages", "messages", "Messages", messagesPage{Statuses: inboundStatuses})
 		return
 	}
-	if fq.Status != "" && !slices.Contains(inboundStatuses, fq.Status) {
+	if fq.Status != "" && !knownStatus(fq.Status) {
 		s.render(w, r, http.StatusOK, "messages", "messages", "Messages", messagesPage{Statuses: inboundStatuses})
 		return
 	}

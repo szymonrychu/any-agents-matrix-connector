@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,7 +29,7 @@ func accessOf(d policy.Decision) accessView {
 	case d.Allowed:
 		return accessView{"ok", "allowed by the default setting"}
 	case d.Source == policy.SourceRule:
-		return accessView{"no", "blocked by rule #" + strconv.FormatInt(d.RuleID, 10) + " (" + strings.TrimPrefix(d.Reason, "denied: ") + ")"}
+		return accessView{"no", "blocked by rule #" + strconv.FormatInt(d.RuleID, 10) + " (" + ruleKindWord(strings.TrimPrefix(d.Reason, "denied: ")) + ")"}
 	case d.Reason == policy.RoomEncrypted:
 		return accessView{"no", "never answered: encrypted chats cannot be read"}
 	case d.Reason == policy.RoomInfrastructure:
@@ -47,10 +48,10 @@ func deref(s *string) string {
 func roomTitle(r store.Room) string {
 	for _, s := range []*string{r.Name, r.Alias} {
 		if s != nil && *s != "" {
-			return *s
+			return safe(*s)
 		}
 	}
-	return r.RoomID
+	return safe(r.RoomID)
 }
 
 func roomSubject(r store.Room) policy.Subject {
@@ -120,7 +121,7 @@ func (s *Server) waitingByRoom(ctx context.Context, rooms []store.Room, rules []
 		if d := policy.Evaluate(s.personSubject(room, r.sender, r.name), rules, s.cfg.DefaultPolicy); d.Allowed || d.Reason != policy.NotAllowed {
 			continue
 		}
-		out[r.room] = append(out[r.room], waitingPerson{UserID: r.sender, Name: r.name, Messages: r.n, Last: r.last})
+		out[r.room] = append(out[r.room], waitingPerson{UserID: safe(r.sender), Name: safe(r.name), Messages: r.n, Last: r.last})
 	}
 	return out, nil
 }
@@ -173,17 +174,26 @@ func (s *Server) handleRooms(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var page roomsPage
+	settingRows, err := s.p.Query(ctx, "SELECT * FROM room_settings")
+	if err != nil {
+		s.failed(w, r, "room settings", err)
+		return
+	}
+	allSettings, err := pgx.CollectRows(settingRows, pgx.RowToStructByName[store.RoomSettings])
+	if err != nil {
+		s.failed(w, r, "room settings", err)
+		return
+	}
+	settingsOf := make(map[string]store.RoomSettings, len(allSettings))
+	for _, rs := range allSettings {
+		settingsOf[rs.RoomID] = rs
+	}
 	for _, room := range rooms {
-		rs, err := store.RoomSettingsFor(ctx, s.p, room.RoomID)
-		if err != nil {
-			s.failed(w, r, "room settings", err)
-			return
-		}
-		agent, _ := store.EffectiveAgent(rs, global)
+		agent, _ := store.EffectiveAgent(settingsOf[room.RoomID], global)
 		row := roomRow{
-			ID: room.RoomID, Title: roomTitle(room), Kind: deref(room.Kind), Encrypted: room.Encrypted, Members: room.MemberCount,
+			ID: room.RoomID, Title: roomTitle(room), Kind: kindWord(deref(room.Kind)), Encrypted: room.Encrypted, Members: room.MemberCount,
 			Last: room.LastEventAt, Access: accessOf(policy.Evaluate(roomSubject(room), rules, s.cfg.DefaultPolicy)), Agent: agent,
-			Waiting: waiting[room.RoomID], Invited: room.Membership == "invite", Inviter: deref(room.Inviter),
+			Waiting: waiting[room.RoomID], Invited: room.Membership == "invite", Inviter: safe(deref(room.Inviter)),
 			MessageRequest: room.MessageRequest, Queued: queued[room.RoomID],
 		}
 		row.NeedsYou = len(row.Waiting) > 0 || row.Invited || (row.MessageRequest && row.Access.Class != "ok")
@@ -245,6 +255,8 @@ type roomPage struct {
 	MembersList      []memberRow
 	Messages         []msgRow
 	CanAllow         bool
+	CanBlock         bool
+	Never            bool
 }
 
 func (s *Server) settingsVersion(ctx context.Context, db store.DB, roomID string) (string, error) {
@@ -296,7 +308,7 @@ func (s *Server) handleRoom(w http.ResponseWriter, r *http.Request) {
 	agents := s.agents(ctx)
 	effective, _ := store.EffectiveAgent(rs, global)
 	page := roomPage{
-		Alias: deref(room.Alias), Version: version, StoredAgent: deref(rs.Agent), DefaultAgent: deref(global.DefaultAgent),
+		Alias: safe(deref(room.Alias)), Version: version, StoredAgent: deref(rs.Agent), DefaultAgent: deref(global.DefaultAgent),
 		AgentsOK: agents.OK, Choices: agents.choices(deref(rs.Agent)), Trigger: deref(rs.Trigger),
 		EffectiveTrigger: policy.EffectiveTrigger(deref(room.Kind), room.MemberCount, rs.Trigger, s.cfg.GroupTrigger),
 		Flags: map[string]bool{"agents_may_initiate": rs.AgentsMayInitiate, "agents_may_send_files": rs.AgentsMaySendFiles,
@@ -307,11 +319,13 @@ func (s *Server) handleRoom(w http.ResponseWriter, r *http.Request) {
 		page.AgentStatus = agents.status(effective)
 	}
 	page.roomRow = roomRow{
-		ID: id, Title: roomTitle(room), Kind: deref(room.Kind), Encrypted: room.Encrypted, Members: room.MemberCount, Last: room.LastEventAt,
+		ID: id, Title: roomTitle(room), Kind: kindWord(deref(room.Kind)), Encrypted: room.Encrypted, Members: room.MemberCount, Last: room.LastEventAt,
 		Access: accessOf(policy.Evaluate(roomSubject(room), rules, s.cfg.DefaultPolicy)), Agent: effective,
-		Waiting: waiting[id], Invited: room.Membership == "invite", Inviter: deref(room.Inviter), MessageRequest: room.MessageRequest,
+		Waiting: waiting[id], Invited: room.Membership == "invite", Inviter: safe(deref(room.Inviter)), MessageRequest: room.MessageRequest,
 	}
-	page.CanAllow = page.Access.Class != "ok"
+	page.Never = refusedRoom(room)
+	page.CanAllow = !page.Never && page.Access.Class != "ok"
+	page.CanBlock = !page.Never && page.Access.Class != "no"
 
 	members, err := store.RoomMembers(ctx, s.p, id)
 	if err != nil {
@@ -324,7 +338,7 @@ func (s *Server) handleRoom(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		name := deref(m.DisplayName)
-		row := memberRow{UserID: m.UserID, Name: name, FacebookID: deref(m.FacebookID), Access: accessOf(policy.Evaluate(s.personSubject(room, m.UserID, name), rules, s.cfg.DefaultPolicy))}
+		row := memberRow{UserID: safe(m.UserID), Name: safe(name), FacebookID: safe(deref(m.FacebookID)), Access: accessOf(policy.Evaluate(s.personSubject(room, m.UserID, name), rules, s.cfg.DefaultPolicy))}
 		for _, o := range own {
 			row.Own = row.Own || o == m.UserID
 		}
@@ -343,7 +357,7 @@ func (s *Server) handleRoom(w http.ResponseWriter, r *http.Request) {
 		if b.SessionID != nil {
 			sess = b.SessionID.String()[:8]
 		}
-		page.Binding = &bindingView{Session: sess, Agent: deref(b.Agent), Origin: b.Origin, Since: b.CreatedAt, RunOpen: run != nil}
+		page.Binding = &bindingView{Session: sess, Agent: safe(deref(b.Agent)), Origin: b.Origin, Since: b.CreatedAt, RunOpen: run != nil}
 	}
 	if page.Messages, err = s.feed(ctx, feedQuery{Room: id, Limit: 15}); err != nil {
 		s.failed(w, r, "messages", err)
@@ -388,6 +402,14 @@ func (s *Server) handleRoomSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	var patch store.RoomSettingsPatch
 	key, warn := "", ""
+	named := false
+	for _, f := range []string{"agent", "trigger", "agents_may_initiate", "agents_may_send_files", "anonymize_names", "paused", "aliases"} {
+		named = named || r.PostForm.Has(f)
+	}
+	if !named {
+		back(w, r, home, "nothing_to_save")
+		return
+	}
 	if r.PostForm.Has("agent") {
 		agent, k, wn := s.checkAgent(ctx, r.PostForm.Get("agent"), deref(rs.Agent), s.onceAgents(ctx))
 		key, warn = k, wn
@@ -502,6 +524,10 @@ func (s *Server) handleRoomAllow(w http.ResponseWriter, r *http.Request) {
 		}
 		patch.Trigger = store.Put(t)
 	}
+	if refusedRoom(room) {
+		back(w, r, home, "room_never")
+		return
+	}
 	rule, err := policy.ValidateRule("allow", "room", room.RoomID)
 	if err != nil {
 		back(w, r, home, "rule_bad_value")
@@ -547,8 +573,11 @@ func (s *Server) handleRoomAllow(w http.ResponseWriter, r *http.Request) {
 		for i, r := range rows {
 			rs[i] = policy.Rule{ID: r.ID, List: r.List, Kind: r.Kind, Value: r.Value}
 		}
-		blocked = !policy.Evaluate(roomSubject(room), rs, s.cfg.DefaultPolicy).Allowed
-		if room.MessageRequest || room.Membership == "invite" {
+		blocked, err = s.stillBlocked(ctx, tx, room, rs)
+		if err != nil {
+			return err
+		}
+		if !blocked && (room.MessageRequest || room.Membership == "invite") {
 			_, open, err := store.OpenAcceptRequest(ctx, tx, room.RoomID)
 			if err != nil {
 				return err
@@ -576,6 +605,53 @@ func (s *Server) handleRoomAllow(w http.ResponseWriter, r *http.Request) {
 	default:
 		back(w, r, home, "allowed")
 	}
+}
+
+// refusedRoom tells whether the chat is one that is never answered whatever a rule says.
+func refusedRoom(room store.Room) bool {
+	d := policy.Evaluate(roomSubject(room), nil, "deny")
+	return d.Reason == policy.RoomEncrypted || d.Reason == policy.RoomInfrastructure
+}
+
+// stillBlocked tells whether the chat stays shut after the rules: the chat itself or any person
+// in it is blocked by a rule, or nobody is let in. Nothing is accepted for a chat that stays shut.
+func (s *Server) stillBlocked(ctx context.Context, db store.DB, room store.Room, rules []policy.Rule) (bool, error) {
+	members, err := store.RoomMembers(ctx, db, room.RoomID)
+	if err != nil {
+		return false, err
+	}
+	own := append(s.cfg.SelfIDs(), s.cfg.BridgeBots...)
+	var subjects []policy.Subject
+	for _, m := range members {
+		if m.Membership == "join" && !slices.Contains(own, m.UserID) {
+			subjects = append(subjects, s.personSubject(room, m.UserID, deref(m.DisplayName)))
+		}
+	}
+	return !policy.EvaluateAgentRoom(roomSubject(room), subjects, rules, s.cfg.DefaultPolicy).Allowed, nil
+}
+
+func (s *Server) handleRoomBlock(w http.ResponseWriter, r *http.Request) {
+	room, ok := s.knownRoom(w, r)
+	if !ok {
+		return
+	}
+	home := roomHref(room.RoomID)
+	if refusedRoom(room) {
+		back(w, r, home, "room_never")
+		return
+	}
+	rule, err := policy.ValidateRule("deny", "room", room.RoomID)
+	if err != nil {
+		back(w, r, home, "rule_bad_value")
+		return
+	}
+	note := "blocked on the page"
+	if _, err := store.AddRule(r.Context(), s.p, store.AccessRule{List: rule.List, Kind: rule.Kind, Value: rule.Value, Note: &note}); err != nil && !errors.Is(err, store.ErrRuleExists) {
+		s.failed(w, r, "block room", err)
+		return
+	}
+	s.log.Info("room blocked", "room", room.RoomID, "by", subjectOf(r))
+	back(w, r, home, "blocked")
 }
 
 func (s *Server) handleNewConversation(w http.ResponseWriter, r *http.Request) {
@@ -655,7 +731,7 @@ func (s *Server) handlePeople(w http.ResponseWriter, r *http.Request) {
 		}
 		sub := policy.Subject{SenderID: u.UserID, SenderName: deref(u.DisplayName), SenderFacebookID: s.cfg.FacebookID(u.UserID)}
 		page.People = append(page.People, personRow{
-			UserID: u.UserID, Name: deref(u.DisplayName), FacebookID: deref(u.FacebookID), Rooms: in,
+			UserID: safe(u.UserID), Name: safe(deref(u.DisplayName)), FacebookID: safe(deref(u.FacebookID)), Rooms: in,
 			Access: accessOf(policy.Evaluate(sub, rules, s.cfg.DefaultPolicy)),
 		})
 	}

@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,31 +39,46 @@ const (
 
 // keyServer is a fake Keycloak: it serves the certs of one RSA key and signs tokens with it.
 type keyServer struct {
-	srv *httptest.Server
-	key *rsa.PrivateKey
-	kid string
+	srv     *httptest.Server
+	key     *rsa.PrivateKey
+	kid     string
+	fetches atomic.Int32
+	mu      sync.Mutex
+	body    []byte
 }
 
 func newKeyServer(t *testing.T) *keyServer {
+	t.Helper()
+	k := &keyServer{}
+	k.rotate(t, "key-1")
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /protocol/openid-connect/certs", func(w http.ResponseWriter, _ *http.Request) {
+		k.fetches.Add(1)
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(k.body)
+	})
+	k.srv = httptest.NewServer(mux)
+	t.Cleanup(k.srv.Close)
+	return k
+}
+
+// rotate makes a new key with the key id and serves only that one from now on.
+func (k *keyServer) rotate(t *testing.T, kid string) {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
 	}
-	k := &keyServer{key: key, kid: "key-1"}
-	set := jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: k.kid, Algorithm: "RS256", Use: "sig"}}}
+	set := jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &key.PublicKey, KeyID: kid, Algorithm: "RS256", Use: "sig"}}}
 	body, err := json.Marshal(set)
 	if err != nil {
 		t.Fatal(err)
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /protocol/openid-connect/certs", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(body)
-	})
-	k.srv = httptest.NewServer(mux)
-	t.Cleanup(k.srv.Close)
-	return k
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.key, k.kid, k.body = key, kid, body
 }
 
 func (k *keyServer) issuer() string { return k.srv.URL }
@@ -96,7 +113,10 @@ func (k *keyServer) token(t *testing.T, mod ...func(map[string]any)) string {
 	for _, m := range mod {
 		m(c)
 	}
-	return tokenWith(t, k.key, k.kid, c)
+	k.mu.Lock()
+	key, kid := k.key, k.kid
+	k.mu.Unlock()
+	return tokenWith(t, key, kid, c)
 }
 
 // world is a page with a database, a fake kagent and a fake Keycloak.
@@ -198,6 +218,7 @@ func (w *world) addInbound(room, sender, name, body, status, reason string) int6
 // req describes one request; zero values are a signed-in GET with the good token.
 type req struct {
 	method, path string
+	host         string // the Host of the request, kagent.example.com by default
 	form         url.Values
 	header       http.Header
 	noToken      bool
@@ -215,7 +236,10 @@ func (w *world) do(r req) *httptest.ResponseRecorder {
 	} else {
 		body = strings.NewReader("")
 	}
-	hr := httptest.NewRequest(r.method, "https://kagent.example.com"+r.path, body)
+	if r.host == "" {
+		r.host = "kagent.example.com"
+	}
+	hr := httptest.NewRequest(r.method, "https://"+r.host+r.path, body)
 	if r.form != nil {
 		hr.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	}

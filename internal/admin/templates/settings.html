@@ -1,6 +1,6 @@
 {{define "content"}}
 {{with .Data}}
-{{if not .AgentsOK}}<p class="notice bad">The list of agents is not available (kagent does not answer). The default agent cannot be changed and no agent can get new rights now; the text below can still be changed.</p>{{end}}
+{{if not .AgentsOK}}<p class="notice bad">The list of agents is not available (the agent system, kagent, is not reachable). The default agent cannot be changed and no agent can get new rights now; the text below can still be changed.</p>{{end}}
 
 <section>
 <h2>Default agent</h2>
@@ -20,7 +20,7 @@
 <h2>Text for the agent about every chat</h2>
 <p>Told to the agent at the start of a conversation. Empty means the built-in text. You can use {{"{{.RoomName}}"}}, {{"{{.RoomID}}"}}, {{"{{.Sender}}"}}, {{"{{.RuleName}}"}} and {{"{{.Now}}"}}; names from people are made harmless before they go in.</p>
 <form method="post" action="/matrix/settings">
-<label>Text
+<label>Text (placeholders are filled in for every chat)
 <textarea name="preamble" rows="8">{{.Preamble}}</textarea></label>
 <button type="submit">Save</button>
 </form>

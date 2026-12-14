@@ -67,9 +67,9 @@ func requestToken(r store.RoomRequest) string {
 
 func personOf(r store.RoomRequest) string {
 	if n := deref(r.DisplayName); n != "" {
-		return n
+		return safe(n)
 	}
-	return deref(r.Target)
+	return safe(deref(r.Target))
 }
 
 func (s *Server) describe(r store.RoomRequest, titles map[string]string) requestRow {
@@ -78,13 +78,13 @@ func (s *Server) describe(r store.RoomRequest, titles map[string]string) request
 	if title == "" {
 		title = room
 	}
-	row := requestRow{ID: r.ID, Agent: deref(r.Agent), Created: r.CreatedAt, Room: room, RoomTitle: title, Seen: requestToken(r)}
+	row := requestRow{ID: r.ID, Agent: safe(deref(r.Agent)), Created: r.CreatedAt, Room: room, RoomTitle: title, Seen: requestToken(r)}
 	person := personOf(r)
 	switch deref(r.TargetKind) {
 	case "facebook":
-		row.Who = "Facebook id " + deref(r.Target)
+		row.Who = "Facebook id " + safe(deref(r.Target))
 	default:
-		row.Who = deref(r.Target)
+		row.Who = safe(deref(r.Target))
 	}
 	if person == "" {
 		person = "somebody (several people match the name)"
@@ -108,7 +108,7 @@ func (s *Server) describe(r store.RoomRequest, titles map[string]string) request
 		if json.Unmarshal(r.Candidates, &cands) == nil {
 			for _, c := range cands {
 				if c.value() != "" {
-					row.Candidates = append(row.Candidates, candidateView{Value: c.value(), Name: c.DisplayName, UserID: deref(c.UserID), FacebookID: deref(c.FacebookID)})
+					row.Candidates = append(row.Candidates, candidateView{Value: c.value(), Name: safe(c.DisplayName), UserID: safe(deref(c.UserID)), FacebookID: safe(deref(c.FacebookID))})
 				}
 			}
 		}

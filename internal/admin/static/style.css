@@ -39,3 +39,4 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 .withheld { font-style: italic; opacity: .7; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--card); border: 1px solid var(--line); border-radius: .4rem; padding: .75rem; }
 .filters { display: grid; gap: .5rem; }
+.apart { margin-top: 2rem; padding-top: 1rem; border-top: 1px solid var(--line); }

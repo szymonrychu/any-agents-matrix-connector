@@ -16,7 +16,7 @@
 </select></label>
 <label>Value <input name="value" required maxlength="255" autocomplete="off"></label>
 <label>Note for yourself <input name="note" maxlength="200" autocomplete="off"></label>
-<label>Text for the agent when this rule lets somebody in (optional, a template)
+<label>Text for the agent when this rule lets somebody in (optional; it may hold placeholders like {{"{{.Sender}}"}})
 <textarea name="preamble" rows="3"></textarea></label>
 <button type="submit">Add the rule</button>
 </form>
@@ -33,11 +33,11 @@
 {{if .Note}}<p>Note: {{.Note}}</p>{{end}}
 <p class="meta">Rule #{{.ID}}, added {{.CreatedAt | when}}</p>
 <form method="post" action="/matrix/rules/{{.ID}}/preamble">
-<label>Text for the agent (template)
+<label>Text for the agent (may hold placeholders)
 <textarea name="preamble" rows="2">{{.Preamble}}</textarea></label>
 <button type="submit">Save the text</button>
 </form>
-<form method="post" action="/matrix/rules/{{.ID}}/delete"><button type="submit" class="danger">Delete the rule</button></form>
+<p class="apart"><a href="/matrix/rules/{{.ID}}/delete">Delete this rule...</a></p>
 </li>
 {{end}}
 </ul>

@@ -1,6 +1,6 @@
 {{define "content"}}
 {{with .Data}}
-<p>What the connector kept. A message that nobody was allowed to see shows only why it was not answered.</p>
+<p>What the connector kept. For a message whose text was not kept, you see who wrote it, when, and why it was not answered, but not what it said.</p>
 <form method="get" action="/matrix/messages" class="filters">
 <label>Chat
 <select name="room"><option value="">All chats</option>
@@ -8,7 +8,7 @@
 </select></label>
 <label>State
 <select name="status"><option value="">Any</option>
-{{$status := .Status}}{{range .Statuses}}<option value="{{.}}"{{if eq . $status}} selected{{end}}>{{.}}</option>{{end}}
+{{$status := .Status}}{{range .Statuses}}<option value="{{.Value}}"{{if eq .Value $status}} selected{{end}}>{{.Label}}</option>{{end}}
 </select></label>
 <button type="submit">Show</button>
 </form>

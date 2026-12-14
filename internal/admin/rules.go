@@ -61,7 +61,7 @@ func (s *Server) handleRules(w http.ResponseWriter, r *http.Request) {
 	}
 	allow, deny := ruleList{Title: "Rules that let in"}, ruleList{Title: "Rules that block"}
 	for _, rule := range rows {
-		row := ruleRow{ID: rule.ID, List: rule.List, Kind: rule.Kind, Value: rule.Value, Note: deref(rule.Note), Preamble: deref(rule.Preamble), CreatedAt: rule.CreatedAt}
+		row := ruleRow{ID: rule.ID, List: rule.List, Kind: ruleKindWord(rule.Kind), Value: safe(rule.Value), Note: safe(deref(rule.Note)), Preamble: deref(rule.Preamble), CreatedAt: rule.CreatedAt}
 		if rule.Kind == "room" {
 			row.Room = titles[rule.Value]
 		}
@@ -128,10 +128,43 @@ func ruleID(r *http.Request) (int64, bool) {
 	return id, err == nil && id > 0
 }
 
+type deletePage struct {
+	Rule ruleRow
+}
+
+// handleRuleDeleteAsk shows the rule and asks once more; nothing is deleted by looking at it.
+func (s *Server) handleRuleDeleteAsk(w http.ResponseWriter, r *http.Request) {
+	id, ok := ruleID(r)
+	if !ok {
+		s.notFound(w, r, "That rule does not exist.")
+		return
+	}
+	rows, _, err := s.rules(r.Context())
+	if err != nil {
+		s.failed(w, r, "rules", err)
+		return
+	}
+	for _, rule := range rows {
+		if rule.ID == id {
+			row := ruleRow{ID: rule.ID, List: rule.List, Kind: ruleKindWord(rule.Kind), Value: safe(rule.Value), Note: safe(deref(rule.Note))}
+			s.render(w, r, http.StatusOK, "ruledelete", "rules", "Delete this rule?", deletePage{Rule: row})
+			return
+		}
+	}
+	s.notFound(w, r, "That rule does not exist (any more).")
+}
+
 func (s *Server) handleRuleDelete(w http.ResponseWriter, r *http.Request) {
+	if !s.form(w, r) {
+		return
+	}
 	id, ok := ruleID(r)
 	if !ok {
 		back(w, r, rulesHome, "rule_gone")
+		return
+	}
+	if r.PostForm.Get("confirm") != "yes" {
+		http.Redirect(w, r, rulesHome+"/"+strconv.FormatInt(id, 10)+"/delete", http.StatusSeeOther)
 		return
 	}
 	deleted, err := store.DeleteRule(r.Context(), s.p, id)

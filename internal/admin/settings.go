@@ -54,7 +54,7 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	for _, a := range agents.Agents {
 		ref := a.Ref.String()
 		listed[ref] = true
-		page.Agents = append(page.Agents, agentRow{Ref: ref, Description: a.Description, Status: agents.status(ref), MayRequestRooms: perms[ref]})
+		page.Agents = append(page.Agents, agentRow{Ref: ref, Description: safe(a.Description), Status: agents.status(ref), MayRequestRooms: perms[ref]})
 	}
 	// An agent that has the right but is not in kagent's list (or the list is away) is still shown,
 	// so that the right can be taken away.
@@ -86,6 +86,10 @@ func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var patch store.SettingsPatch
 	key := "saved"
+	if !r.PostForm.Has("default_agent") && !r.PostForm.Has("preamble") {
+		back(w, r, settingsHome, "nothing_to_save")
+		return
+	}
 	if r.PostForm.Has("default_agent") {
 		global, err := store.GetSettings(ctx, s.p)
 		if err != nil {

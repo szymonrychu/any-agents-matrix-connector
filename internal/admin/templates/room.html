@@ -1,16 +1,22 @@
 {{define "content"}}
 {{with .Data}}
 <p class="meta">{{.ID}}{{if .Alias}} - {{.Alias}}{{end}}</p>
-<p>{{if .Kind}}{{.Kind}} chat, {{end}}{{.Members}} people{{if .Encrypted}}, encrypted{{end}}{{if .Last}}, last message {{.Last | when}}{{end}}.</p>
+<p>{{if .Kind}}{{.Kind}}, {{end}}{{.Members}} people{{if .Encrypted}}, encrypted{{end}}{{if .Last}}, last message {{.Last | when}}{{end}}.</p>
 <p class="status {{.Access.Class}}">{{.Access.Text}}</p>
 {{if .Invited}}<p>The bot was invited{{if .Inviter}} by {{.Inviter}}{{end}} and has not joined yet. Allowing the chat makes it join.</p>{{end}}
 {{if .MessageRequest}}<p>This is a message request: somebody wrote to the bot for the first time. Allowing the chat accepts it.</p>{{end}}
-{{range .Waiting}}<p>{{if .Name}}{{.Name}}{{else}}{{.UserID}}{{end}} wrote {{.Messages}} message{{if ne .Messages 1}}s{{end}} that nobody answered because no rule lets them in.</p>{{end}}
+{{range .Waiting}}<p>{{if .Name}}{{.Name}} ({{.UserID}}){{else}}{{.UserID}}{{end}} wrote {{.Messages}} message{{if ne .Messages 1}}s{{end}} that nobody answered because no rule lets them in.</p>{{end}}
 
+{{if .Never}}
+<section>
+<h2>Allow or block</h2>
+<p>This chat is never answered: {{.Access.Text}}. A rule would change nothing, so there is nothing to allow or block here.</p>
+</section>
+{{end}}
 {{if .CanAllow}}
 <section>
 <h2>Allow this chat</h2>
-<p>Allowing adds a rule that lets everybody in this chat write to the agent. Blocking rules still win.</p>
+<p>Allowing adds a rule that lets everybody in this chat write to the agent: {{.Title}} ({{.ID}}). Blocking rules still win.</p>
 <form method="post" action="/matrix/rooms/{{.ID | pathseg}}/allow">
 {{if .AgentsOK}}
 <label>Agent
@@ -19,10 +25,10 @@
 {{range .Choices}}<option value="{{.Ref}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
 </select></label>
 {{else}}
-<p class="notice bad">The list of agents is not available (kagent does not answer). The chat can be allowed with its current agent, or the default agent, only.</p>
+<p class="notice bad">The list of agents is not available (the agent system, kagent, is not reachable). The chat can be allowed with its current agent, or the default agent, only.</p>
 <input type="hidden" name="agent" value="{{.StoredAgent}}">
 {{end}}
-<label>Answers
+<label>When the bot answers
 <select name="trigger">
 <option value="">The usual for this kind of chat</option>
 <option value="all">Every message</option>
@@ -33,10 +39,18 @@
 </section>
 {{end}}
 
+{{if .CanBlock}}
+<section>
+<h2>Block this chat</h2>
+<p>Adds a rule that blocks this whole chat ({{.Title}}, {{.ID}}): nobody in it reaches an agent. A block always wins over an allow.</p>
+<form method="post" action="/matrix/rooms/{{.ID | pathseg}}/block"><button type="submit" class="danger">Block this chat</button></form>
+</section>
+{{end}}
+
 <section>
 <h2>Agent and settings</h2>
 {{if .Agent}}<p>Answered by <strong>{{.Agent}}</strong>{{if .StoredAgent}} (set for this chat){{else}} (the default agent){{end}}: {{if eq .AgentStatus "ready"}}ready{{else if eq .AgentStatus "not ready"}}<span class="bad">not ready, it cannot answer yet</span>{{else if eq .AgentStatus "does not exist"}}<span class="bad">does not exist in kagent, nothing is answered</span>{{else}}state unknown{{end}}.</p>{{else}}<p class="bad">No agent is set for this chat and there is no default agent, so nothing is answered.</p>{{end}}
-{{if not .AgentsOK}}<p class="notice bad">The list of agents is not available (kagent does not answer). The agent of this chat cannot be changed now; the rest can.</p>{{end}}
+{{if not .AgentsOK}}<p class="notice bad">The list of agents is not available (the agent system, kagent, is not reachable). The agent of this chat cannot be changed now; the rest can.</p>{{end}}
 <form method="post" action="/matrix/rooms/{{.ID | pathseg}}/settings">
 <input type="hidden" name="v" value="{{.Version}}">
 {{if .AgentsOK}}
@@ -46,7 +60,7 @@
 {{range .Choices}}<option value="{{.Ref}}"{{if .Selected}} selected{{end}}>{{.Label}}</option>{{end}}
 </select></label>
 {{end}}
-<label>Answers
+<label>When the bot answers
 <select name="trigger">
 <option value=""{{if not .Trigger}} selected{{end}}>The usual (now: {{if eq .EffectiveTrigger "all"}}every message{{else}}only when mentioned{{end}})</option>
 <option value="all"{{if eq .Trigger "all"}} selected{{end}}>Every message</option>
@@ -83,7 +97,7 @@
 <h2>People in this chat</h2>
 {{if .MembersList}}
 <ul class="cards">
-{{range .MembersList}}<li class="card"><strong>{{if .Name}}{{.Name}}{{else}}{{.UserID}}{{end}}</strong>{{if .Own}} (the bot or its bridge){{end}}<br><span class="meta">{{.UserID}}{{if .FacebookID}}, Facebook {{.FacebookID}}{{end}}</span><br><span class="status {{.Access.Class}}">{{.Access.Text}}</span></li>{{end}}
+{{range .MembersList}}<li class="card"><strong>{{if .Name}}{{.Name}} ({{.UserID}}){{else}}{{.UserID}}{{end}}</strong>{{if .Own}} (the bot or its bridge){{end}}<br><span class="meta">{{if .FacebookID}}Facebook {{.FacebookID}}{{end}}</span><br><span class="status {{.Access.Class}}">{{.Access.Text}}</span></li>{{end}}
 </ul>
 {{else}}<p>No people known.</p>{{end}}
 </section>
@@ -91,7 +105,7 @@
 <section>
 <h2>Latest messages</h2>
 {{template "feed" .Messages}}
-<p><a href="/matrix/messages?room={{.ID | pathseg}}">All messages of this chat</a></p>
+<p><a href="/matrix/messages?room={{.ID}}">All messages of this chat</a></p>
 </section>
 {{end}}
 {{end}}

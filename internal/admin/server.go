@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
@@ -63,9 +64,11 @@ func New(p *pgxpool.Pool, k contract.Kagent, cfg config.Page) (http.Handler, err
 	if s.pages, err = loadPages(); err != nil {
 		return nil, err
 	}
-	if u, err := url.Parse(cfg.PublicURL); err == nil && u.Scheme != "" && u.Host != "" {
-		s.trusted = u.Scheme + "://" + u.Host
+	u, err := url.Parse(cfg.PublicURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, errors.New("page: PAGE_PUBLIC_URL must be an http or https address")
 	}
+	s.trusted = strings.ToLower(u.Scheme + "://" + u.Host)
 	static, err := fs.Sub(staticFiles, "static")
 	if err != nil {
 		return nil, err
@@ -75,10 +78,8 @@ func New(p *pgxpool.Pool, k contract.Kagent, cfg config.Page) (http.Handler, err
 	s.routes(mux)
 
 	cop := http.NewCrossOriginProtection()
-	if s.trusted != "" {
-		if err := cop.AddTrustedOrigin(s.trusted); err != nil {
-			return nil, fmt.Errorf("page: PAGE_PUBLIC_URL: %w", err)
-		}
+	if err := cop.AddTrustedOrigin(s.trusted); err != nil {
+		return nil, fmt.Errorf("page: PAGE_PUBLIC_URL: %w", err)
 	}
 	cop.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, http.StatusForbidden, "That request did not come from this page.")
@@ -98,8 +99,10 @@ func (s *Server) routes(mux *http.ServeMux) {
 	get("/requests", s.handleRequests)
 	post("/rooms/{id}/settings", s.handleRoomSettings)
 	post("/rooms/{id}/allow", s.handleRoomAllow)
+	post("/rooms/{id}/block", s.handleRoomBlock)
 	post("/rooms/{id}/new-conversation", s.handleNewConversation)
 	post("/rules", s.handleRuleAdd)
+	get("/rules/{id}/delete", s.handleRuleDeleteAsk)
 	post("/rules/{id}/delete", s.handleRuleDelete)
 	post("/rules/{id}/preamble", s.handleRulePreamble)
 	post("/settings", s.handleSettingsSave)
@@ -119,6 +122,15 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cache-Control", "no-store")
+		defer func() {
+			if p := recover(); p != nil {
+				if p == http.ErrAbortHandler {
+					panic(p)
+				}
+				s.log.Error("page panic", "kind", fmt.Sprintf("%T", p))
+				s.refuse(w, http.StatusInternalServerError, "Something went wrong. Nothing was shown. Try again.")
+			}
+		}()
 		subject, err := s.verifier.Verify(r)
 		switch {
 		case errors.Is(err, ErrKeysUnavailable):
@@ -140,16 +152,14 @@ func (s *Server) guard(next http.Handler) http.Handler {
 	})
 }
 
-// sameOrigin refuses a post whose Origin names another site, whatever Sec-Fetch-Site says.
+// sameOrigin refuses a post whose Origin is not the public address of the page (scheme, host and
+// port), whatever Sec-Fetch-Site says and whatever Host the request carries.
 func (s *Server) sameOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			if origin := r.Header.Get("Origin"); origin != "" && origin != s.trusted {
-				u, err := url.Parse(origin)
-				if err != nil || u.Host == "" || u.Host != r.Host {
-					s.refuse(w, http.StatusForbidden, "That request did not come from this page.")
-					return
-				}
+			if origin := r.Header.Get("Origin"); origin != "" && strings.ToLower(origin) != s.trusted {
+				s.refuse(w, http.StatusForbidden, "That request did not come from this page.")
+				return
 			}
 		}
 		next.ServeHTTP(w, r)
@@ -180,9 +190,9 @@ var notices = map[string]notice{
 	"stale":                     {false, "Not saved: the settings of this chat were changed by somebody else (or in another window) after you opened the page. The page now shows what is stored. Check it and save again."},
 	"agent_missing":             {false, "Not saved: that agent does not exist in kagent. Pick one from the list."},
 	"agent_bad":                 {false, "Not saved: an agent is written as namespace/name, for example agents/helper."},
-	"agent_unavailable":         {false, "Not saved: the list of agents cannot be read from kagent right now, so a different agent cannot be checked. Try again in a minute."},
+	"agent_unavailable":         {false, "Not saved: the list of agents cannot be read from the agent system (kagent) right now, so a different agent cannot be checked. Try again in a minute."},
 	"agent_not_ready":           {true, "Saved. That agent exists but is not ready yet, so it cannot answer until it is."},
-	"trigger_bad":               {false, "Not saved: the trigger must be \"all messages\", \"only when the bot is mentioned\" or the default."},
+	"trigger_bad":               {false, "Not saved: choose when the bot answers: every message, only when it is mentioned, or the usual."},
 	"flag_bad":                  {false, "Not saved: a switch had a value that is not on or off."},
 	"aliases_bad":               {false, "Not saved: the names must be 1 to 64 characters each, at most 10, one per line, and contain a letter or a digit."},
 	"room_gone":                 {false, "That chat is not known."},
@@ -190,6 +200,9 @@ var notices = map[string]notice{
 	"allowed_accept":            {true, "The chat is allowed. It is a message request, so it will be accepted in a moment and the next message goes to the agent."},
 	"allow_blocked":             {false, "The rule was added, but the chat is still not let in: a blocking rule or the kind of chat keeps it out. See the rules."},
 	"allowed_not_ready":         {true, "The chat is allowed, but its agent is not ready yet, so it cannot answer until it is."},
+	"nothing_to_save":           {false, "Nothing was saved: the form had no field to save."},
+	"room_never":                {false, "Nothing was changed: this chat is never answered, whatever a rule says."},
+	"blocked":                   {true, "The chat is blocked. Nobody in it reaches an agent."},
 	"allow_no_agent":            {false, "Not allowed yet: this chat has no agent. Pick an agent for it (or set a default agent under Settings) and allow it again."},
 	"new_conversation_done":     {true, "Done. The next message in this chat starts a new conversation, and the agent starts with its current instructions."},
 	"new_conversation_none":     {true, "This chat has no conversation at the moment. The next message starts a new one anyway."},
@@ -202,7 +215,7 @@ var notices = map[string]notice{
 	"rule_bad_kind":             {false, "Not added: choose what the rule is about (a person, a Facebook id, a chat, a chat address or a display name)."},
 	"rule_bad_value":            {false, "Not added: the value does not fit the kind. A person is written @name:server, a Facebook id is digits only, a chat is !id:server, a chat address is #name:server."},
 	"rule_bad_display_name":     {false, "Not added: a display name can only block. Anybody can choose any name, so a name must never let somebody in."},
-	"rule_bad_template":         {false, "Not saved: the text does not work as a template. Use the Preview to see what is wrong."},
+	"rule_bad_template":         {false, "Not saved: the text does not work: a placeholder is wrong or a bracket is missing. Use the preview to see what is wrong."},
 	"preamble_saved":            {true, "Saved."},
 	"permission_on":             {true, "This agent may now ask the owner for chats."},
 	"permission_off":            {true, "This agent may no longer ask for chats."},
@@ -306,8 +319,15 @@ func (s *Server) notFound(w http.ResponseWriter, r *http.Request, what string) {
 	s.render(w, r, http.StatusNotFound, "message", "", "Not found", what)
 }
 
+// failed answers an error of the database or of a page. The log carries the operation and the
+// SQLSTATE of a database error, never the text of the error, which can hold names and messages.
 func (s *Server) failed(w http.ResponseWriter, r *http.Request, what string, err error) {
-	s.log.Error("page error", "what", what, "err_type", fmt.Sprintf("%T", err))
+	state := ""
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		state = pg.Code
+	}
+	s.log.Error("page error", "operation", what, "sqlstate", state)
 	s.render(w, r, http.StatusInternalServerError, "message", "", "Something went wrong", "The page could not read or write its data. Try again in a moment.")
 }
 

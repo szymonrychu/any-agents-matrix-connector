@@ -9,7 +9,7 @@
 {{range .People}}
 <li class="card">
 <p><strong>{{if .Name}}{{.Name}}{{else}}{{.UserID}}{{end}}</strong><br><span class="meta">{{.UserID}}{{if .FacebookID}}, Facebook {{.FacebookID}}{{end}}</span></p>
-<p class="status {{.Access.Class}}">{{if eq .Access.Class "ok"}}allowed{{else if eq .Access.Class "no"}}blocked{{else}}not allowed yet{{end}}: {{.Access.Text}}</p>
+<p class="status {{.Access.Class}}">{{.Access.Text}}</p>
 {{if .Rooms}}<p class="meta">In: {{range $i, $r := .Rooms}}{{if $i}}, {{end}}<a href="/matrix/rooms/{{$r.ID | pathseg}}">{{$r.Title}}</a>{{end}}</p>{{end}}
 </li>
 {{end}}

@@ -5,7 +5,9 @@ import (
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -28,7 +30,7 @@ func TestLogin(t *testing.T) {
 		{"good token", req{path: "/matrix/"}, http.StatusOK},
 		{"no token", req{path: "/matrix/", noToken: true}, http.StatusUnauthorized},
 		{"alg none", req{path: "/matrix/", token: noneToken}, http.StatusUnauthorized},
-		{"another key", req{path: "/matrix/", token: tokenWith(t, other, w.keys.kid, w.keys.claims())}, http.StatusUnauthorized},
+		{"another key", req{path: "/matrix/", token: tokenWith(t, other, "key-1", w.keys.claims())}, http.StatusUnauthorized},
 		{"another key id", req{path: "/matrix/", token: tokenWith(t, other, "key-2", w.keys.claims())}, http.StatusUnauthorized},
 		{"another issuer", req{path: "/matrix/", token: w.keys.token(t, func(c map[string]any) { c["iss"] = "https://evil.example.com" })}, http.StatusUnauthorized},
 		{"expired", req{path: "/matrix/", token: w.keys.token(t, func(c map[string]any) { c["exp"] = time.Now().Add(-time.Hour).Unix() })}, http.StatusUnauthorized},
@@ -72,19 +74,20 @@ func TestKeycloakDown(t *testing.T) {
 	if rec := w.get("/matrix/"); rec.Code != http.StatusOK {
 		t.Fatalf("with keys: %d", rec.Code)
 	}
-	// A new key that the page has not seen, signed while Keycloak is gone.
-	other, err := rsa.GenerateKey(rand.Reader, 2048)
-	if err != nil {
-		t.Fatal(err)
-	}
-	unknownKey := tokenWith(t, other, "key-9", w.keys.claims())
 	w.keys.srv.Close()
-
 	if rec := w.get("/matrix/"); rec.Code != http.StatusOK {
 		t.Errorf("known keys keep working: %d", rec.Code)
 	}
-	if rec := w.do(req{path: "/matrix/", token: unknownKey}); rec.Code != http.StatusServiceUnavailable {
-		t.Errorf("unknown key while Keycloak is down: %d, want 503", rec.Code)
+
+	// A key that the page has not seen, once the pause is over: the keys are read again, and
+	// cannot be, so nobody is let in on a guess.
+	now := time.Now()
+	clock := func() time.Time { return now }
+	v := newVerifier(w.cfg, clock)
+	ok, _ := http.NewRequest(http.MethodGet, "/", nil)
+	ok.Header.Set("Authorization", "Bearer "+w.token)
+	if _, err := v.Verify(ok); !errors.Is(err, ErrKeysUnavailable) {
+		t.Errorf("a new verifier with Keycloak down: %v, want ErrKeysUnavailable", err)
 	}
 
 	// A page that never saw the keys: 503, never access.
@@ -100,6 +103,79 @@ func TestKeycloakDown(t *testing.T) {
 	}
 	if rec := w.do(req{path: "/matrix/", noToken: true}); rec.Code != http.StatusUnauthorized {
 		t.Errorf("no token is 401 also while Keycloak is down: %d", rec.Code)
+	}
+}
+
+func bearer(token string) *http.Request {
+	r, _ := http.NewRequest(http.MethodGet, "/", nil)
+	r.Header.Set("Authorization", "Bearer "+token)
+	return r
+}
+
+// TestKeys_ReadAtMostOnceInThirtySeconds: anybody can send tokens with made-up key ids, and each
+// one would make the page ask Keycloak for its keys.
+func TestKeys_ReadAtMostOnceInThirtySeconds(t *testing.T) {
+	w := newWorld(t)
+	now := time.Now()
+	v := newVerifier(w.cfg, func() time.Time { return now })
+	if _, err := v.Verify(bearer(w.token)); err != nil {
+		t.Fatal(err)
+	}
+	base := w.keys.fetches.Load()
+	if base != 1 {
+		t.Fatalf("first token read the keys %d times", base)
+	}
+	other, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 30; i++ {
+		fake := tokenWith(t, other, "made-up-"+strconv.Itoa(i), w.keys.claims())
+		if _, err := v.Verify(bearer(fake)); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("made-up key id %d: %v, want ErrUnauthorized", i, err)
+		}
+	}
+	bad := tokenWith(t, other, "key-1", w.keys.claims()) // known id, bad signature
+	if _, err := v.Verify(bearer(bad)); !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("bad signature: %v", err)
+	}
+	if got := w.keys.fetches.Load(); got != base {
+		t.Errorf("keys were read %d times for tokens that cannot be good, want none after the first read", got-base)
+	}
+	// The keys that are known stay valid all the while.
+	if _, err := v.Verify(bearer(w.token)); err != nil {
+		t.Errorf("a good token during the pause: %v", err)
+	}
+
+	// After the pause, many made-up ids make one read.
+	now = now.Add(31 * time.Second)
+	for i := 0; i < 30; i++ {
+		_, _ = v.Verify(bearer(tokenWith(t, other, "again-"+strconv.Itoa(i), w.keys.claims())))
+	}
+	if got := w.keys.fetches.Load(); got != base+1 {
+		t.Errorf("after the pause the keys were read %d times, want 1", got-base)
+	}
+}
+
+func TestKeys_RotationWorksAfterThePause(t *testing.T) {
+	w := newWorld(t)
+	now := time.Now()
+	v := newVerifier(w.cfg, func() time.Time { return now })
+	old := w.token
+	if _, err := v.Verify(bearer(old)); err != nil {
+		t.Fatal(err)
+	}
+	w.keys.rotate(t, "key-2")
+	fresh := w.keys.token(t)
+	if _, err := v.Verify(bearer(fresh)); !errors.Is(err, ErrUnauthorized) {
+		t.Errorf("inside the pause the new key is not known yet: %v", err)
+	}
+	if _, err := v.Verify(bearer(old)); err != nil {
+		t.Errorf("inside the pause the old keys stay valid: %v", err)
+	}
+	now = now.Add(31 * time.Second)
+	if _, err := v.Verify(bearer(fresh)); err != nil {
+		t.Errorf("after the pause the new key passes: %v", err)
 	}
 }
 

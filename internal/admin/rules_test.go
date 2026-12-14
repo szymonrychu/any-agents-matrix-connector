@@ -3,6 +3,7 @@ package admin
 import (
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -31,14 +32,30 @@ func TestRules_AddListDelete(t *testing.T) {
 	body := w.get("/matrix/rules").Body.String()
 	contains(t, body, roomX, bob, "spam", "Team X")
 
-	del := w.post("/matrix/rules/" + strconv.FormatInt(id, 10) + "/delete")
+	// Looking and posting without the second step delete nothing.
+	path := "/matrix/rules/" + strconv.FormatInt(id, 10) + "/delete"
+	ask := w.get(path)
+	if ask.Code != http.StatusOK {
+		t.Fatalf("confirmation page = %d", ask.Code)
+	}
+	contains(t, ask.Body.String(), roomX, "Yes, delete the rule")
+	if rec := w.post(path); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != path {
+		t.Errorf("a post without confirm = %d %q, want 303 to the confirmation page", rec.Code, rec.Header().Get("Location"))
+	}
+	if n := w.count("SELECT count(*) FROM access_rules WHERE id = $1", id); n != 1 {
+		t.Fatal("the rule was deleted without the second step")
+	}
+	if strings.Contains(w.get("/matrix/rules").Body.String(), `<form method="post" action="`+path) {
+		t.Error("the list has a delete button of its own")
+	}
+	del := w.post(path, "confirm", "yes")
 	if got := noticeKey(t, del); got != "rule_deleted" {
 		t.Errorf("notice = %q", got)
 	}
 	if n := w.count("SELECT count(*) FROM access_rules WHERE id = $1", id); n != 0 {
 		t.Error("rule not deleted")
 	}
-	if got := noticeKey(t, w.post("/matrix/rules/99999/delete")); got != "rule_gone" {
+	if got := noticeKey(t, w.post("/matrix/rules/99999/delete", "confirm", "yes")); got != "rule_gone" {
 		t.Errorf("unknown rule: notice = %q, want rule_gone", got)
 	}
 	if rec := w.post("/matrix/rules/abc/delete"); rec.Code != http.StatusNotFound && noticeKey(t, rec) != "rule_gone" {
