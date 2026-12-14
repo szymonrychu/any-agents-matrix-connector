@@ -573,3 +573,40 @@ func TestOpenMatrix_RetryAfterWaitsAndRetries(t *testing.T) {
 		t.Errorf("%d rooms, %d calls", len(r.syn.Created()), r.m.creates.Load())
 	}
 }
+
+func TestOpenMatrix_429WithoutRetryAfterWaitsAndRetries(t *testing.T) {
+	r := newRig(t)
+	now := time.Now()
+	r.worker.now = func() time.Time { return now }
+	r.syn.FailNext("createRoom", 429, 0)
+	row := r.add(matrixOpen("@carol:example.org"))
+	r.tick()
+	r.wantRow(row.ID, "confirmed", "")
+	r.tick()
+	if r.m.creates.Load() != 1 {
+		t.Errorf("tried again at once: %d calls", r.m.creates.Load())
+	}
+	now = now.Add(rateLimitWait + time.Second)
+	r.tick()
+	r.wantRow(row.ID, "done", "")
+	if len(r.syn.Created()) != 1 {
+		t.Errorf("%d rooms", len(r.syn.Created()))
+	}
+}
+
+// A 503 with Retry-After may come from a proxy after the room was made: no second room.
+func TestOpenMatrix_503WithRetryAfterIsNotRepeated(t *testing.T) {
+	r := newRig(t)
+	r.syn.DropNextResponse("createRoom") // the room exists, the caller sees no answer
+	row := r.add(matrixOpen("@carol:example.org"))
+	r.tick()
+	r.wantRow(row.ID, "failed", "unclear")
+	r.syn.FailNext("createRoom", 503, 3*time.Second)
+	again := r.add(matrixOpen("@dave:example.org"))
+	r.tick()
+	r.wantRow(again.ID, "failed", "unclear")
+	r.tick()
+	if r.m.creates.Load() != 2 || len(r.syn.Created()) != 1 {
+		t.Errorf("%d calls, %d rooms", r.m.creates.Load(), len(r.syn.Created()))
+	}
+}

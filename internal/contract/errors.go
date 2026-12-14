@@ -28,7 +28,8 @@ var (
 
 // Unavailable says that Synapse cannot be reached or asks to wait; a later try may succeed.
 type Unavailable struct {
-	RetryAfter time.Duration // the wait the server asked for, 0 when it named none
+	RetryAfter  time.Duration // the wait the server asked for, 0 when it named none
+	RateLimited bool          // HTTP 429: the call was refused and did nothing
 }
 
 func (e *Unavailable) Error() string {

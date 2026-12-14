@@ -1,6 +1,7 @@
 package roomreq
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,6 +26,8 @@ const (
 	acceptFirstN = 1
 	tickEvery    = 3 * time.Second
 	joinWait     = 10 * time.Minute
+	// rateLimitWait is the wait after a 429 that names none.
+	rateLimitWait = 5 * time.Second
 
 	reasonUnclear     = "unclear"
 	reasonNoBridge    = "bridge_unconfigured"
@@ -351,8 +354,8 @@ func (w *Worker) openMatrix(ctx context.Context, row store.RoomRequest) error {
 
 // createFailed settles a request whose createRoom did not answer with a room. A refusal (4xx)
 // made nothing: the request fails. A refused token made nothing either: it is confirmed again.
-// An answer that names a Retry-After (429, 503) made nothing either: the request waits that long
-// and is tried again. Anything else (a 5xx, a lost answer) may have made the room: it is looked
+// A 429 made nothing either (a 5xx with Retry-After may come from a proxy after the room was made): the
+// request waits that long and is tried again. Anything else (a 5xx, a lost answer) may have made the room: it is looked
 // for once.
 func (w *Worker) createFailed(ctx context.Context, row store.RoomRequest, err error) error {
 	var u *contract.Unavailable
@@ -371,8 +374,8 @@ func (w *Worker) createFailed(ctx context.Context, row store.RoomRequest, err er
 		}
 		return w.fail(ctx, row, store.RequestCreating, reason)
 	}
-	if u.RetryAfter > 0 {
-		w.notBefore[row.ID] = w.now().Add(u.RetryAfter)
+	if u.RateLimited {
+		w.notBefore[row.ID] = w.now().Add(cmp.Or(u.RetryAfter, rateLimitWait))
 		w.log.Info("room request waits for the homeserver", "request", row.ID)
 		return w.move(ctx, row.ID, store.RequestCreating, store.RequestConfirmed, store.RequestMove{})
 	}

@@ -194,3 +194,13 @@ func TestBridgeText_IsLimited(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestBridgeText_ClipKeepsMultibyteCharacters(t *testing.T) {
+	c, f := rig(t)
+	name := strings.Repeat("\u00e9", 300) // 600 bytes
+	f.Search["x"] = []map[string]any{{"id": "1", "name": name}}
+	found, err := c.SearchUsers(t.Context(), "x")
+	if err != nil || found[0].Name != strings.Repeat("\u00e9", bridge.MaxName) {
+		t.Errorf("name = %d runes %v", len([]rune(found[0].Name)), err)
+	}
+}
