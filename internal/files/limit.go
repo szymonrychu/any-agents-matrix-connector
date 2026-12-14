@@ -3,6 +3,8 @@ package files
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -21,7 +23,23 @@ var (
 	slots    = make(chan struct{}, maxInFlight)
 
 	errBusy = errors.New("files: busy")
+
+	// transferTimeout is how long one transfer may take from the moment it holds its slot. A
+	// slow client cannot keep a slot longer.
+	transferTimeout = 60 * time.Second
+
+	deadlineWarned sync.Once
 )
+
+// setDeadline puts a deadline on a transfer with set (SetReadDeadline or SetWriteDeadline of the
+// response controller). A writer that cannot is logged once and the transfer goes on without.
+func (f *Files) setDeadline(set func(time.Time) error) {
+	if err := set(time.Now().Add(transferTimeout)); err != nil {
+		deadlineWarned.Do(func() {
+			f.log.Warn("transfers have no time limit: the connection does not support deadlines", slog.String("error_type", fmt.Sprintf("%T", err)))
+		})
+	}
+}
 
 // slot is a place of the limit.
 type slot struct {

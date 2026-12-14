@@ -27,6 +27,7 @@ const (
 	pageMax         = 100
 	retryDefault    = 60 * time.Second
 	retryMax        = 600 * time.Second
+	dbRetryMax      = time.Hour
 	reasonComplete  = "complete"
 	reasonCap       = "cap"
 	reasonNotSeen   = "not_visible"
@@ -45,11 +46,13 @@ type Crawler struct {
 	now     func() time.Time
 	log     *slog.Logger
 	skipped atomic.Int64
+	// dbFailures counts, per crawl, the database failures in a row; it sets the pause.
+	dbFailures map[int64]int
 }
 
 // NewCrawler returns a crawler; CrawlMaxEvents 0 turns it off.
 func NewCrawler(p *pgxpool.Pool, m contract.Matrix, cfg config.History) *Crawler {
-	return &Crawler{p: p, m: m, cfg: cfg, now: time.Now, log: slog.Default()}
+	return &Crawler{p: p, m: m, cfg: cfg, now: time.Now, log: slog.Default(), dbFailures: map[int64]int{}}
 }
 
 // Skipped counts the events that Postgres refused for their own data.
@@ -117,8 +120,10 @@ func (c *Crawler) settle(ctx context.Context, crawl *store.HistoryCrawl, reason 
 	var dbErr *databaseError
 	switch {
 	case err == nil && reason != "":
+		delete(c.dbFailures, crawl.ID)
 		return finish("done", reason)
 	case err == nil:
+		delete(c.dbFailures, crawl.ID)
 		return nil
 	case ctx.Err() != nil:
 		return ctx.Err()
@@ -130,10 +135,16 @@ func (c *Crawler) settle(ctx context.Context, crawl *store.HistoryCrawl, reason 
 			d = wait.RetryAfter
 		}
 		d = min(d, retryMax)
+		if dbErr != nil {
+			// The same failure on every try: the pause doubles, 60 s up to an hour, and never ends the crawl.
+			n := c.dbFailures[crawl.ID]
+			c.dbFailures[crawl.ID] = n + 1
+			d = min(retryDefault<<min(n, 10), dbRetryMax)
+		}
 		if _, derr := store.DeferCrawl(ctx, c.p, crawl.ID, crawl.Status, c.now().Add(d)); derr != nil {
 			return c.dbFailure(ctx, derr)
 		}
-		c.log.Warn("history crawl deferred", slog.String("room", crawl.RoomID), slog.Duration("wait", d), slog.Bool("database", dbErr != nil))
+		c.log.Warn("history crawl deferred", slog.String("room", crawl.RoomID), slog.Duration("wait", d), slog.Bool("database", dbErr != nil), slog.String("sqlstate", sqlState(err)))
 		return nil
 	case errors.Is(err, contract.ErrForbidden):
 		return finish("done", reasonNotSeen)
@@ -241,6 +252,15 @@ func (c *Crawler) advance(ctx context.Context, crawl *store.HistoryCrawl) (strin
 		return reasonCap, nil
 	}
 	return "", nil
+}
+
+// sqlState is the SQLSTATE of a database error, "none" for one without (a lost connection).
+func sqlState(err error) string {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) {
+		return pe.Code
+	}
+	return "none"
 }
 
 // refused tells whether Postgres refused the data itself: SQLSTATE class 22, 23 or 54.

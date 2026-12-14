@@ -486,3 +486,38 @@ func TestCrawler_DatabaseErrorDefersTheCrawl(t *testing.T) {
 		t.Errorf("state = %+v", s)
 	}
 }
+
+// The same database failure on every try makes the pause grow, 60 s doubling up to an hour, and
+// no state ends the crawl; one success starts again at 60 s.
+func TestCrawler_DatabaseErrorPauseGrows(t *testing.T) {
+	r := newCrawlRig(t)
+	r.room(dm, nil, "one")
+	exec(t, r.db, "ALTER TABLE rooms RENAME TO rooms_away")
+	var got []time.Duration
+	for range 9 {
+		at := r.clock.now()
+		if err := r.tick(); err != nil {
+			t.Fatal(err)
+		}
+		s := r.state()
+		if s.Status == "failed" || s.Status == "done" || s.NotBefore == nil {
+			t.Fatalf("state = %+v", s)
+		}
+		got = append(got, s.NotBefore.Sub(at))
+		r.clock.add(s.NotBefore.Sub(at))
+	}
+	want := []time.Duration{60, 120, 240, 480, 960, 1920, 3600, 3600, 3600}
+	for i := range want {
+		if got[i] != want[i]*time.Second {
+			t.Fatalf("pauses = %v, want %v seconds", got, want)
+		}
+	}
+	if n := strings.Count(r.logs.String(), "history crawl deferred"); n != 9 || !strings.Contains(r.logs.String(), "sqlstate=42P01") {
+		t.Errorf("%d log lines, log:\n%s", n, r.logs.String())
+	}
+	exec(t, r.db, "ALTER TABLE rooms_away RENAME TO rooms")
+	r.crawl()
+	if s := r.state(); s.Status != "done" || s.Reason != "complete" {
+		t.Errorf("state = %+v", s)
+	}
+}

@@ -492,3 +492,63 @@ func TestHeaders_AgentIsToldToSendAuthorization(t *testing.T) {
 		}
 	}
 }
+
+func setTransferTimeout(t *testing.T, d time.Duration) {
+	t.Helper()
+	old := transferTimeout
+	transferTimeout = d
+	t.Cleanup(func() { transferTimeout = old })
+}
+
+func waitFor(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out: %s", what)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// A client that stalls cannot hold a place for ever.
+func TestUpload_StalledPutFreesItsSlot(t *testing.T) {
+	r := newRig(t)
+	s := r.session(roomA, true)
+	_, url := r.upload(r.agent(s), "a.txt", 1000)
+	setSlots(t, 1, 100*time.Millisecond)
+	setTransferTimeout(t, 300*time.Millisecond)
+	conn := r.rawRequest(http.MethodPut, url, s, 1000)
+	if _, err := conn.Write(bytes.Repeat([]byte("a"), 10)); err != nil { // and then nothing, the connection stays open
+		t.Fatal(err)
+	}
+	waitFor(t, "the slot is taken", func() bool { return len(slots) == 1 })
+	waitFor(t, "the slot is free after the limit", func() bool { return len(slots) == 0 })
+	if n := scalar[int](t, r.db, "SELECT count(*) FROM uploads WHERE status = 'open'"); n != 1 {
+		t.Errorf("open uploads = %d, want the address still open", n)
+	}
+	if n := scalar[int](t, r.db, "SELECT count(*) FROM uploads WHERE data IS NOT NULL"); n != 0 {
+		t.Errorf("%d files stored from a stalled PUT", n)
+	}
+	if resp := r.put(url, s, bytes.Repeat([]byte("b"), 1000)); resp.StatusCode != http.StatusOK {
+		t.Errorf("the address cannot be used again: %d", resp.StatusCode)
+	}
+}
+
+func TestDownload_StalledGetFreesItsSlotAndOpensTheAddress(t *testing.T) {
+	r := newRig(t, smallInline)
+	s := r.session(roomA, false)
+	address, data := r.bigDownload(s, 5<<20+512<<10)
+	setSlots(t, 1, 100*time.Millisecond)
+	setTransferTimeout(t, 300*time.Millisecond)
+	conn := r.rawRequest(http.MethodGet, address, s, -1) // reads nothing
+	_ = conn
+	waitFor(t, "the slot is taken", func() bool { return len(slots) == 1 })
+	waitFor(t, "the slot is free after the limit", func() bool { return len(slots) == 0 })
+	waitFor(t, "the address is open again", func() bool { return scalar[string](t, r.db, "SELECT status FROM downloads") == "open" })
+	setTransferTimeout(t, time.Minute)
+	resp := r.get(address, s)
+	if got := readAll(t, resp); resp.StatusCode != http.StatusOK || !bytes.Equal(got, data) {
+		t.Errorf("GET after the stall = %d with %d bytes", resp.StatusCode, len(got))
+	}
+}
