@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Added
+
+- `kagent-matrix-connector migrate` creates the database schema; it needs `DATABASE_URL` only.
+- Settings of all components with checks; a missing or wrong one ends the process with exit code 78.
+
 ## v0.0.1 - 2026-12-14
 
 First release: the repository skeleton.

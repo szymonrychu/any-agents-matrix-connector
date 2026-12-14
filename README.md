@@ -7,10 +7,10 @@ Status: skeleton. The service starts, serves `/healthz` and `/readyz` on `METRIC
 ## Use
 
     kagent-matrix-connector serve     # run the service
-    kagent-matrix-connector migrate   # apply database migrations (none yet)
+    kagent-matrix-connector migrate   # bring the database in DATABASE_URL to the newest schema
     kagent-matrix-connector version
 
-Settings are environment variables.
+Settings are environment variables; `internal/config/config.go` lists them with their defaults and limits. A missing or wrong one ends the process with exit code 78 and a message that names the variable, never its value.
 
 ## Install
 
@@ -18,7 +18,7 @@ Image: `ghcr.io/szymonrychu/kagent-matrix-connector:<version>`.
 Chart: `oci://ghcr.io/szymonrychu/charts/kagent-matrix-connector`.
 
     helm install connector oci://ghcr.io/szymonrychu/charts/kagent-matrix-connector --version 0.0.1 \
-      --set env.MATRIX_HOMESERVER=https://matrix.example.com \
+      --set env.MATRIX_HOMESERVER_URL=https://matrix.example.com \
       --set secretEnv.MATRIX_ACCESS_TOKEN.secretName=matrix \
       --set secretEnv.MATRIX_ACCESS_TOKEN.key=token \
       --set databaseUrl.secretName=connector-db

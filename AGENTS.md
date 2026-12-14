@@ -8,6 +8,10 @@ All packages are under `internal/` except `cmd/`.
 
 - `cmd/kagent-matrix-connector`: main
 - `internal/cli`: cobra commands `serve`, `migrate`, `version`; `cli.Root()` builds the tree
+- `internal/config`: all settings, one struct per component
+- `internal/contract`: types and interfaces shared by the components; a component imports this, not another component
+- `internal/crash`: crash points for tests, no-ops without the build tag `crashtest`
+- `internal/store`: schema (`migrations/`), one struct per table, shared queries; `storetest.New` gives a test its own database
 - `internal/health`: `/healthz` and `/readyz` handler
 - `internal/version`: build info injected via ldflags
 - `charts/kagent-matrix-connector`: Helm chart
