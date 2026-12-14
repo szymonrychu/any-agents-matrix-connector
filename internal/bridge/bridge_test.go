@@ -174,3 +174,23 @@ func TestWrongToken_Refused(t *testing.T) {
 		t.Errorf("err = %v", err)
 	}
 }
+
+func TestBridgeText_IsLimited(t *testing.T) {
+	c, f := rig(t)
+	long := strings.Repeat("x", 5000)
+	f.Search["Jane"] = []map[string]any{{"id": "100", "name": long, "mxid": long, "dm_room_mxid": long}, {"id": long, "name": "Too long id"}}
+	if _, err := c.SearchUsers(t.Context(), "Jane"); err == nil {
+		t.Error("an id of 5000 characters was accepted")
+	}
+	f.Search["Jane"] = f.Search["Jane"][:1]
+	found, err := c.SearchUsers(t.Context(), "Jane")
+	if err != nil || len([]rune(found[0].Name)) != bridge.MaxName || len(found[0].MXID) > 255 || len(found[0].DMRoom) > 255 {
+		t.Fatalf("found = %d %v", len(found[0].Name), err)
+	}
+	f.Fail = &fakebridge.Failure{Status: 400, Code: long, Message: long}
+	_, err = c.SearchUsers(t.Context(), "Jane")
+	var be *bridge.Error
+	if !errors.As(err, &be) || len(be.Code) > 64 || len(be.Message) > 200 {
+		t.Errorf("err = %v", err)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -311,5 +312,25 @@ func TestTool_WithoutCallerIsRefused(t *testing.T) {
 	_, err := r.tool.request(context.Background(), Input{Action: "open", Target: "111"})
 	if !errors.Is(err, contract.ErrUnauthenticated) {
 		t.Errorf("err = %v", err)
+	}
+}
+
+func TestRequest_AcceptAtTheSameTimeMakesOneRequest(t *testing.T) {
+	r := newRig(t)
+	r.permit(agentName)
+	r.room("!req:example.com", "dm", "invite", true)
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := r.ask(Input{Action: "accept", RoomID: "!req:example.com"}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if r.requestCount() != 1 || len(r.outbound()) != 1 {
+		t.Errorf("%d requests, %d notices", r.requestCount(), len(r.outbound()))
 	}
 }

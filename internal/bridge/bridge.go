@@ -27,7 +27,22 @@ const (
 	maxAnswer     = 1 << 20
 	redacted      = "<redacted>"
 	unexpectedMsg = "unexpected provisioning answer"
+
+	// Limits on what the bridge says before it goes to an agent or the database.
+	MaxName    = 200 // characters of a name
+	maxID      = 64
+	maxMatrix  = 255 // a Matrix id
+	maxCode    = 64
+	maxMessage = 200
 )
+
+// clip cuts text to n characters.
+func clip(s string, n int) string {
+	if r := []rune(s); len(r) > n {
+		return string(r[:n])
+	}
+	return s
+}
 
 // ErrNotConfigured is the answer of every call of a client without MATRIX_BRIDGE_PROVISIONING_URL.
 var ErrNotConfigured = errors.New("bridge: not configured")
@@ -139,7 +154,10 @@ func parseUser(raw json.RawMessage) (User, error) {
 	if str("id") == "" {
 		return User{}, &Error{Message: unexpectedMsg}
 	}
-	return User{ID: str("id"), Name: str("name"), MXID: str("mxid"), DMRoom: str("dm_room_mxid")}, nil
+	if len([]rune(str("id"))) > maxID {
+		return User{}, &Error{Message: unexpectedMsg}
+	}
+	return User{ID: str("id"), Name: clip(str("name"), MaxName), MXID: clip(str("mxid"), maxMatrix), DMRoom: clip(str("dm_room_mxid"), maxMatrix)}, nil
 }
 
 func (c *Client) redact(s string) string {
@@ -190,11 +208,11 @@ func (c *Client) do(ctx context.Context, method, path string, body []byte, out a
 		Error   string `json:"error"`
 	}
 	if json.Unmarshal(data, &problem) == nil {
-		e.Code = c.redact(problem.ErrCode)
+		e.Code = clip(c.redact(problem.ErrCode), maxCode)
 		if problem.Error != "" {
 			e.Message = problem.Error
 		}
 	}
-	e.Message = c.redact(e.Message)
+	e.Message = clip(c.redact(e.Message), maxMessage)
 	return e
 }

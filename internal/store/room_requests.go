@@ -178,3 +178,21 @@ func ClaimRoomRequests(ctx context.Context, db DB, from, to string) ([]RoomReque
 	slices.SortFunc(got, func(a, b RoomRequest) int { return int(a.ID - b.ID) })
 	return got, err
 }
+
+// JoinableRoomIDs returns the rooms the bot opened itself: the rooms of open requests that are
+// working or done. An invite to one of them is joined without an allow rule; the owner approved
+// the request.
+func JoinableRoomIDs(ctx context.Context, db DB) (map[string]bool, error) {
+	rows, err := db.Query(ctx, `
+		SELECT DISTINCT room_id FROM room_requests
+		WHERE action = 'open' AND status IN ('working', 'done') AND room_id IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	own := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		own[id] = true
+	}
+	return own, err
+}

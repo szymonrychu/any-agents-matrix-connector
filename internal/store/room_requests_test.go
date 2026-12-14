@@ -284,3 +284,20 @@ func TestKnownUserName(t *testing.T) {
 		}
 	}
 }
+
+func TestJoinableRoomIDs(t *testing.T) {
+	p := storetest.New(t)
+	ctx := t.Context()
+	for _, c := range []struct{ action, status, room string }{
+		{"open", "done", "!done:example.com"}, {"open", "working", "!work:example.com"},
+		{"open", "failed", "!failed:example.com"}, {"open", "rejected", "!rej:example.com"},
+		{"open", "confirmed", "!conf:example.com"}, {"invite", "done", "!inv:example.com"},
+		{"accept", "done", "!acc:example.com"},
+	} {
+		addRequest(t, p, store.NewRoomRequest{Action: c.action, Status: c.status, RoomID: c.room, TargetKind: "matrix", Target: "@a:example.com"})
+	}
+	got, err := store.JoinableRoomIDs(ctx, p)
+	if err != nil || len(got) != 2 || !got["!done:example.com"] || !got["!work:example.com"] {
+		t.Errorf("got %v %v", got, err)
+	}
+}

@@ -550,3 +550,26 @@ func TestRun_StopsWithTheContext(t *testing.T) {
 		t.Fatal("Run did not stop")
 	}
 }
+
+// A 429 with Retry-After made no room: the request waits and is made once, later.
+func TestOpenMatrix_RetryAfterWaitsAndRetries(t *testing.T) {
+	r := newRig(t)
+	now := time.Now()
+	r.worker.now = func() time.Time { return now }
+	r.syn.FailNext("createRoom", 429, 2*time.Second)
+	row := r.add(matrixOpen("@carol:example.org"))
+	r.tick()
+	r.wantRow(row.ID, "confirmed", "")
+	now = now.Add(time.Second)
+	r.tick()
+	r.wantRow(row.ID, "confirmed", "")
+	if r.m.creates.Load() != 1 {
+		t.Errorf("createRoom called %d times before Retry-After", r.m.creates.Load())
+	}
+	now = now.Add(2 * time.Second)
+	r.tick()
+	r.wantRow(row.ID, "done", "")
+	if len(r.syn.Created()) != 1 || r.m.creates.Load() != 2 {
+		t.Errorf("%d rooms, %d calls", len(r.syn.Created()), r.m.creates.Load())
+	}
+}

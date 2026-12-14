@@ -171,6 +171,10 @@ func (t *tool) create(ctx context.Context, c contract.Caller, in Input) (Output,
 	}
 	var out Output
 	err := store.InTx(ctx, t.p, func(tx pgx.Tx) error {
+		// One lock for the limit and for the one open accept per room: two calls at once wait.
+		if err := store.LockRoom(ctx, tx, "room-requests-cap"); err != nil {
+			return err
+		}
 		if in.Action == "accept" {
 			if id, open, err := store.OpenAcceptRequest(ctx, tx, n.RoomID); err != nil || open {
 				if err != nil {
@@ -246,11 +250,8 @@ func (t *tool) checkRoom(ctx context.Context, in Input, target bridge.Target, n 
 	return nil
 }
 
-// checkCap refuses past the hourly cap. The lock serializes the count and the insert.
+// checkCap refuses past the hourly cap; the caller holds the lock of the limit.
 func (t *tool) checkCap(ctx context.Context, tx pgx.Tx) error {
-	if err := store.LockRoom(ctx, tx, "room-requests-cap"); err != nil {
-		return err
-	}
 	recent, err := store.CountRoomRequestsSince(ctx, tx, time.Now().Add(-capWindow))
 	if err != nil {
 		return err

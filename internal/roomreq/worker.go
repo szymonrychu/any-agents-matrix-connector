@@ -46,11 +46,13 @@ type Worker struct {
 	cfg       config.RoomRequests
 	log       *slog.Logger
 	recovered bool
+	now       func() time.Time
+	notBefore map[int64]time.Time // requests to try again later, by Retry-After; lost on a restart
 }
 
 // NewWorker makes the worker. A nil or unconfigured bridge fails the requests that need it.
 func NewWorker(p *pgxpool.Pool, b *bridge.Client, m contract.Matrix, cfg config.RoomRequests) *Worker {
-	return &Worker{p: p, b: b, m: m, cfg: cfg, log: slog.Default().With("part", "roomreq")}
+	return &Worker{p: p, b: b, m: m, cfg: cfg, log: slog.Default().With("part", "roomreq"), now: time.Now, notBefore: map[int64]time.Time{}}
 }
 
 // Run works until the context ends, every 3 s. A refused Matrix token ends it with the error.
@@ -220,6 +222,13 @@ func (w *Worker) execute(ctx context.Context) error {
 		return err
 	}
 	for i, row := range rows {
+		if at, wait := w.notBefore[row.ID]; wait && w.now().Before(at) {
+			if err := w.retry(ctx, row); err != nil {
+				return err
+			}
+			continue
+		}
+		delete(w.notBefore, row.ID)
 		if err := w.run(ctx, row); err != nil {
 			// The rest are still working, and a stopped worker runs them again from confirmed.
 			for _, left := range rows[i:] {
@@ -342,7 +351,9 @@ func (w *Worker) openMatrix(ctx context.Context, row store.RoomRequest) error {
 
 // createFailed settles a request whose createRoom did not answer with a room. A refusal (4xx)
 // made nothing: the request fails. A refused token made nothing either: it is confirmed again.
-// Anything else (a 5xx, a lost answer) may have made the room: it is looked for once.
+// An answer that names a Retry-After (429, 503) made nothing either: the request waits that long
+// and is tried again. Anything else (a 5xx, a lost answer) may have made the room: it is looked
+// for once.
 func (w *Worker) createFailed(ctx context.Context, row store.RoomRequest, err error) error {
 	var u *contract.Unavailable
 	switch {
@@ -359,6 +370,11 @@ func (w *Worker) createFailed(ctx context.Context, row store.RoomRequest, err er
 			reason = "matrix_error: forbidden"
 		}
 		return w.fail(ctx, row, store.RequestCreating, reason)
+	}
+	if u.RetryAfter > 0 {
+		w.notBefore[row.ID] = w.now().Add(u.RetryAfter)
+		w.log.Info("room request waits for the homeserver", "request", row.ID)
+		return w.move(ctx, row.ID, store.RequestCreating, store.RequestConfirmed, store.RequestMove{})
 	}
 	return w.lookForRoom(ctx, row)
 }
