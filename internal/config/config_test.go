@@ -125,8 +125,6 @@ func TestConfig_Defaults(t *testing.T) {
 			InboundLimits:               limits,
 			PublicURL:                   "http://connector.example.com:8080",
 			InlineMaxBytes:              5242880,
-			InboundAttachMaxTotalBytes:  8388608,
-			InboundAttachMaxCount:       8,
 			FilesPerSend:                4,
 			ImageMaxBytes:               8000000,
 			FileMaxBytes:                25000000,
@@ -212,6 +210,28 @@ func TestConfig_ValuesFromEnvironment(t *testing.T) {
 	}
 }
 
+func TestIdentity_FacebookID(t *testing.T) {
+	const pattern = `^@facebook_(?P<id>[0-9]+):`
+	for _, tc := range []struct{ name, pattern, userID, want string }{
+		{"bridged person", pattern, "@facebook_1000001:example.com", "1000001"},
+		{"other person", pattern, "@alice:example.com", ""},
+		{"bridge bot", pattern, "@facebookbot:example.com", ""},
+		{"no server", pattern, "@facebook_1", ""},
+		{"another server", pattern, "@facebook_1000001:evil.example.com", ""},
+		{"server that only starts like the own one", pattern, "@facebook_1:example.com.evil.example.com", ""},
+		// The pattern must cover the whole "@localpart:"; a prefix match is not enough.
+		{"loose pattern", `@facebook_(?P<id>[0-9]+)`, "@facebook_1x:example.com", ""},
+		{"loose pattern in the middle", `facebook_(?P<id>[0-9]+):`, "@xfacebook_1:example.com", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := load(t, map[string]string{"MATRIX_PUPPET_PATTERN": tc.pattern})
+			if got := cfg.Policy.FacebookID(tc.userID); got != tc.want {
+				t.Errorf("FacebookID(%q) = %q, want %q", tc.userID, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestConfig_AccessTokenFileWins(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(path, []byte("from-file\n"), 0o600); err != nil {
@@ -255,8 +275,6 @@ func TestConfig_BadValuesNameTheVariable(t *testing.T) {
 		"MATRIX_INBOUND_IMAGE_MAX_EDGE":              {"0"},
 		"MATRIX_INBOUND_IMAGE_MAX_PIXELS":            {"0"},
 		"MATRIX_INBOUND_ATTACH_MAX_BYTES":            {"0"},
-		"MATRIX_INBOUND_ATTACH_MAX_TOTAL_BYTES":      {"0"},
-		"MATRIX_INBOUND_ATTACH_MAX_COUNT":            {"0"},
 		"MATRIX_MEDIA_MENTION_WINDOW_SECONDS":        {"0"},
 		"MATRIX_AGENT_FILES_PER_SEND":                {"0"},
 		"MATRIX_AGENT_IMAGE_MAX_BYTES":               {"0"},

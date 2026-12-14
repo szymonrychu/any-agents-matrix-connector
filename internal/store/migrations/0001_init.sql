@@ -171,7 +171,6 @@ CREATE TABLE bindings (
     id             bigserial PRIMARY KEY,
     room_id        text NOT NULL,
     session_id     uuid NULL,
-    slug           text NULL,
     agent          text NULL,
     origin         text NOT NULL CHECK (origin IN ('inbound', 'agent')),
     run_id         bigint NULL,

@@ -56,6 +56,23 @@ type Identity struct {
 // SelfIDs returns every user id that is the bot itself.
 func (i Identity) SelfIDs() []string { return append([]string{i.UserID}, i.SelfIdentities...) }
 
+// FacebookID returns the Facebook id of a bridged person, empty for everybody else. Bridged
+// people live on the bot's own server: the same name on another server is a stranger, so a
+// facebook rule never matches it. PuppetPattern has to cover the whole "@name:" part.
+func (i Identity) FacebookID(userID string) string {
+	_, own, _ := strings.Cut(i.UserID, ":")
+	name, server, ok := strings.Cut(userID, ":")
+	if !ok || server != own || i.PuppetPattern == nil {
+		return ""
+	}
+	whole := regexp.MustCompile(`\A(?:` + i.PuppetPattern.String() + `)\z`)
+	match := whole.FindStringSubmatch(name + ":")
+	if match == nil {
+		return ""
+	}
+	return match[whole.SubexpIndex("id")]
+}
+
 // RoomPolicy applies where neither a rule nor the settings of the room decide.
 type RoomPolicy struct {
 	DefaultPolicy string `env:"MATRIX_DEFAULT_POLICY" envDefault:"deny"`   // deny or allow
@@ -128,8 +145,6 @@ type Files struct {
 	InboundLimits
 	PublicURL                   string `env:"TOOLS_PUBLIC_URL,required,notEmpty"` // base of upload and download addresses
 	InlineMaxBytes              int64  `env:"TOOLS_INLINE_MAX_BYTES" envDefault:"5242880" min:"1"`
-	InboundAttachMaxTotalBytes  int64  `env:"MATRIX_INBOUND_ATTACH_MAX_TOTAL_BYTES" envDefault:"8388608" min:"1"`
-	InboundAttachMaxCount       int    `env:"MATRIX_INBOUND_ATTACH_MAX_COUNT" envDefault:"8" min:"1"`
 	FilesPerSend                int    `env:"MATRIX_AGENT_FILES_PER_SEND" envDefault:"4" min:"1"`
 	ImageMaxBytes               int64  `env:"MATRIX_AGENT_IMAGE_MAX_BYTES" envDefault:"8000000" min:"1"` // under the 8 MB of the bridge
 	FileMaxBytes                int64  `env:"MATRIX_AGENT_FILE_MAX_BYTES" envDefault:"25000000" min:"1"` // under the 25 MB of the bridge

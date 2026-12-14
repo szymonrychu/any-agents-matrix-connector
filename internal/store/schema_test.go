@@ -79,7 +79,7 @@ var schema = map[string][]string{
 		"posted_at timestamptz null", "answered_at timestamptz null",
 	},
 	"bindings": {
-		"id bigint =serial", "room_id text", "session_id uuid null", "slug text null", "agent text null", "origin text",
+		"id bigint =serial", "room_id text", "session_id uuid null", "agent text null", "origin text",
 		"run_id bigint null", "send_id bigint null", "created_at timestamptz =now()", "released_at timestamptz null",
 		"release_reason text null",
 	},

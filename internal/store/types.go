@@ -183,7 +183,6 @@ type Binding struct {
 	ID            int64
 	RoomID        string
 	SessionID     *uuid.UUID
-	Slug          *string
 	Agent         *string
 	Origin        string
 	RunID         *int64

@@ -161,6 +161,8 @@ type Matrix interface {
 	Download(ctx context.Context, mxc string, maxBytes int64) ([]byte, error)
 	// Messages pages from a token in direction "b" or "f"; an empty from starts at the edge of the timeline.
 	Messages(ctx context.Context, roomID, from, dir string, limit int, types []string) (Page, error)
+	// EventToken returns a token for Messages that starts at the event, empty when the server gives none.
+	EventToken(ctx context.Context, roomID, eventID string) (token string, err error)
 	Join(ctx context.Context, roomID string) error
 	Invite(ctx context.Context, roomID, userID string) error
 	CreateDM(ctx context.Context, userID string) (roomID string, err error)
@@ -186,6 +188,12 @@ type Intake interface {
 	// Decide judges m. It also lets media that the sender sent around a mention join that mention.
 	Decide(ctx context.Context, tx pgx.Tx, room store.Room, m Message) (Verdict, error)
 	MayJoin(ctx context.Context, db store.DB, room store.Room) (bool, error)
+}
+
+// SendPolicy decides whether an agent may post to a room at all. The reason is the refusal code,
+// empty when it may.
+type SendPolicy interface {
+	AgentMaySend(ctx context.Context, db store.DB, roomID string) (reason string, err error)
 }
 
 // FileClaims turns uploads of the caller into the files of a send. A refusal is a *ToolError.
