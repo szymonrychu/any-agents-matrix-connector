@@ -50,7 +50,7 @@ func TestRedirectIsNotFollowed(t *testing.T) {
 	t.Cleanup(redirect.Close)
 	c := newClient(t, redirect.URL)
 	session := uuid.New()
-	if _, err := c.GetTask(t.Context(), agent, "task-1"); err == nil || !errors.Is(err, contract.ErrUnavailable) {
+	if _, err := c.GetTask(t.Context(), agent, uuid.Nil, "task-1"); err == nil || !errors.Is(err, contract.ErrUnavailable) {
 		t.Fatalf("GetTask: err = %v, a redirect is an error", err)
 	}
 	if _, err := c.Send(t.Context(), agent, session, "m-1", "hello"); err == nil {
@@ -77,7 +77,7 @@ func TestAgentNameIsChecked(t *testing.T) {
 		{Namespace: "agents", Name: strings.Repeat("a", 254)},
 	}
 	for _, a := range bad {
-		if _, err := c.GetTask(t.Context(), a, "t"); !errors.Is(err, contract.ErrRejected) {
+		if _, err := c.GetTask(t.Context(), a, uuid.Nil, "t"); !errors.Is(err, contract.ErrRejected) {
 			t.Errorf("GetTask(%+v): err = %v, want ErrRejected", a, err)
 		}
 		if _, err := c.Send(t.Context(), a, uuid.New(), "m", "x"); !errors.Is(err, contract.ErrRejected) {
@@ -86,7 +86,7 @@ func TestAgentNameIsChecked(t *testing.T) {
 		if _, err := c.CreateSession(t.Context(), a, "r", "n"); !errors.Is(err, contract.ErrRejected) {
 			t.Errorf("CreateSession(%+v): err = %v, want ErrRejected", a, err)
 		}
-		if _, err := c.Follow(t.Context(), a, "t", ""); !errors.Is(err, contract.ErrRejected) {
+		if _, err := c.Follow(t.Context(), a, uuid.Nil, "t", ""); !errors.Is(err, contract.ErrRejected) {
 			t.Errorf("Follow(%+v): err = %v, want ErrRejected", a, err)
 		}
 	}
@@ -110,7 +110,7 @@ func TestFollow_FinalEventSwallowed(t *testing.T) {
 	srv.SwallowNextFinalEvent()
 	done := make(chan contract.Task, 1)
 	go func() {
-		got, err := c.Follow(t.Context(), agent, task.ID, "")
+		got, err := c.Follow(t.Context(), agent, task.SessionID, task.ID, "")
 		if err != nil {
 			t.Error(err)
 		}
@@ -144,7 +144,7 @@ func TestFollow_UnknownStateIsLoggedOnce(t *testing.T) {
 	c := newClient(t, s.URL, kagent.WithClock(clk))
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { _, err := c.Follow(ctx, agent, task, ""); done <- err }()
+	go func() { _, err := c.Follow(ctx, agent, uuid.Nil, task, ""); done <- err }()
 	for i := 0; i < 4; i++ { // it keeps polling
 		clk.BlockUntil(1)
 		clk.Advance(3 * time.Second)
@@ -175,7 +175,7 @@ func TestFollow_AnsweredAskIsStillWorking(t *testing.T) {
 		c := newClient(t, s.URL, kagent.WithClock(clk))
 		result := make(chan contract.Task, 1)
 		go func() {
-			got, err := c.Follow(t.Context(), agent, task, "ask-1")
+			got, err := c.Follow(t.Context(), agent, uuid.Nil, task, "ask-1")
 			if err != nil {
 				t.Error(err)
 			}
@@ -191,14 +191,14 @@ func TestFollow_AnsweredAskIsStillWorking(t *testing.T) {
 	})
 	t.Run("another question is an answer", func(t *testing.T) {
 		s, _ := seqStub(t, question)
-		got, err := newClient(t, s.URL).Follow(t.Context(), agent, task, "ask-0")
+		got, err := newClient(t, s.URL).Follow(t.Context(), agent, uuid.Nil, task, "ask-0")
 		if err != nil || got.State != contract.TaskInputRequired || got.Ask.ID != "ask-1" {
 			t.Fatalf("Follow = %+v, %v", got, err)
 		}
 	})
 	t.Run("empty switches it off", func(t *testing.T) {
 		s, _ := seqStub(t, question)
-		got, err := newClient(t, s.URL).Follow(t.Context(), agent, task, "")
+		got, err := newClient(t, s.URL).Follow(t.Context(), agent, uuid.Nil, task, "")
 		if err != nil || got.State != contract.TaskInputRequired {
 			t.Fatalf("Follow = %+v, %v", got, err)
 		}
@@ -209,8 +209,8 @@ func TestApprovalAskHasAStableID(t *testing.T) {
 	task, ctxID := uuid.NewString(), uuid.NewString()
 	s, _ := seqStub(t, fixture(t, "approval_task.json", "{{task}}", task, "{{context}}", ctxID))
 	c := newClient(t, s.URL)
-	a, err := c.GetTask(t.Context(), agent, task)
-	b, err2 := c.GetTask(t.Context(), agent, task)
+	a, err := c.GetTask(t.Context(), agent, uuid.Nil, task)
+	b, err2 := c.GetTask(t.Context(), agent, uuid.Nil, task)
 	if err != nil || err2 != nil || a.Ask == nil || a.Ask.ID == "" || a.Ask.ID != b.Ask.ID {
 		t.Fatalf("asks = %+v, %+v (%v, %v)", a.Ask, b.Ask, err, err2)
 	}
@@ -227,7 +227,7 @@ func TestAnswer_ReturnsTheOldAskAndFollowWaits(t *testing.T) {
 	})
 	session := newSession(t, c)
 	task, _ := c.Send(t.Context(), agent, session, "m-1", "hello")
-	asked, err := c.Follow(t.Context(), agent, task.ID, "")
+	asked, err := c.Follow(t.Context(), agent, task.SessionID, task.ID, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,12 +235,12 @@ func TestAnswer_ReturnsTheOldAskAndFollowWaits(t *testing.T) {
 	if err != nil || back.State != contract.TaskInputRequired || back.Ask == nil || back.Ask.ID != asked.Ask.ID {
 		t.Fatalf("Answer returned %+v, %v: kagent can answer with the waiting task", back, err)
 	}
-	if got, err := c.GetTask(t.Context(), agent, task.ID); err != nil || got.State != contract.TaskWorking {
+	if got, err := c.GetTask(t.Context(), agent, uuid.Nil, task.ID); err != nil || got.State != contract.TaskWorking {
 		t.Fatalf("GetTask = %+v, %v", got, err)
 	}
 	result := make(chan contract.Task, 1)
 	go func() {
-		got, _ := c.Follow(t.Context(), agent, task.ID, asked.Ask.ID)
+		got, _ := c.Follow(t.Context(), agent, task.SessionID, task.ID, asked.Ask.ID)
 		result <- got
 	}()
 	close(release)
@@ -261,7 +261,7 @@ func TestAnswer_LostResponse(t *testing.T) {
 	})
 	session := newSession(t, c)
 	task, _ := c.Send(t.Context(), agent, session, "m-1", "hello")
-	asked, _ := c.Follow(t.Context(), agent, task.ID, "")
+	asked, _ := c.Follow(t.Context(), agent, task.SessionID, task.ID, "")
 	srv.DropNextResponse("SendMessage")
 	if _, err := c.Answer(t.Context(), agent, asked, "m-2", [][]string{{"a"}}); !errors.Is(err, contract.ErrUnavailable) {
 		t.Fatalf("err = %v, want ErrUnavailable", err)
@@ -273,7 +273,7 @@ func TestAnswer_LostResponse(t *testing.T) {
 	if _, err := c.Answer(t.Context(), agent, asked, "m-2", [][]string{{"a"}}); !errors.Is(err, contract.ErrBusy) {
 		t.Fatalf("second answer: err = %v, want ErrBusy", err)
 	}
-	if st, _ := c.GetTask(t.Context(), agent, task.ID); st.State != contract.TaskWorking {
+	if st, _ := c.GetTask(t.Context(), agent, uuid.Nil, task.ID); st.State != contract.TaskWorking {
 		t.Fatalf("GetTask = %+v, the caller can see that the answer was taken", st)
 	}
 }
@@ -306,7 +306,7 @@ func TestFollow_RejectedAndAuthRequired(t *testing.T) {
 	} {
 		task, ctxID := uuid.NewString(), uuid.NewString()
 		s, _ := seqStub(t, taskBody(t, "task_state.json", task, ctxID, state))
-		got, err := newClient(t, s.URL).Follow(t.Context(), agent, task, "")
+		got, err := newClient(t, s.URL).Follow(t.Context(), agent, uuid.Nil, task, "")
 		if err != nil || got.State != want {
 			t.Errorf("%s: Follow = %+v, %v, want %s", state, got, err, want)
 		}
@@ -323,11 +323,13 @@ func TestAnswersAreLimited(t *testing.T) {
 	c := newClient(t, s.URL)
 	for name, call := range map[string]func() error{
 		"Send":    func() error { _, err := c.Send(t.Context(), agent, uuid.New(), "m", "x"); return err },
-		"GetTask": func() error { _, err := c.GetTask(t.Context(), agent, "t"); return err },
+		"GetTask": func() error { _, err := c.GetTask(t.Context(), agent, uuid.Nil, "t"); return err },
 		"Active":  func() error { _, _, err := c.ActiveTask(t.Context(), agent, uuid.New()); return err },
 	} {
-		if err := call(); !errors.Is(err, contract.ErrUnavailable) {
-			t.Errorf("%s: err = %v, want ErrUnavailable for an answer over 10 MiB", name, err)
+		// Every answer of this stub is over 10 MiB, the list too: nothing can be read, and that is
+		// not ErrUnavailable (the request was taken; a retry would start a second turn).
+		if err := call(); !errors.Is(err, contract.ErrAnswerTooLarge) || errors.Is(err, contract.ErrUnavailable) {
+			t.Errorf("%s: err = %v, want ErrAnswerTooLarge for an answer over 10 MiB", name, err)
 		}
 	}
 }
@@ -339,7 +341,7 @@ func TestFollow_LeavesNoGoroutine(t *testing.T) {
 	task, _ := c.Send(t.Context(), agent, session, "m-1", "hello")
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { _, err := c.Follow(ctx, agent, task.ID, ""); done <- err }()
+	go func() { _, err := c.Follow(ctx, agent, task.SessionID, task.ID, ""); done <- err }()
 	waitFor(t, "the stream", func() bool { return calls(srv, "SubscribeToTask") > 0 })
 	cancel()
 	if err := <-done; !errors.Is(err, context.Canceled) {
