@@ -83,24 +83,3 @@ func TestSendFiles_RoomBytesSince(t *testing.T) {
 		t.Errorf("room bytes = %d %v, want 25", n, err)
 	}
 }
-
-func TestSendFiles_ClearSettled(t *testing.T) {
-	db := storetest.New(t)
-	byStatus := map[string]int64{}
-	for _, s := range []string{"queued", "sending", "sent", "failed", "refused"} {
-		byStatus[s] = putSend(t, db, sfRoom, s, []byte("a"), []byte("b"))
-	}
-	if n, err := store.ClearSettledSendFiles(t.Context(), db); err != nil || n != 6 {
-		t.Fatalf("cleared %d %v, want 6", n, err)
-	}
-	for s, id := range byStatus {
-		f, _ := store.SendFileAt(t.Context(), db, id, 0)
-		settled := s == "sent" || s == "failed" || s == "refused"
-		if (f.Data == nil) != settled {
-			t.Errorf("%s: data cleared = %v, want %v", s, f.Data == nil, settled)
-		}
-	}
-	if n, _ := store.ClearSettledSendFiles(t.Context(), db); n != 0 {
-		t.Errorf("second clear = %d", n)
-	}
-}

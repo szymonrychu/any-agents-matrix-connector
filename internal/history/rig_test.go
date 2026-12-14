@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"sync"
@@ -23,6 +24,7 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/tools"
 )
 
 const (
@@ -238,23 +240,32 @@ func (r *crawlRig) messageRequests() []string {
 	return out
 }
 
-// An agent client for tool tests.
+// An agent client for tool tests: it reaches the real tool server, with the session as its bearer.
+
+type fakeAuth struct{}
+
+func (fakeAuth) Authenticate(r *http.Request) (contract.Caller, error) {
+	id, err := uuid.Parse(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	if err != nil {
+		return contract.Caller{}, contract.ErrUnauthenticated
+	}
+	return contract.Caller{Agent: contract.AgentRef{Namespace: "kagent", Name: "chat"}, SessionID: id}, nil
+}
+
+type bearerTransport struct{ session uuid.UUID }
+
+func (b bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+b.session.String())
+	return http.DefaultTransport.RoundTrip(r)
+}
 
 func agent(t *testing.T, mod contract.ToolModule, session uuid.UUID) *mcp.ClientSession {
 	t.Helper()
-	srv := mcp.NewServer(&mcp.Implementation{Name: "test"}, nil)
-	caller := contract.Caller{Agent: contract.AgentRef{Namespace: "kagent", Name: "chat"}, SessionID: session}
-	srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
-		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			return next(contract.WithCaller(ctx, caller), method, req)
-		}
-	})
-	mod.Register(srv, http.NewServeMux())
-	st, ct := mcp.NewInMemoryTransports()
-	if _, err := srv.Connect(t.Context(), st, nil); err != nil {
-		t.Fatal(err)
-	}
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "client"}, nil).Connect(t.Context(), ct, nil)
+	srv := httptest.NewServer(tools.NewServer(fakeAuth{}, mod))
+	t.Cleanup(srv.Close)
+	transport := &mcp.StreamableClientTransport{Endpoint: srv.URL + "/mcp", HTTPClient: &http.Client{Transport: bearerTransport{session}}}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "client"}, nil).Connect(t.Context(), transport, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

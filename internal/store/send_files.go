@@ -99,12 +99,3 @@ func RoomFileBytesSince(ctx context.Context, db DB, roomID string, since time.Ti
 		WHERE s.room_id = $1 AND s.status <> 'refused' AND s.created_at > $2`, roomID, since).Scan(&n)
 	return n, err
 }
-
-// ClearSettledSendFiles drops the bytes of every file whose send has settled (sent, failed or
-// refused) and returns how many files lost them.
-func ClearSettledSendFiles(ctx context.Context, db DB) (int64, error) {
-	tag, err := db.Exec(ctx, `
-		UPDATE send_files SET data = NULL FROM sends
-		WHERE sends.id = send_files.send_id AND sends.status IN ('sent', 'failed', 'refused') AND send_files.data IS NOT NULL`)
-	return tag.RowsAffected(), err
-}

@@ -2,7 +2,6 @@ package files
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"image"
 	"image/color"
@@ -28,6 +27,7 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/tools"
 )
 
 const (
@@ -83,15 +83,13 @@ func (fakeAuth) Authenticate(r *http.Request) (contract.Caller, error) {
 	return contract.Caller{Agent: contract.AgentRef{Namespace: "kagent", Name: "chat"}, SessionID: id}, nil
 }
 
-func authed(a contract.Authenticator, next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		c, err := a.Authenticate(r)
-		if err != nil {
-			http.Error(w, "unauthenticated", http.StatusUnauthorized)
-			return
-		}
-		next.ServeHTTP(w, r.WithContext(contract.WithCaller(r.Context(), c)))
-	})
+// bearerTransport sends the session as the bearer of every request.
+type bearerTransport struct{ session uuid.UUID }
+
+func (b bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	r = r.Clone(r.Context())
+	r.Header.Set("Authorization", "Bearer "+b.session.String())
+	return http.DefaultTransport.RoundTrip(r)
 }
 
 func defaultConfig() config.Files {
@@ -124,9 +122,7 @@ func newRig(t *testing.T, edit ...func(*config.Files)) *rig {
 	r.f = New(db, mx, cfg)
 	r.f.now = r.clock.now
 	r.f.log = slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	mux := http.NewServeMux()
-	r.f.Register(mcp.NewServer(&mcp.Implementation{Name: "test"}, nil), mux)
-	r.http = httptest.NewServer(authed(fakeAuth{}, mux))
+	r.http = httptest.NewServer(tools.NewServer(fakeAuth{}, r.f))
 	t.Cleanup(r.http.Close)
 	return r
 }
@@ -156,22 +152,11 @@ func (r *rig) session(roomID string, mayFiles bool) uuid.UUID {
 	return id
 }
 
-// agent connects an MCP client whose calls arrive as the session.
+// agent connects an MCP client of the session to the tool server, the way an agent reaches it.
 func (r *rig) agent(session uuid.UUID) *mcp.ClientSession {
 	r.t.Helper()
-	srv := mcp.NewServer(&mcp.Implementation{Name: "test"}, nil)
-	caller := contract.Caller{Agent: contract.AgentRef{Namespace: "kagent", Name: "chat"}, SessionID: session}
-	srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
-		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			return next(contract.WithCaller(ctx, caller), method, req)
-		}
-	})
-	r.f.Register(srv, http.NewServeMux())
-	st, ct := mcp.NewInMemoryTransports()
-	if _, err := srv.Connect(r.t.Context(), st, nil); err != nil {
-		r.t.Fatal(err)
-	}
-	cs, err := mcp.NewClient(&mcp.Implementation{Name: "client"}, nil).Connect(r.t.Context(), ct, nil)
+	transport := &mcp.StreamableClientTransport{Endpoint: r.http.URL + "/mcp", HTTPClient: &http.Client{Transport: bearerTransport{session}}}
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "client"}, nil).Connect(r.t.Context(), transport, nil)
 	if err != nil {
 		r.t.Fatal(err)
 	}

@@ -61,34 +61,34 @@ func unavailable(reason string) error {
 func (f *Files) attachment(ctx context.Context, _ *mcp.CallToolRequest, in attachmentArgs) (*mcp.CallToolResult, any, error) {
 	c, roomID, err := contract.OwnRoom(ctx, f.p)
 	if err != nil {
-		return failed(err)
+		return nil, nil, err
 	}
 	row, err := f.attachmentRow(ctx, roomID, in.ID)
 	if err != nil {
-		return failed(err)
+		return nil, nil, err
 	}
 	// What OLD does before it downloads: the address, then the declared size, then the kind.
 	if _, _, ok := media.ParseMXC(*row.MediaURL, f.server); !ok {
-		return failed(noAttachment(reasonForeign))
+		return nil, nil, noAttachment(reasonForeign)
 	}
 	if row.MediaSize != nil && *row.MediaSize > f.limits.InboundMaxBytes {
-		return failed(unavailable(media.ReasonTooLarge))
+		return nil, nil, unavailable(media.ReasonTooLarge)
 	}
 	if *row.MediaKind == "video" || *row.MediaKind == "audio" {
-		return failed(noAttachment(media.ReasonUnsupportedType))
+		return nil, nil, noAttachment(media.ReasonUnsupportedType)
 	}
 	if err := f.countFetch(ctx, c, roomID, row.ID); err != nil {
-		return failed(err)
+		return nil, nil, err
 	}
 	release, err := acquire(ctx)
 	if err != nil {
-		return failed(refused("rate_limited", "the server is busy with other files; try again in a few seconds", map[string]any{"retry_after_seconds": 5}))
+		return nil, nil, refused("rate_limited", "the server is busy with other files; try again in a few seconds", map[string]any{"retry_after_seconds": 5})
 	}
 	defer release.Release()
 	prepared, err := f.fetch(ctx, row, release)
 	if err != nil {
 		f.log.Info("attachment not delivered", slog.String("room", roomID), slog.Int64("message", row.ID), slog.String("code", codeOf(err)))
-		return failed(err)
+		return nil, nil, err
 	}
 	name := fmt.Sprintf("m%d.%s", row.ID, prepared.Ext)
 	if int64(len(prepared.Data)) <= f.cfg.InlineMaxBytes {
