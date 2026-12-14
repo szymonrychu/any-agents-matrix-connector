@@ -84,13 +84,24 @@ type fetchedState struct {
 	aliasPending bool // the alias check failed in transit: the stored alias stays
 }
 
+// Intake is what the sync loop needs of the policy: the decisions about messages and invites, and
+// whether the bot works in a room at all (to tell a foreign post from an idle room). *policy.Intake
+// is one.
+type Intake interface {
+	contract.Intake
+	contract.SendPolicy
+}
+
+// effect is what a stored row adds to the metrics, counted after the commit.
+type effect struct{ status, reason string }
+
 // Syncer reads the homeserver's /sync stream and stores what it finds. One /sync response is
 // applied in one transaction together with its position, so a crash before the commit replays the
 // same response, and an event id is stored once. The position is never saved anywhere else.
 type Syncer struct {
 	c   *Client
 	p   *pgxpool.Pool
-	in  contract.Intake
+	in  Intake
 	w   contract.Wake
 	m   contract.SyncMetrics
 	cfg config.Matrix
@@ -104,7 +115,8 @@ type Syncer struct {
 	aliasPending  map[string]bool
 	unverifiedLog map[[2]string]bool
 	rooms         map[string]store.Room // read once per room and response
-	newRows       int
+	pend          []effect              // of the event being applied
+	done          []effect              // of the events stored in this transaction
 	skipped       atomic.Int64
 }
 
@@ -113,7 +125,7 @@ type Syncer struct {
 func (s *Syncer) Skipped() int64 { return s.skipped.Load() }
 
 // NewSyncer makes the sync loop. w is rung when a message waits for a turn.
-func NewSyncer(c *Client, p *pgxpool.Pool, in contract.Intake, w contract.Wake, m contract.SyncMetrics) *Syncer {
+func NewSyncer(c *Client, p *pgxpool.Pool, in Intake, w contract.Wake, m contract.SyncMetrics) *Syncer {
 	return &Syncer{
 		c: c, p: p, in: in, w: w, m: m, cfg: c.cfg, log: slog.Default(),
 		now: time.Now, sleep: sleepFor, backfillPage: backfillPage,
@@ -203,7 +215,7 @@ func (s *Syncer) Once(ctx context.Context) error {
 		}
 	}
 	at := s.now()
-	s.rooms, s.newRows = map[string]store.Room{}, 0
+	s.rooms, s.pend, s.done = map[string]store.Room{}, nil, nil
 	err = store.InTx(ctx, s.p, func(tx pgx.Tx) error {
 		return s.apply(ctx, tx, resp, since != "", fetched, recovered, at)
 	})
@@ -211,7 +223,12 @@ func (s *Syncer) Once(ctx context.Context) error {
 		return err
 	}
 	s.m.Synced(at)
-	if s.newRows > 0 {
+	wake := false
+	for _, e := range s.done {
+		s.m.Inbound(e.status, e.reason)
+		wake = wake || e.status == "new"
+	}
+	if wake {
 		s.w.Ring()
 	}
 	return s.joinInvites(ctx)
@@ -426,7 +443,9 @@ func (s *Syncer) apply(ctx context.Context, tx pgx.Tx, resp *syncResponse, proce
 				inviter = e.Sender
 			}
 		}
-		if err := store.UpsertRoom(ctx, tx, store.RoomUpsert{RoomID: id, Membership: membershipInvite, Inviter: inviter, At: at}); err != nil {
+		if _, err := s.guard(ctx, tx, "invite", id, "", func(sp pgx.Tx) error {
+			return store.UpsertRoom(ctx, sp, store.RoomUpsert{RoomID: id, Membership: membershipInvite, Inviter: inviter, At: at})
+		}); err != nil {
 			return err
 		}
 	}
@@ -473,14 +492,17 @@ func (s *Syncer) applyJoined(ctx context.Context, tx pgx.Tx, roomID string, room
 	} else {
 		members = memberships(stateEvents(room))
 	}
-	if err := store.UpsertRoom(ctx, tx, upsert); err != nil {
+	skipped, err := s.guard(ctx, tx, "room", roomID, "", func(sp pgx.Tx) error { return store.UpsertRoom(ctx, sp, upsert) })
+	if skipped && upsert.Info != nil { // a name or alias Postgres refuses: keep the room without its info
+		upsert.Info = nil
+		skipped, err = s.guard(ctx, tx, "room", roomID, "", func(sp pgx.Tx) error { return store.UpsertRoom(ctx, sp, upsert) })
+	}
+	if err != nil || skipped {
 		return err
 	}
 	delete(s.rooms, roomID)
-	if len(members) > 0 {
-		if err := store.UpsertMembers(ctx, tx, roomID, members, s.cfg.FacebookID, at); err != nil {
-			return err
-		}
+	if err := s.upsertMembers(ctx, tx, roomID, members, at); err != nil {
+		return err
 	}
 	timeline := s.decode(room.Timeline.Events, roomID)
 	if len(timeline) == 0 {
@@ -516,21 +538,44 @@ func (s *Syncer) applyJoined(ctx context.Context, tx pgx.Tx, roomID string, room
 // (SQLSTATE class 22 or 23) is skipped, logged with its id and code and counted, so one odd event
 // never blocks the sync. Any other error ends the transaction.
 func (s *Syncer) applyOne(ctx context.Context, tx pgx.Tx, roomID string, e rawEvent) error {
+	s.pend = nil
+	skipped, err := s.guard(ctx, tx, "event", roomID, e.EventID, func(sp pgx.Tx) error { return s.applyEvent(ctx, sp, roomID, e) })
+	if err == nil && !skipped {
+		s.done = append(s.done, s.pend...)
+	}
+	s.pend = nil
+	return err
+}
+
+// refused tells whether Postgres refused the data itself: SQLSTATE class 22 (data exception), 23
+// (constraint) or 54 (limit exceeded, like an index row that is too big). Anything else is a
+// failure of the connection or the code and ends the transaction.
+func refused(err error) (string, bool) {
+	var pe *pgconn.PgError
+	if errors.As(err, &pe) && (strings.HasPrefix(pe.Code, "22") || strings.HasPrefix(pe.Code, "23") || strings.HasPrefix(pe.Code, "54")) {
+		return pe.Code, true
+	}
+	return "", false
+}
+
+// guard runs f in a savepoint. When Postgres refuses the data (see refused) the savepoint is rolled
+// back, the step is logged with its room, id and SQLSTATE (never content), counted, and skipped is
+// true; no data of a remote user can end the transaction for good.
+func (s *Syncer) guard(ctx context.Context, tx pgx.Tx, what, roomID, id string, f func(pgx.Tx) error) (skipped bool, err error) {
 	sp, err := tx.Begin(ctx)
 	if err != nil {
-		return err
+		return false, err
 	}
-	if err := s.applyEvent(ctx, sp, roomID, e); err != nil {
+	if err := f(sp); err != nil {
 		_ = sp.Rollback(ctx)
-		var pe *pgconn.PgError
-		if errors.As(err, &pe) && (strings.HasPrefix(pe.Code, "22") || strings.HasPrefix(pe.Code, "23")) {
+		if code, ok := refused(err); ok {
 			s.skipped.Add(1)
-			s.log.Warn("event not stored, its data is refused", slog.String("room", roomID), slog.String("event", e.EventID), slog.String("sqlstate", pe.Code))
-			return nil
+			s.log.Warn("data not stored, Postgres refuses it", slog.String("what", what), slog.String("room", roomID), slog.String("id", id), slog.String("sqlstate", code))
+			return true, nil
 		}
-		return err
+		return false, err
 	}
-	return sp.Commit(ctx)
+	return false, sp.Commit(ctx)
 }
 
 // decode reads events; one that is not an event is logged (its id and type, when it has them, and
@@ -583,6 +628,9 @@ func (s *Syncer) applyEvent(ctx context.Context, tx pgx.Tx, roomID string, e raw
 	}
 	m, err := ParseMessage(e.Raw)
 	m.RoomID = roomID
+	if m.At.IsZero() {
+		m.At = s.now() // origin_server_ts missing or out of range
+	}
 	switch {
 	case errors.Is(err, ErrNotMessage):
 		return nil
@@ -599,10 +647,7 @@ func (s *Syncer) applyEvent(ctx context.Context, tx pgx.Tx, roomID string, e raw
 func (s *Syncer) store(ctx context.Context, tx pgx.Tx, in store.NewInbound) error {
 	inserted, err := store.InsertInbound(ctx, tx, in)
 	if inserted {
-		s.m.Inbound(in.Status, in.Reason)
-		if in.Status == "new" {
-			s.newRows++
-		}
+		s.pend = append(s.pend, effect{in.Status, in.Reason})
 	}
 	return err
 }
@@ -655,10 +700,7 @@ func (s *Syncer) intake(ctx context.Context, tx pgx.Tx, roomID string, e rawEven
 	if err != nil || !inserted {
 		return err
 	}
-	s.m.Inbound(in.Status, in.Reason)
-	if in.Status == "new" {
-		s.newRows++
-	}
+	s.pend = append(s.pend, effect{in.Status, in.Reason})
 	if bundled && policy.StoresBody(verdict.Reason) {
 		at := bundledAt
 		_, err = store.ApplyEdit(ctx, tx, roomID, m.EventID, m.Sender, truncate(bundledBody, s.cfg.MaxInboundChars), at)
@@ -678,7 +720,7 @@ func (s *Syncer) anonymized(ctx context.Context, tx pgx.Tx, roomID string) (bool
 // checkForeign counts a message from the bot's own account that the connector did not send: a
 // person writes as the bot. A transaction id with the prefix kmc- is ours. Without one the message
 // is ours when an outbound row has its event id, or when the room has an outbound row that was
-// tried and has no event id yet (its answer was lost). It counts only in a room the policy lets
+// still pending, was tried and has no event id yet (its answer was lost). It counts only in a room the policy lets
 // agents post in.
 func (s *Syncer) checkForeign(ctx context.Context, tx pgx.Tx, roomID string, e rawEvent) error {
 	if txn, ok := str(e.Unsigned, "transaction_id"); ok {
@@ -689,21 +731,39 @@ func (s *Syncer) checkForeign(ctx context.Context, tx pgx.Tx, roomID string, e r
 		var ours bool
 		err := tx.QueryRow(ctx, `
 			SELECT EXISTS (SELECT 1 FROM outbound WHERE event_id = $1)
-			    OR EXISTS (SELECT 1 FROM outbound WHERE room_id = $2 AND event_id IS NULL AND first_try_at IS NOT NULL)`,
+			    OR EXISTS (SELECT 1 FROM outbound WHERE room_id = $2 AND event_id IS NULL AND status = 'pending' AND first_try_at IS NOT NULL)`,
 			e.EventID, roomID).Scan(&ours)
 		if err != nil || ours {
 			return err
 		}
 	}
-	sp, ok := s.in.(contract.SendPolicy)
-	if !ok {
-		return nil
-	}
-	reason, err := sp.AgentMaySend(ctx, tx, roomID)
+	reason, err := s.in.AgentMaySend(ctx, tx, roomID)
 	if err != nil || reason != "" {
 		return err
 	}
 	s.log.Warn("a message was sent from the bot's account by somebody else", slog.String("room", roomID), slog.String("event", e.EventID))
 	s.m.ForeignPost()
+	return nil
+}
+
+// upsertMembers stores the members at once; when Postgres refuses one of them (an id that no index
+// can hold) it stores them one by one and skips only the refused.
+func (s *Syncer) upsertMembers(ctx context.Context, tx pgx.Tx, roomID string, members map[string]store.MemberState, at time.Time) error {
+	if len(members) == 0 {
+		return nil
+	}
+	skipped, err := s.guard(ctx, tx, "members", roomID, "", func(sp pgx.Tx) error {
+		return store.UpsertMembers(ctx, sp, roomID, members, s.cfg.FacebookID, at)
+	})
+	if err != nil || !skipped {
+		return err
+	}
+	for _, id := range slices.Sorted(maps.Keys(members)) {
+		if _, err := s.guard(ctx, tx, "member", roomID, "", func(sp pgx.Tx) error {
+			return store.UpsertMembers(ctx, sp, roomID, map[string]store.MemberState{id: members[id]}, s.cfg.FacebookID, at)
+		}); err != nil {
+			return err
+		}
+	}
 	return nil
 }

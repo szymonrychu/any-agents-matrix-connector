@@ -91,8 +91,12 @@ func decodeEvents(raw []json.RawMessage) []rawEvent {
 	return out
 }
 
+// maxEventMS is the last millisecond of the year 9999. An origin_server_ts outside 1..maxEventMS
+// is no time the code or Postgres can hold: it counts as none (the caller uses the arrival time).
+const maxEventMS = 253402300799000
+
 func (e rawEvent) at() time.Time {
-	if e.TS > 0 {
+	if e.TS > 0 && e.TS <= maxEventMS {
 		return time.UnixMilli(int64(e.TS)).UTC()
 	}
 	return time.Time{}
@@ -256,7 +260,7 @@ func BundledEdit(raw json.RawMessage) (body string, at time.Time, ok bool) {
 	}
 	body, ok = newBody(sub(r, "content"))
 	ts := integer(r["origin_server_ts"])
-	if !ok || ts <= 0 {
+	if !ok || ts <= 0 || ts > maxEventMS {
 		return "", time.Time{}, false
 	}
 	return body, time.UnixMilli(ts).UTC(), true

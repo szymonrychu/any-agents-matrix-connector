@@ -705,3 +705,16 @@ func TestSync_EmptyNextBatchChangesNothing(t *testing.T) {
 		t.Errorf("bodies = %v", got)
 	}
 }
+
+// TestSync_ForeignPostFailedRowDoesNotSwitchCheckOff: only a row that can still be sent hides a
+// message without transaction id; one that was refused for good does not.
+func TestSync_ForeignPostFailedRowDoesNotSwitchCheckOff(t *testing.T) {
+	r := newRig(t, roomA)
+	r.start(roomA)
+	exec(t, r, "INSERT INTO outbound (room_id, kind, body, txn_id, status, first_try_at) VALUES ('"+roomA+"', 'agent', 'x', 'kmc-dead', 'failed', now())")
+	r.f.Post(roomA, bot, text("a person"))
+	r.once()
+	if r.met.foreign != 1 {
+		t.Errorf("foreign = %d, want 1", r.met.foreign)
+	}
+}

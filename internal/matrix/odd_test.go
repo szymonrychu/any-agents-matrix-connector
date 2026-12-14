@@ -1,6 +1,8 @@
 package matrix
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"github.com/jackc/pgx/v5"
 
 	"slices"
@@ -71,5 +73,64 @@ func TestSync_UnparsableEventIsCounted(t *testing.T) {
 	}
 	if r.s.Skipped() != 2 || !strings.Contains(r.log.String(), "not parseable") {
 		t.Errorf("skipped %d, log %s", r.s.Skipped(), r.log)
+	}
+}
+
+// TestSync_HugeTimestampDoesNotBlock: an origin_server_ts that no timestamp can hold is replaced by
+// the time of arrival; the room and its messages are stored and the sync goes on.
+func TestSync_HugeTimestampDoesNotBlock(t *testing.T) {
+	r := newRig(t, roomA)
+	r.start(roomA)
+	r.f.PostType(roomA, alice, "m.room.message", text("huge"), 9_000_000_000_000_000_000)
+	r.f.PostType(roomA, alice, "m.room.message", text("negative"), -9_000_000_000_000_000_000)
+	r.f.PostType(roomA, alice, "m.room.message", text("year 10000"), 253402300800000)
+	r.f.Post(roomA, alice, text("next"))
+	r.once()
+	if got := r.bodies(); !slices.Equal(got, []string{"huge", "negative", "year 10000", "next"}) {
+		t.Fatalf("bodies = %q", got)
+	}
+	if got := r.query("SELECT count(*)::text FROM inbound WHERE origin_ts > now() - interval '1 minute' AND origin_ts <= now() + interval '1 minute'"); got[0] != "3" {
+		t.Errorf("arrival times = %v, want 3 of 4 rows (the normal one has the fake's old time)", got)
+	}
+}
+
+// TestSync_OversizedMemberDoesNotBlock: a member id that no index can hold ends no transaction;
+// the members around it are stored and the room goes on.
+func TestSync_OversizedMemberDoesNotBlock(t *testing.T) {
+	r := newRig(t, roomA)
+	r.start(roomA)
+	// Random-looking, so that the index cannot compress it below its row size limit.
+	var sb strings.Builder
+	sum := sha256.Sum256([]byte("seed"))
+	for sb.Len() < 6000 {
+		sum = sha256.Sum256(sum[:])
+		sb.WriteString(hex.EncodeToString(sum[:]))
+	}
+	huge := "@" + sb.String() + ":example.com"
+	r.f.SetMember(roomA, huge, "join", "Huge")
+	r.f.SetMember(roomA, "@carol:example.com", "join", "Carol")
+	r.f.SetState(roomA, "m.room.name", "", map[string]any{"name": strings.Repeat("n", 5000)})
+	r.f.Post(roomA, alice, text("next"))
+	r.once()
+	if got := r.bodies(); !slices.Equal(got, []string{"next"}) {
+		t.Errorf("bodies = %q", got)
+	}
+	if got := r.query("SELECT display_name FROM users WHERE user_id = '@carol:example.com'"); !slices.Equal(got, []string{"Carol"}) {
+		t.Errorf("carol = %v", got)
+	}
+	if r.s.Skipped() == 0 {
+		t.Error("the refused member was not counted")
+	}
+}
+
+// TestSync_MetricsCountOnlyStoredEvents: an event whose savepoint failed counts nowhere.
+func TestSync_MetricsCountOnlyStoredEvents(t *testing.T) {
+	r := newRig(t, roomA)
+	r.start(roomA)
+	r.f.PostRaw(roomA, alice, `{"msgtype":"m.text","body":"x","extra":"\ud800"}`)
+	r.f.Post(roomA, alice, text("ok"))
+	r.once()
+	if !slices.Equal(r.met.inbound, []string{"new:"}) {
+		t.Errorf("inbound metric = %v, want only the stored event", r.met.inbound)
 	}
 }
