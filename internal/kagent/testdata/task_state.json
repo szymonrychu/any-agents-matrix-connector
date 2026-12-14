@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":"1","result":{"id":"{{task}}","contextId":"{{context}}","status":{"state":"{{state}}","timestamp":"2026-12-14T21:09:58.100Z"}}}
