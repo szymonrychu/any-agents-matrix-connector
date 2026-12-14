@@ -10,6 +10,7 @@
 - Client of kagent: turns over A2A, sessions, agents and the identity lookup of tool calls over gRPC, with a fake controller for tests.
 - Prompt texts and rendering, splitting of long messages, and conversion of photos and files (JPEG, PNG, GIF, WebP, HEIC) with size limits checked before decoding and metadata removal.
 - Access rules (deny beats allow, display names only deny), mention and alias detection, paused rooms, the send policy for agents, hidden names with pseudonym checks, and the storage of rules, room settings and agent permissions.
+- Turn engine: the new messages of a room become one turn of its agent, every step is stored so a restart goes on without a second turn, the questions of an agent are asked in the room one at a time, approvals are declined, and a turn ends after `MATRIX_RUN_TIMEOUT_SECONDS` of work.
 
 ## v0.0.1 - 2026-12-14
 
