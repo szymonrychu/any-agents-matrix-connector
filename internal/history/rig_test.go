@@ -132,6 +132,7 @@ func newCrawlRig(t *testing.T, edit ...func(*config.History)) *crawlRig {
 	}
 	cl.SetBackoff(time.Millisecond)
 	r := &crawlRig{t: t, db: storetest.New(t), hs: hs, mx: &failing{Matrix: cl}, clock: &clock{at: t0}, logs: &logbuf{}, cfg: cfg}
+	exec(t, r.db, "UPDATE sync_state SET next_batch = $1", "s1000000") // the sync has run
 	r.c = NewCrawler(r.db, r.mx, cfg)
 	r.c.now = r.clock.now
 	r.c.log = slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))

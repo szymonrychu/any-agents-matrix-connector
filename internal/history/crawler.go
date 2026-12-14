@@ -114,6 +114,7 @@ func (c *Crawler) settle(ctx context.Context, crawl *store.HistoryCrawl, reason 
 	}
 	var mxErr *matrix.Error
 	var wait *contract.Unavailable
+	var dbErr *databaseError
 	switch {
 	case err == nil && reason != "":
 		return finish("done", reason)
@@ -123,16 +124,16 @@ func (c *Crawler) settle(ctx context.Context, crawl *store.HistoryCrawl, reason 
 		return ctx.Err()
 	case errors.Is(err, contract.ErrMatrixAuth):
 		return err
-	case errors.As(err, &wait):
-		d := wait.RetryAfter
-		if d <= 0 {
-			d = retryDefault
+	case errors.As(err, &wait) || errors.As(err, &dbErr):
+		d := retryDefault
+		if wait != nil && wait.RetryAfter > 0 {
+			d = wait.RetryAfter
 		}
 		d = min(d, retryMax)
 		if _, derr := store.DeferCrawl(ctx, c.p, crawl.ID, crawl.Status, c.now().Add(d)); derr != nil {
 			return c.dbFailure(ctx, derr)
 		}
-		c.log.Warn("history crawl deferred, homeserver unavailable", slog.String("room", crawl.RoomID), slog.Duration("wait", d))
+		c.log.Warn("history crawl deferred", slog.String("room", crawl.RoomID), slog.Duration("wait", d), slog.Bool("database", dbErr != nil))
 		return nil
 	case errors.Is(err, contract.ErrForbidden):
 		return finish("done", reasonNotSeen)
@@ -143,30 +144,47 @@ func (c *Crawler) settle(ctx context.Context, crawl *store.HistoryCrawl, reason 
 	return finish("failed", store.CrawlInternalError)
 }
 
-// startToken is where a crawl begins: at the oldest event the sync stored, else where the sync
-// begins, else at the edge of the timeline (empty).
-func (c *Crawler) startToken(ctx context.Context, roomID string) (string, error) {
-	oldest, err := store.OldestSyncEventID(ctx, c.p, roomID)
+// databaseError marks a failure of the database: it passes in time, so it defers a crawl and
+// never ends it.
+type databaseError struct{ err error }
+
+func (e *databaseError) Error() string { return "history crawl: database: " + e.err.Error() }
+func (e *databaseError) Unwrap() error { return e.err }
+
+func dberr(err error) error {
 	if err != nil {
-		return "", err
+		return &databaseError{err}
+	}
+	return nil
+}
+
+func db[T any](v T, err error) (T, error) { return v, dberr(err) }
+
+// startToken is where a crawl begins: at the oldest event the sync stored, else where the sync
+// begins. Without either the sync has not run yet and the crawl waits (ok is false): from the
+// live edge it could take in a message that is still to become an order.
+func (c *Crawler) startToken(ctx context.Context, roomID string) (token string, ok bool, err error) {
+	oldest, err := db(store.OldestSyncEventID(ctx, c.p, roomID))
+	if err != nil {
+		return "", false, err
 	}
 	if oldest != "" {
 		token, err := c.m.EventToken(ctx, roomID, oldest)
 		switch {
 		case err == nil && token != "":
-			return token, nil
+			return token, true, nil
 		case err != nil && !errors.Is(err, contract.ErrMatrixNotFound) && !errors.Is(err, contract.ErrForbidden):
-			return "", err
+			return "", false, err
 		}
 	}
-	state, err := store.GetSyncState(ctx, c.p)
+	state, err := db(store.GetSyncState(ctx, c.p))
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
-	if state.NextBatch != nil {
-		return *state.NextBatch, nil
+	if state.NextBatch != nil && *state.NextBatch != "" {
+		return *state.NextBatch, true, nil
 	}
-	return "", nil
+	return "", false, nil
 }
 
 // advance reads and stores one page. A reason says the crawl is over.
@@ -176,16 +194,17 @@ func (c *Crawler) advance(ctx context.Context, crawl *store.HistoryCrawl) (strin
 		token = *crawl.Token
 	}
 	if crawl.Status == "queued" {
-		var err error
-		if token, err = c.startToken(ctx, crawl.RoomID); err != nil {
+		start, ready, err := c.startToken(ctx, crawl.RoomID)
+		if err != nil || !ready {
 			return "", err
 		}
-		if _, err := store.StartCrawl(ctx, c.p, crawl.ID, token); err != nil {
+		token = start
+		if _, err := db(store.StartCrawl(ctx, c.p, crawl.ID, token)); err != nil {
 			return "", err
 		}
 		crawl.Status = "crawling"
 	}
-	room, err := store.RoomByID(ctx, c.p, crawl.RoomID)
+	room, err := db(store.RoomByID(ctx, c.p, crawl.RoomID))
 	if err != nil {
 		return "", err
 	}
@@ -200,7 +219,7 @@ func (c *Crawler) advance(ctx context.Context, crawl *store.HistoryCrawl) (strin
 	raws := slices.Clone(page.Events)
 	slices.Reverse(raws) // oldest first
 	inserted := 0
-	err = store.InTx(ctx, c.p, func(tx pgx.Tx) error {
+	err = dberr(store.InTx(ctx, c.p, func(tx pgx.Tx) error {
 		n, err := c.intake(ctx, tx, room, raws)
 		if err != nil {
 			return err
@@ -208,7 +227,7 @@ func (c *Crawler) advance(ctx context.Context, crawl *store.HistoryCrawl) (strin
 		inserted = n
 		_, err = store.CrawlProgress(ctx, tx, crawl.ID, page.End, crawl.Events+max(len(raws), 1), crawl.Inserted+n)
 		return err
-	})
+	}))
 	if err != nil {
 		return "", err
 	}

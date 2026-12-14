@@ -31,15 +31,17 @@ func InsertDownload(ctx context.Context, db DB, d NewDownload) error {
 	return err
 }
 
-// TakeDownload gives the file of this token hash to the session it was made for, once: the row
-// and its bytes are deleted by the same statement. Nil when there is none, it is used or expired,
-// or it belongs to another session (which leaves it as it was).
-func TakeDownload(ctx context.Context, db DB, tokenSHA256 []byte, session uuid.UUID, now time.Time) (*Download, error) {
+// ClaimDownload gives the file of this token hash to the session it was made for and marks it
+// used, so no second request gets it while this one is writing. Nil when there is none, it is used
+// or expired, or it belongs to another session (which leaves it as it was). The caller deletes the
+// bytes are not read (DownloadBytes does, when the caller has room for them); it deletes the
+// row with DeleteDownload once the whole file was written, or opens it again with ReopenDownload.
+func ClaimDownload(ctx context.Context, db DB, tokenSHA256 []byte, session uuid.UUID, now time.Time) (*Download, error) {
 	var d Download
 	err := db.QueryRow(ctx, `
-		DELETE FROM downloads WHERE token_sha256 = $1 AND session_id = $2 AND status = 'open' AND expires_at > $3
-		RETURNING id, session_id, room_id, name, mime, size, sha256, data, status, created_at, expires_at`,
-		tokenSHA256, session, now).Scan(&d.ID, &d.SessionID, &d.RoomID, &d.Name, &d.Mime, &d.Size, &d.SHA256, &d.Data, &d.Status, &d.CreatedAt, &d.ExpiresAt)
+		UPDATE downloads SET status = 'used' WHERE token_sha256 = $1 AND session_id = $2 AND status = 'open' AND expires_at > $3
+		RETURNING id, session_id, room_id, name, mime, size, sha256, status, created_at, expires_at`,
+		tokenSHA256, session, now).Scan(&d.ID, &d.SessionID, &d.RoomID, &d.Name, &d.Mime, &d.Size, &d.SHA256, &d.Status, &d.CreatedAt, &d.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -47,6 +49,25 @@ func TakeDownload(ctx context.Context, db DB, tokenSHA256 []byte, session uuid.U
 		return nil, err
 	}
 	return &d, nil
+}
+
+// DownloadBytes reads the bytes of a download.
+func DownloadBytes(ctx context.Context, db DB, id uuid.UUID) ([]byte, error) {
+	var data []byte
+	err := db.QueryRow(ctx, "SELECT data FROM downloads WHERE id = $1", id).Scan(&data)
+	return data, err
+}
+
+// DeleteDownload removes a download with its bytes.
+func DeleteDownload(ctx context.Context, db DB, id uuid.UUID) error {
+	_, err := db.Exec(ctx, "DELETE FROM downloads WHERE id = $1", id)
+	return err
+}
+
+// ReopenDownload makes a claimed download available again: its transfer did not finish.
+func ReopenDownload(ctx context.Context, db DB, id uuid.UUID) error {
+	_, err := db.Exec(ctx, "UPDATE downloads SET status = 'open' WHERE id = $1 AND status = 'used'", id)
+	return err
 }
 
 // DeleteExpiredDownloads removes downloads, with their bytes, that expired before now.
@@ -67,4 +88,10 @@ func CountAttachmentFetches(ctx context.Context, db DB, roomID string, since tim
 	var n int
 	err := db.QueryRow(ctx, "SELECT count(*) FROM attachment_fetches WHERE room_id = $1 AND created_at >= $2", roomID, since).Scan(&n)
 	return n, err
+}
+
+// DeleteAttachmentFetchesBefore drops the fetch records that no longer count for the limit.
+func DeleteAttachmentFetchesBefore(ctx context.Context, db DB, before time.Time) (int64, error) {
+	tag, err := db.Exec(ctx, "DELETE FROM attachment_fetches WHERE created_at < $1", before)
+	return tag.RowsAffected(), err
 }

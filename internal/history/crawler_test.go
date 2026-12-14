@@ -1,6 +1,7 @@
 package history
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -9,7 +10,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -59,28 +64,48 @@ func TestCrawler_StartsFromEventToken(t *testing.T) {
 	}
 }
 
-func TestCrawler_StartsAtEdgeWhenTokenGivesNone(t *testing.T) {
+func TestCrawler_StartsAtSyncPositionWhenNoSyncedRow(t *testing.T) {
 	r := newCrawlRig(t)
 	r.room(dm, nil, "old", "live")
 	r.allow(dm)
-	// No sync row and no sync position: the crawl starts at the edge of the timeline.
 	r.crawl()
-	if q := r.messageRequests(); len(q) == 0 || strings.Contains(q[0], "from=") {
-		t.Errorf("first /messages query = %v, want none with from", q)
+	if q := r.messageRequests(); len(q) == 0 || !strings.Contains(q[0], "from=s1000000") {
+		t.Errorf("first /messages query = %v, want a start at the sync position", q)
 	}
 	if len(r.rows()) != 2 {
 		t.Errorf("rows = %q", r.rows())
 	}
 
-	// The server gives no start token for the event, and no position is known: also the edge.
+	// The server gives no start token for the event: also the sync position.
 	r2 := newCrawlRig(t)
 	ids := r2.room(dm, nil, "old", "live")
 	exec(t, r2.db, "INSERT INTO inbound (event_id, room_id, sender, body, status, source) VALUES ($1, $2, $3, 'live', 'new', 'sync')", ids[1], dm, alice)
 	r2.hs.OmitContextStart(true)
 	r2.allow(dm)
 	r2.crawl()
-	if q := r2.messageRequests(); len(q) == 0 || strings.Contains(q[0], "from=") {
+	if q := r2.messageRequests(); len(q) == 0 || !strings.Contains(q[0], "from=s1000000") {
 		t.Errorf("without a start token the query = %v", q)
+	}
+}
+
+// Before the first sync a crawl would start at the live edge and could take in a message that is
+// still to become an order: it waits for the sync position.
+func TestCrawler_WaitsForTheSyncPosition(t *testing.T) {
+	r := newCrawlRig(t)
+	r.room(dm, nil, "old")
+	exec(t, r.db, "UPDATE sync_state SET next_batch = NULL")
+	for range 3 {
+		if err := r.tick(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s := r.state(); s.Status != "queued" || len(r.mx.calls) != 0 || len(r.messageRequests()) != 0 || len(r.rows()) != 0 {
+		t.Fatalf("state = %+v, calls %v, rows %q", s, r.mx.calls, r.rows())
+	}
+	exec(t, r.db, "UPDATE sync_state SET next_batch = 's1000000'")
+	r.crawl()
+	if len(r.rows()) != 1 {
+		t.Errorf("rows = %q", r.rows())
 	}
 }
 
@@ -114,7 +139,7 @@ func TestCrawler_ContinuesPastEmptyChunk(t *testing.T) {
 }
 
 func TestCrawler_StopsAtCap(t *testing.T) {
-	r := newCrawlRig(t, func(c *configHistory) { c.CrawlMaxEvents = 150 })
+	r := newCrawlRig(t, func(c *config.History) { c.CrawlMaxEvents = 150 })
 	var bodies []string
 	for i := range 300 {
 		bodies = append(bodies, fmt.Sprintf("m%d", i))
@@ -234,7 +259,7 @@ func TestCrawler_RetryAfterIsCappedAndHasADefault(t *testing.T) {
 
 func TestCrawler_AppliesRoomPolicy(t *testing.T) {
 	r := newCrawlRig(t)
-	r.hs.AddRoom(dm, []fakesynapseEvent{bridgeState()}, map[string]string{bridge: "Facebook bridge", alice: "Alice", bob: "Bob"})
+	r.hs.AddRoom(dm, []fakesynapse.Event{bridgeState()}, map[string]string{bridge: "Facebook bridge", alice: "Alice", bob: "Bob"})
 	r.hs.Post(dm, alice, text("private words"))
 	r.hs.Post(dm, bob, map[string]any{"msgtype": "m.image", "body": "caption", "filename": "John_Smith_passport.jpg", "url": "mxc://example.com/p",
 		"info": map[string]any{"mimetype": "image/jpeg", "size": 1234, "w": 30, "h": 20}})
@@ -259,7 +284,7 @@ func TestCrawler_AppliesRoomPolicy(t *testing.T) {
 
 func TestCrawler_RedactedEditedAndSkippedSenders(t *testing.T) {
 	r := newCrawlRig(t)
-	r.hs.AddRoom(dm, []fakesynapseEvent{bridgeState()}, map[string]string{bridge: "Facebook bridge", alice: "Alice"})
+	r.hs.AddRoom(dm, []fakesynapse.Event{bridgeState()}, map[string]string{bridge: "Facebook bridge", alice: "Alice"})
 	gone := r.hs.Post(dm, alice, text("regretted"))
 	r.hs.Redact(dm, gone, alice)
 	typo := r.hs.Post(dm, alice, text("typo"))
@@ -284,7 +309,7 @@ func TestCrawler_RedactedEditedAndSkippedSenders(t *testing.T) {
 }
 
 func TestCrawler_BundledEditAndTruncation(t *testing.T) {
-	r := newCrawlRig(t, func(c *configHistory) { c.MaxInboundChars = 100 })
+	r := newCrawlRig(t, func(c *config.History) { c.MaxInboundChars = 100 })
 	r.room(dm, nil)
 	r.allow(dm)
 	exec(t, r.db, "INSERT INTO rooms (room_id, kind, membership) VALUES ('!x:example.com', 'dm', 'join') ON CONFLICT DO NOTHING")
@@ -295,7 +320,7 @@ func TestCrawler_BundledEditAndTruncation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.InTx(t.Context(), r.db, func(tx pgxTx) error {
+	if err := store.InTx(t.Context(), r.db, func(tx pgx.Tx) error {
 		_, err := r.c.intake(t.Context(), tx, room, []json.RawMessage{raw})
 		return err
 	}); err != nil {
@@ -371,7 +396,7 @@ func TestCrawler_AuthErrorEndsTheCrawler(t *testing.T) {
 	if err := r.tick(); !errors.Is(err, contract.ErrMatrixAuth) {
 		t.Errorf("tick = %v, want ErrMatrixAuth", err)
 	}
-	ctx, cancel := context_with_cancel(t)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	if err := r.c.Run(ctx); !errors.Is(err, contract.ErrMatrixAuth) {
 		t.Errorf("Run = %v, want ErrMatrixAuth", err)
@@ -379,7 +404,7 @@ func TestCrawler_AuthErrorEndsTheCrawler(t *testing.T) {
 }
 
 func TestCrawler_DisabledWithZero(t *testing.T) {
-	r := newCrawlRig(t, func(c *configHistory) { c.CrawlMaxEvents = 0 })
+	r := newCrawlRig(t, func(c *config.History) { c.CrawlMaxEvents = 0 })
 	r.room(dm, nil, "one")
 	if err := r.tick(); err != nil {
 		t.Fatal(err)
@@ -391,7 +416,7 @@ func TestCrawler_DisabledWithZero(t *testing.T) {
 
 func TestCrawler_UnstorableEventIsSkipped(t *testing.T) {
 	r := newCrawlRig(t)
-	r.hs.AddRoom(dm, []fakesynapseEvent{bridgeState()}, map[string]string{bridge: "Facebook bridge", alice: "Alice"})
+	r.hs.AddRoom(dm, []fakesynapse.Event{bridgeState()}, map[string]string{bridge: "Facebook bridge", alice: "Alice"})
 	bad := r.hs.PostRaw(dm, alice, `{"msgtype":"m.text","body":"x","extra":"\ud800"}`)
 	r.hs.Post(dm, alice, text("NUL \x00 inside"))
 	r.hs.Post(dm, alice, text("next"))
@@ -434,5 +459,30 @@ func TestCrawler_ReleasedBindingIsNotCrawled(t *testing.T) {
 	}
 	if n := scalar[int](t, r.db, "SELECT count(*) FROM history_crawls"); n != 0 {
 		t.Errorf("a room without a binding was queued: %d", n)
+	}
+}
+
+// A failure of the database passes; it puts the crawl off and never ends it.
+func TestCrawler_DatabaseErrorDefersTheCrawl(t *testing.T) {
+	r := newCrawlRig(t)
+	r.room(dm, nil, "one")
+	exec(t, r.db, "ALTER TABLE rooms RENAME TO rooms_away")
+	if err := r.tick(); err != nil {
+		t.Fatalf("a database error ended the crawler: %v", err)
+	}
+	s := r.state()
+	if s.Status == "failed" || s.Status == "done" || s.NotBefore == nil || !s.NotBefore.Equal(t0.Add(60*time.Second)) {
+		t.Fatalf("state = %+v, want put off by 60 s", s)
+	}
+	exec(t, r.db, "ALTER TABLE rooms_away RENAME TO rooms")
+	r.clock.add(59 * time.Second)
+	_ = r.tick()
+	if r.state().Events != 0 {
+		t.Error("a put-off crawl ran early")
+	}
+	r.clock.add(time.Second)
+	r.crawl()
+	if s := r.state(); s.Status != "done" || s.Reason != "complete" || s.Ins != 1 {
+		t.Errorf("state = %+v", s)
 	}
 }

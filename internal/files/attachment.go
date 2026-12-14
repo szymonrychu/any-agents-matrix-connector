@@ -17,9 +17,11 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
+// prepareTimeout is how long a conversion may take before the request gives up on it.
+var prepareTimeout = 30 * time.Second
+
 const (
 	fetchWindow     = 10 * time.Minute
-	prepareTimeout  = 30 * time.Second
 	downloadTries   = 2
 	reasonForeign   = "foreign_media"
 	reasonDownload  = "download_failed"
@@ -31,12 +33,13 @@ type attachmentArgs struct {
 }
 
 type addressAnswer struct {
-	URL       string    `json:"url"`
-	Method    string    `json:"method"`
-	ExpiresAt time.Time `json:"expires_at"`
-	Size      int64     `json:"size"`
-	SHA256    string    `json:"sha256"`
-	Mime      string    `json:"mime"`
+	URL       string            `json:"url"`
+	Method    string            `json:"method"`
+	ExpiresAt time.Time         `json:"expires_at"`
+	Size      int64             `json:"size"`
+	SHA256    string            `json:"sha256"`
+	Mime      string            `json:"mime"`
+	Headers   map[string]string `json:"headers"`
 }
 
 func badReference() error {
@@ -77,7 +80,12 @@ func (f *Files) attachment(ctx context.Context, _ *mcp.CallToolRequest, in attac
 	if err := f.countFetch(ctx, c, roomID, row.ID); err != nil {
 		return failed(err)
 	}
-	prepared, err := f.fetch(ctx, row)
+	release, err := acquire(ctx)
+	if err != nil {
+		return failed(refused("rate_limited", "the server is busy with other files; try again in a few seconds", map[string]any{"retry_after_seconds": 5}))
+	}
+	defer release.Release()
+	prepared, err := f.fetch(ctx, row, release)
 	if err != nil {
 		f.log.Info("attachment not delivered", slog.String("room", roomID), slog.Int64("message", row.ID), slog.String("code", codeOf(err)))
 		return failed(err)
@@ -103,7 +111,7 @@ func (f *Files) attachment(ctx context.Context, _ *mcp.CallToolRequest, in attac
 		return nil, nil, err
 	}
 	f.log.Info("attachment delivered by address", slog.String("room", roomID), slog.Int64("message", row.ID), slog.Int64("bytes", d.Size))
-	return answer(addressAnswer{URL: f.address(token), Method: "GET", ExpiresAt: d.ExpiresAt.UTC(), Size: d.Size, SHA256: d.SHA256, Mime: d.Mime})
+	return answer(addressAnswer{URL: f.address(token), Method: "GET", ExpiresAt: d.ExpiresAt.UTC(), Size: d.Size, SHA256: d.SHA256, Mime: d.Mime, Headers: placeholderHeaders})
 }
 
 // codeOf is the code of a refusal, for the log.
@@ -147,6 +155,9 @@ func (f *Files) countFetch(ctx context.Context, c contract.Caller, roomID string
 		if err := store.LockRoom(ctx, tx, roomID); err != nil {
 			return err
 		}
+		if _, err := store.DeleteAttachmentFetchesBefore(ctx, tx, now.Add(-fetchWindow)); err != nil {
+			return err
+		}
 		n, err := store.CountAttachmentFetches(ctx, tx, roomID, now.Add(-fetchWindow))
 		if err != nil {
 			return err
@@ -159,7 +170,9 @@ func (f *Files) countFetch(ctx context.Context, c contract.Caller, roomID string
 }
 
 // fetch downloads the media of the row and converts it for an agent. A download is tried twice.
-func (f *Files) fetch(ctx context.Context, row store.Inbound) (media.Prepared, error) {
+// release is the slot of the request: when the conversion outlives its timeout it keeps the slot
+// until it really ends.
+func (f *Files) fetch(ctx context.Context, row store.Inbound, release *slot) (media.Prepared, error) {
 	var data []byte
 	var err error
 	for try := 1; try <= downloadTries; try++ {
@@ -189,7 +202,7 @@ func (f *Files) fetch(ctx context.Context, row store.Inbound) (media.Prepared, e
 	}
 	done := make(chan result, 1)
 	go func() {
-		p, err := media.PrepareInbound(data, f.limits)
+		p, err := f.prepare(data, f.limits)
 		done <- result{p, err}
 	}()
 	select {
@@ -205,6 +218,7 @@ func (f *Files) fetch(ctx context.Context, row store.Inbound) (media.Prepared, e
 		}
 		return r.p, nil
 	case <-time.After(prepareTimeout):
+		release.KeepUntil(func() { <-done })
 		return media.Prepared{}, unavailable(media.ReasonUndecodable)
 	case <-ctx.Done():
 		return media.Prepared{}, ctx.Err()

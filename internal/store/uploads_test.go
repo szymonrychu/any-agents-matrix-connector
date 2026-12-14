@@ -56,21 +56,74 @@ func TestDownload_TakenOnceByItsSessionOnly(t *testing.T) {
 	if err := store.InsertDownload(ctx, db, d); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := store.TakeDownload(ctx, db, d.TokenSHA256, uuid.New(), now); got != nil {
+	if got, _ := store.ClaimDownload(ctx, db, d.TokenSHA256, uuid.New(), now); got != nil {
 		t.Fatal("another session took the file")
 	}
-	if got, _ := store.TakeDownload(ctx, db, d.TokenSHA256, session, now.Add(11*time.Minute)); got != nil {
+	if got, _ := store.ClaimDownload(ctx, db, d.TokenSHA256, session, now.Add(11*time.Minute)); got != nil {
 		t.Fatal("an expired file was given")
 	}
-	got, err := store.TakeDownload(ctx, db, d.TokenSHA256, session, now)
-	if err != nil || got == nil || string(got.Data) != "abc" || got.Mime != "application/pdf" {
+	got, err := store.ClaimDownload(ctx, db, d.TokenSHA256, session, now)
+	if err != nil || got == nil || got.Size != 3 || got.Mime != "application/pdf" {
 		t.Fatalf("take = %+v %v", got, err)
 	}
-	if got, _ := store.TakeDownload(ctx, db, d.TokenSHA256, session, now); got != nil {
-		t.Error("the file was given twice")
+	if got, _ := store.ClaimDownload(ctx, db, d.TokenSHA256, session, now); got != nil {
+		t.Error("the file was given twice while the first transfer runs")
+	}
+	if err := store.ReopenDownload(ctx, db, got0(t, db, d).ID); err != nil {
+		t.Fatal(err)
+	}
+	again, _ := store.ClaimDownload(ctx, db, d.TokenSHA256, session, now)
+	if again == nil || again.Size != 3 {
+		t.Fatal("a download whose transfer failed is not available again")
+	}
+	if err := store.DeleteDownload(ctx, db, again.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := store.ClaimDownload(ctx, db, d.TokenSHA256, session, now); got != nil {
+		t.Error("a delivered file was given again")
 	}
 	if n := scalar[int](t, db, "SELECT count(*) FROM downloads"); n != 0 {
 		t.Errorf("%d downloads left", n)
+	}
+}
+
+// got0 reads the id of the only download row.
+func got0(t *testing.T, db store.DB, _ store.NewDownload) store.Download {
+	t.Helper()
+	return store.Download{ID: scalar[uuid.UUID](t, db, "SELECT id FROM downloads")}
+}
+
+func TestPendingUploadsOf(t *testing.T) {
+	db := storetest.New(t)
+	ctx, now := t.Context(), time.Now()
+	a, b := uuid.New(), uuid.New()
+	add := func(session uuid.UUID, room string, size int64, exp time.Duration, tok string) {
+		if _, err := store.InsertUpload(ctx, db, store.NewUpload{TokenSHA256: []byte(tok), SessionID: session, RoomID: room, Name: "f", Size: size, ExpiresAt: now.Add(exp)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(a, sfRoom, 100, time.Minute, "1")
+	add(a, sfRoom, 50, time.Minute, "2")
+	add(b, sfRoom, 7, time.Minute, "3")
+	add(a, sfRoom, 1000, -time.Minute, "4") // expired: frees its share
+	add(a, "!other:example.com", 9, time.Minute, "5")
+	p, err := store.PendingUploadsOf(ctx, db, a, sfRoom, now)
+	want := store.PendingUploads{SessionCount: 2, RoomCount: 3, SessionBytes: 150, RoomBytes: 157}
+	if err != nil || p != want {
+		t.Errorf("pending = %+v %v, want %+v", p, err, want)
+	}
+}
+
+func TestDeleteAttachmentFetchesBefore(t *testing.T) {
+	db := storetest.New(t)
+	ctx, now := t.Context(), time.Now()
+	for _, age := range []time.Duration{time.Minute, 11 * time.Minute, time.Hour} {
+		if err := store.InsertAttachmentFetch(ctx, db, sfRoom, 1, uuid.New(), now.Add(-age)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := store.DeleteAttachmentFetchesBefore(ctx, db, now.Add(-10*time.Minute)); err != nil || n != 2 {
+		t.Errorf("deleted = %d %v, want 2", n, err)
 	}
 }
 

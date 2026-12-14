@@ -117,8 +117,8 @@ func TestUpload_ExpiredIsRefusedAndDeleted(t *testing.T) {
 	r := newRig(t)
 	s := r.session(roomA, true)
 	cs := r.agent(s)
-	_, url := r.upload(cs, "a.txt", 5)
-	id2, url2 := r.upload(cs, "b.txt", 5)
+	_, url := r.upload(cs, "a.txt", 4)
+	id2, url2 := r.upload(cs, "b.txt", 6)
 	if resp := r.put(url2, s, []byte("stored")); resp.StatusCode != http.StatusOK {
 		t.Fatal(resp.StatusCode)
 	}
@@ -263,7 +263,7 @@ func TestUpload_SizeLimits(t *testing.T) {
 			t.Errorf("size %d accepted", bad)
 		}
 	}
-	_, url := r.upload(cs, "a.txt", 10)
+	_, url := r.upload(cs, "a.txt", 1000)
 	big := bytes.Repeat([]byte("a"), 1001)
 	if resp := r.put(url, s, big); resp.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Errorf("PUT over the limit = %d, want 413", resp.StatusCode)
@@ -276,10 +276,14 @@ func TestUpload_SizeLimits(t *testing.T) {
 	if len(img) <= 500 {
 		t.Fatalf("test picture too small: %d", len(img))
 	}
-	if resp := r.put(url, s, img); resp.StatusCode != http.StatusRequestEntityTooLarge {
+	_, imgURL := r.upload(cs, "a.jpg", len(img))
+	if resp := r.put(imgURL, s, img); resp.StatusCode != http.StatusRequestEntityTooLarge {
 		t.Errorf("a picture over the image limit = %d, want 413", resp.StatusCode)
 	}
-	if resp := r.put(url, s, []byte("fits")); resp.StatusCode != http.StatusOK {
+	if n := scalar[int](t, r.db, "SELECT count(*) FROM uploads WHERE status = 'open'"); n != 2 {
+		t.Errorf("a refused picture used the address: %d open", n)
+	}
+	if resp := r.put(url, s, bytes.Repeat([]byte("a"), 1000)); resp.StatusCode != http.StatusOK {
 		t.Errorf("a fitting body after the refusals = %d, want 200", resp.StatusCode)
 	}
 }
@@ -327,8 +331,9 @@ func TestUpload_UnknownAddress(t *testing.T) {
 func TestUpload_UndecodablePictureIsRefused(t *testing.T) {
 	r := newRig(t)
 	s := r.session(roomA, true)
-	_, url := r.upload(r.agent(s), "a.jpg", 10)
-	resp := r.put(url, s, append([]byte{0xff, 0xd8, 0xff}, bytes.Repeat([]byte("garbage"), 10)...))
+	broken := append([]byte{0xff, 0xd8, 0xff}, bytes.Repeat([]byte("garbage"), 10)...)
+	_, url := r.upload(r.agent(s), "a.jpg", len(broken))
+	resp := r.put(url, s, broken)
 	if resp.StatusCode != http.StatusUnprocessableEntity {
 		t.Errorf("PUT of a broken picture = %d, want 422", resp.StatusCode)
 	}
@@ -349,18 +354,25 @@ func TestClaim_RoomByteBudget(t *testing.T) {
 	// Bytes of earlier sends of any session count, bytes of another room do not.
 	r.exec("INSERT INTO sends (id, session_id, kind, room_id, status) VALUES (900, $1, 'message', $2, 'sent'), (901, $1, 'message', $3, 'sent')", other, roomA, roomB)
 	r.exec("INSERT INTO send_files (send_id, position, upload_id, name, mime, msgtype, size, sha256) VALUES (900, 0, $1, 'x', 'text/plain', 'm.file', 60, 'x'), (901, 0, $1, 'x', 'text/plain', 'm.file', 1000, 'x')", uuid.New())
-	if _, err := claim(t, r, s, roomA, r.newSend(s, roomA), put(41)); err == nil || toolErr(t, err).Code != "room_file_bytes_limit" {
+	if code, _ := refusal(t, call(t, cs, "chat_upload", map[string]any{"name": "a.txt", "size": 41})); code != "room_file_bytes_limit" {
+		t.Errorf("chat_upload over the budget = %s, want room_file_bytes_limit", code)
+	}
+	id := put(40)
+	// A send of another session that lands meanwhile can push the claim over the budget.
+	r.exec("INSERT INTO sends (id, session_id, kind, room_id, status) VALUES (902, $1, 'message', $2, 'sent')", other, roomA)
+	r.exec("INSERT INTO send_files (send_id, position, upload_id, name, mime, msgtype, size, sha256) VALUES (902, 0, $1, 'x', 'text/plain', 'm.file', 1, 'x')", uuid.New())
+	if _, err := claim(t, r, s, roomA, r.newSend(s, roomA), id); err == nil || toolErr(t, err).Code != "room_file_bytes_limit" {
 		t.Fatalf("claim over the budget = %v, want room_file_bytes_limit", err)
 	}
 	if n := scalar[int](t, r.db, "SELECT count(*) FROM uploads"); n != 1 {
 		t.Errorf("a refused claim consumed the upload: %d", n)
 	}
-	if _, err := claim(t, r, s, roomA, r.newSend(s, roomA), put(40)); err != nil {
+	r.exec("UPDATE sends SET status = 'refused' WHERE id = 902")
+	if _, err := claim(t, r, s, roomA, r.newSend(s, roomA), id); err != nil {
 		t.Errorf("claim of exactly the rest of the budget = %v", err)
 	}
-	// The pre-check of chat_upload refuses when the budget is spent.
-	code, _ := refusal(t, call(t, cs, "chat_upload", map[string]any{"name": "a.txt", "size": 1}))
-	if code != "room_file_bytes_limit" {
+	// What was claimed counts once: as a send, no longer as a waiting upload.
+	if code, _ := refusal(t, call(t, cs, "chat_upload", map[string]any{"name": "a.txt", "size": 1})); code != "room_file_bytes_limit" {
 		t.Errorf("chat_upload with the budget spent = %s, want room_file_bytes_limit", code)
 	}
 }

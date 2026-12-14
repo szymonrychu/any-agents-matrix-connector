@@ -15,6 +15,7 @@ type NewUpload struct {
 	SessionID   uuid.UUID
 	RoomID      string
 	Name        string
+	Size        int64 // what the agent said it will put; reserved until the file arrives
 	ExpiresAt   time.Time
 }
 
@@ -22,20 +23,20 @@ type NewUpload struct {
 func InsertUpload(ctx context.Context, db DB, u NewUpload) (uuid.UUID, error) {
 	var id uuid.UUID
 	err := db.QueryRow(ctx, `
-		INSERT INTO uploads (token_sha256, session_id, room_id, name, expires_at)
-		VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-		u.TokenSHA256, u.SessionID, u.RoomID, u.Name, u.ExpiresAt).Scan(&id)
+		INSERT INTO uploads (token_sha256, session_id, room_id, name, size, expires_at)
+		VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+		u.TokenSHA256, u.SessionID, u.RoomID, u.Name, u.Size, u.ExpiresAt).Scan(&id)
 	return id, err
 }
 
 // OpenUploadByToken returns the upload that this token hash made, while it is open and not
-// expired; nil otherwise. The bytes are not read.
+// expired; nil otherwise. The bytes are not read; Size is the declared size.
 func OpenUploadByToken(ctx context.Context, db DB, tokenSHA256 []byte, now time.Time) (*Upload, error) {
 	var u Upload
 	err := db.QueryRow(ctx, `
-		SELECT id, token_sha256, session_id, room_id, name, status, created_at, expires_at
+		SELECT id, token_sha256, session_id, room_id, name, status, size, created_at, expires_at
 		FROM uploads WHERE token_sha256 = $1 AND status = 'open' AND expires_at > $2`,
-		tokenSHA256, now).Scan(&u.ID, &u.TokenSHA256, &u.SessionID, &u.RoomID, &u.Name, &u.Status, &u.CreatedAt, &u.ExpiresAt)
+		tokenSHA256, now).Scan(&u.ID, &u.TokenSHA256, &u.SessionID, &u.RoomID, &u.Name, &u.Status, &u.Size, &u.CreatedAt, &u.ExpiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -112,4 +113,22 @@ func MoveUploadToSend(ctx context.Context, tx pgx.Tx, sendID int64, position int
 	}
 	_, err = tx.Exec(ctx, "DELETE FROM uploads WHERE id = $1", uploadID)
 	return f, err
+}
+
+// PendingUploads is what a session and its room hold in uploads that are not claimed or expired:
+// open ones with their declared size, stored ones with their real size.
+type PendingUploads struct {
+	SessionCount, RoomCount int
+	SessionBytes, RoomBytes int64
+}
+
+// PendingUploadsOf counts the unexpired uploads of the room, and of the session within it.
+func PendingUploadsOf(ctx context.Context, db DB, session uuid.UUID, roomID string, now time.Time) (PendingUploads, error) {
+	var p PendingUploads
+	err := db.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE session_id = $1)::int, count(*)::int,
+		       COALESCE(sum(size) FILTER (WHERE session_id = $1), 0)::bigint, COALESCE(sum(size), 0)::bigint
+		FROM uploads WHERE room_id = $2 AND status IN ('open', 'stored') AND expires_at > $3`,
+		session, roomID, now).Scan(&p.SessionCount, &p.RoomCount, &p.SessionBytes, &p.RoomBytes)
+	return p, err
 }
