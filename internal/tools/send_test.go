@@ -495,6 +495,25 @@ func TestSend_AfterTurnEnded(t *testing.T) {
 	}
 }
 
+// R48 with a new run starting: run 1 timed out and kagent still runs its task; run 2 is starting
+// and has no task yet, so a call can only be the leftover of run 1 and posts nothing.
+func TestSend_LeftoverTaskOfEndedRunWhileNewRunStarts(t *testing.T) {
+	w := newWorld(t)
+	session := w.session("a")
+	home(w, roomA)
+	w.bind(roomA, session)
+	w.run(roomA, session, "failed", "timeout")
+	w.run(roomA, session, "starting", "")
+	refused(t, w.call("a", "chat_send", map[string]any{"text": "late"}), "turn_ended")
+	if w.count("sends")+w.count("outbound") != 0 {
+		t.Error("the leftover task stored something")
+	}
+	if _, err := w.pool.Exec(t.Context(), "UPDATE runs SET status = 'running', task_id = 't2' WHERE status = 'starting'"); err != nil {
+		t.Fatal(err)
+	}
+	queued(t, w.call("a", "chat_send", map[string]any{"text": "the new turn"}))
+}
+
 func TestSend_NeverStartedSessionAllowed(t *testing.T) {
 	w := newWorld(t)
 	w.session("a")
