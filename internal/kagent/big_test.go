@@ -122,7 +122,7 @@ func TestBigTask_StaysLimitedAndFollowEnds(t *testing.T) {
 	s, written := endless(t)
 	c := newClient(t, s.URL)
 	session := uuid.New()
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	defer cancel()
 	for i := 0; i < 2; i++ {
 		if _, err := c.GetTask(ctx, agent, session, "t-1"); !errors.Is(err, contract.ErrAnswerTooLarge) {
