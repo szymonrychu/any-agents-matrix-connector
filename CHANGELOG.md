@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- A room the bot is only invited to shows the name from the invite on the page, with its room id and the inviter beside it; the name never replaces one already known.
+- `docs/runbook.md` calls the binary as `/kagent-matrix-connector`, the path in the image.
+
 ## v0.1.1 - 2026-12-15
 
 ### Fixed

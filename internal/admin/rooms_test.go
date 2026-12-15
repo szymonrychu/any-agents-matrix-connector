@@ -395,3 +395,13 @@ func TestPeople(t *testing.T) {
 	contains(t, body, "Bob B")
 	lacks(t, body, "Alice A")
 }
+
+func TestRoomList_InvitedRoomShowsNameIdAndInviter(t *testing.T) {
+	w := newWorld(t)
+	const evil = `<script>alert(1)</script>`
+	w.exec("INSERT INTO rooms (room_id, name, membership, inviter) VALUES ('!inv:example.com', 'Team chat', 'invite', '@b:example.com')")
+	w.exec("INSERT INTO rooms (room_id, name, membership, inviter) VALUES ('!evil:example.com', $1, 'invite', '@c:example.com')", evil)
+	body := w.get("/matrix/").Body.String()
+	contains(t, body, "Waiting for you", "Team chat", "!inv:example.com", "@b:example.com", "!evil:example.com", "@c:example.com")
+	lacks(t, body, evil, "<script")
+}

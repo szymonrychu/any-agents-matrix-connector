@@ -449,13 +449,16 @@ func (s *Syncer) known(ctx context.Context, ids []string) (map[string]bool, erro
 func (s *Syncer) apply(ctx context.Context, tx pgx.Tx, resp *syncResponse, process bool, fetched map[string]fetchedState, recovered map[string][]rawEvent, at time.Time) error {
 	for _, id := range slices.Sorted(maps.Keys(resp.Rooms.Invite)) {
 		inviter := ""
-		for _, e := range decodeEvents(resp.Rooms.Invite[id].InviteState.Events) {
+		stripped := decodeEvents(resp.Rooms.Invite[id].InviteState.Events)
+		for _, e := range stripped {
 			if e.Type == typeMember && e.StateKey != nil && *e.StateKey == s.cfg.UserID && e.Sender != "" {
 				inviter = e.Sender
 			}
 		}
+		// The inviter chose the name, so it only fills a name that is not known yet (see UpsertRoom).
+		name := roomName(stripped)
 		if _, err := s.guard(ctx, tx, "invite", id, "", func(sp pgx.Tx) error {
-			return store.UpsertRoom(ctx, sp, store.RoomUpsert{RoomID: id, Membership: membershipInvite, Inviter: inviter, At: at})
+			return store.UpsertRoom(ctx, sp, store.RoomUpsert{RoomID: id, Membership: membershipInvite, Inviter: inviter, InviteName: name, At: at})
 		}); err != nil {
 			return err
 		}

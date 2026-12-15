@@ -8,7 +8,7 @@
 <li class="card">
 <h3><a href="/matrix/rooms/{{.ID | pathseg}}">{{.Title}}</a></h3>
 <p class="meta">{{if .Kind}}{{.Kind}}, {{end}}{{.Members}} people{{if .Last}}, last message {{.Last | when}}{{end}}</p>
-{{if .Invited}}<p>The bot was invited{{if .Inviter}} by {{.Inviter}}{{end}} and has not joined.</p>{{end}}
+{{if .Invited}}<p>The bot was invited to {{.ID}}{{if .Inviter}} by {{.Inviter}}{{end}} and has not joined. The name is the inviter's choice.</p>{{end}}
 {{if .MessageRequest}}<p>This is a message request: somebody wrote to the bot for the first time.</p>{{end}}
 {{range .Waiting}}<p>{{if .Name}}{{.Name}} ({{.UserID}}){{else}}{{.UserID}}{{end}} wrote {{.Messages}} message{{if ne .Messages 1}}s{{end}} that nobody answered because no rule lets them in.</p>{{end}}
 <p class="status {{.Access.Class}}">{{.Access.Text}}</p>

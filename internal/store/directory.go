@@ -23,6 +23,9 @@ type RoomUpsert struct {
 	Membership string
 	Inviter    string
 	Info       *RoomInfo
+	// InviteName is the name from an invite's stripped state; it is used only without Info and only
+	// fills a name that is not stored yet, because the inviter chose it.
+	InviteName string
 	At         time.Time
 }
 
@@ -31,6 +34,7 @@ func UpsertRoom(ctx context.Context, db DB, r RoomUpsert) error {
 	var kind, name, alias *string
 	var encrypted, request *bool
 	var members *int
+	name = nilIfEmpty(r.InviteName)
 	if i := r.Info; i != nil {
 		kind, name, alias = &i.Kind, nilIfEmpty(i.Name), nilIfEmpty(i.Alias)
 		encrypted, request, members = &i.Encrypted, &i.MessageRequest, &i.MemberCount
@@ -43,7 +47,7 @@ func UpsertRoom(ctx context.Context, db DB, r RoomUpsert) error {
 			membership = EXCLUDED.membership,
 			inviter = COALESCE(EXCLUDED.inviter, rooms.inviter),
 			kind = COALESCE(EXCLUDED.kind, rooms.kind),
-			name = CASE WHEN $11 THEN EXCLUDED.name ELSE rooms.name END,
+			name = CASE WHEN $11 THEN EXCLUDED.name ELSE COALESCE(rooms.name, EXCLUDED.name) END,
 			alias = CASE WHEN $11 THEN EXCLUDED.alias ELSE rooms.alias END,
 			encrypted = COALESCE($7, rooms.encrypted),
 			message_request = COALESCE($8, rooms.message_request),

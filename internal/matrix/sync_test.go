@@ -63,6 +63,55 @@ func TestSync_InviteThenJoinClassifiesDM(t *testing.T) {
 	}
 }
 
+func TestSync_InviteStoresNameFromStrippedState(t *testing.T) {
+	r := newRig(t)
+	r.f.AddRoom(roomA, []fakesynapse.Event{fakesynapse.State("m.room.name", "", alice, map[string]any{"name": "Team"})},
+		map[string]string{alice: "Alice"})
+	r.f.Invite(roomA, alice)
+	r.once()
+	room, err := store.RoomByID(t.Context(), r.db, roomA)
+	if err != nil || room.Membership != "invite" || room.Name == nil || *room.Name != "Team" || room.Inviter == nil || *room.Inviter != alice {
+		t.Fatalf("invited room = %+v, %v", room, err)
+	}
+	// after the join the name comes from the room's state, as before
+	r.f.SetState(roomA, "m.room.name", "", map[string]any{"name": "Team renamed"})
+	r.in.join[roomA] = true
+	r.once()
+	r.once()
+	room, _ = store.RoomByID(t.Context(), r.db, roomA)
+	if room.Membership != "join" || room.Name == nil || *room.Name != "Team renamed" {
+		t.Errorf("joined room = %+v", room)
+	}
+}
+
+func TestSync_InviteWithoutNameKeepsKnownName(t *testing.T) {
+	r := newRig(t)
+	r.f.AddRoom(roomA, nil, map[string]string{alice: "Alice"})
+	r.f.Invite(roomA, alice)
+	r.once()
+	room, _ := store.RoomByID(t.Context(), r.db, roomA)
+	if room.Name != nil {
+		t.Fatalf("name = %q, want none", *room.Name)
+	}
+	if _, err := r.db.Exec(t.Context(), "UPDATE rooms SET name = 'Known' WHERE room_id = $1", roomA); err != nil {
+		t.Fatal(err)
+	}
+	r.f.Invite(roomA, alice) // a new invite event
+	r.once()
+	room, _ = store.RoomByID(t.Context(), r.db, roomA)
+	if room.Name == nil || *room.Name != "Known" {
+		t.Errorf("name = %v, want Known kept", room.Name)
+	}
+	// an invite that names the room never replaces a name already known
+	r.f.SetState(roomA, "m.room.name", "", map[string]any{"name": "Chosen by the inviter"})
+	r.f.Invite(roomA, alice)
+	r.once()
+	room, _ = store.RoomByID(t.Context(), r.db, roomA)
+	if room.Name == nil || *room.Name != "Known" {
+		t.Errorf("name = %v, want Known kept", room.Name)
+	}
+}
+
 func TestSync_UnapprovedInviteStaysPendingAndJoinIsRetried(t *testing.T) {
 	r := newRig(t)
 	r.f.AddRoom(roomA, nil, map[string]string{alice: "Alice"})
