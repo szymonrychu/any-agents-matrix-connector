@@ -100,7 +100,7 @@ func (c *Chat) hiddenName(ctx context.Context, room store.Room) (*string, error)
 	for n, m := range members {
 		people[n] = store.RoomMember{RoomID: room.RoomID, UserID: m.UserID, Membership: m.Membership, DisplayName: m.DisplayName}
 	}
-	name := c.labeler.Room(deref(room.Name), deref(room.Kind), people, c.cfg.SelfIDs())
+	name := c.labeler.Room(deref(room.Name), deref(room.Kind), people, append(c.cfg.SelfIDs(), c.cfg.BridgeBots...))
 	if name == "" {
 		return nil, nil
 	}
