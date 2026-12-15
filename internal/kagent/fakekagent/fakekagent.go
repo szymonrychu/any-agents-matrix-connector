@@ -101,6 +101,7 @@ type Server struct {
 	reverted []uuid.UUID
 	drops    map[string]int
 	swallow  int
+	streams  int
 	holds    []time.Duration
 	refuse   int
 	seq      int
@@ -682,6 +683,15 @@ func (s *Server) taskJSON(t *turn, hitl bool) map[string]any {
 	return task
 }
 
+// Streams returns how many SubscribeToTask streams are open and have sent their first event. A test
+// that is about to change the state of a task waits for it, so that the stream sees the change as
+// an event and not as its first answer.
+func (s *Server) Streams() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.streams
+}
+
 // subscribe streams the task: its current state, then a status update on every change, until it
 // ends or waits for an answer.
 func (s *Server) subscribe(w http.ResponseWriter, r *http.Request, id, params json.RawMessage, hitl bool) {
@@ -731,6 +741,16 @@ func (s *Server) subscribe(w http.ResponseWriter, r *http.Request, id, params js
 			send(map[string]any{"task": task})
 		default:
 			send(map[string]any{"statusUpdate": map[string]any{"taskId": t.id, "contextId": t.sess.ID.String(), "status": task["status"]}})
+		}
+		if first {
+			s.mu.Lock()
+			s.streams++
+			s.mu.Unlock()
+			defer func() {
+				s.mu.Lock()
+				s.streams--
+				s.mu.Unlock()
+			}()
 		}
 		first = false
 		if quiet && !swallow {

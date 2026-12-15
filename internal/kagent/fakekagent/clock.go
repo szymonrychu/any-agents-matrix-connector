@@ -65,12 +65,35 @@ func (c *Clock) Timers() int {
 }
 
 // BlockUntil waits until at least n timers wait, so that a test advances the clock only after the
-// goroutines under test have started to wait. It gives up after 10 s of real time.
+// goroutines under test have started to wait. It gives up after 10 s of real time. Any timer
+// counts, also the time limit of a request in flight: when the test must move the clock for one
+// particular wait, use BlockUntilTimer, or the wait may not have started yet.
 func (c *Clock) BlockUntil(n int) {
+	c.poll("timers never reached the expected count", func() bool { return c.Timers() >= n })
+}
+
+// BlockUntilTimer waits until a timer waits that is due in exactly d from the time of the clock.
+// A test that is about to Advance(d) for one particular wait calls it for that wait, so that a
+// timer of another goroutine, such as the time limit of a request, cannot stand in for it. It gives
+// up after 10 s of real time.
+func (c *Clock) BlockUntilTimer(d time.Duration) {
+	c.poll("no timer is due in "+d.String(), func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		for _, t := range c.timers {
+			if t.at.Sub(c.now) == d {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func (c *Clock) poll(why string, ok func() bool) {
 	deadline := time.Now().Add(10 * time.Second)
-	for c.Timers() < n {
+	for !ok() {
 		if time.Now().After(deadline) {
-			panic("fakekagent: clock: timers never reached the expected count")
+			panic("fakekagent: clock: " + why)
 		}
 		time.Sleep(time.Millisecond)
 	}
