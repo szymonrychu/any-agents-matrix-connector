@@ -16,8 +16,8 @@ import (
 
 const roomB = "!b:example.com"
 
-// must fails the test on an error and returns the value.
-func must[T any](t *testing.T) func(T, error) T {
+// mustValue fails the test on an error and returns the value.
+func mustValue[T any](t *testing.T) func(T, error) T {
 	return func(v T, err error) T {
 		t.Helper()
 		if err != nil {
@@ -29,12 +29,12 @@ func must[T any](t *testing.T) func(T, error) T {
 
 func createRun(t *testing.T, db store.DB, roomID, kind string, session *uuid.UUID) store.Run {
 	t.Helper()
-	return must[store.Run](t)(store.CreateRun(t.Context(), db, store.NewRun{RoomID: roomID, Agent: "agents/chat", Kind: kind, SessionID: session, At: t0}))
+	return mustValue[store.Run](t)(store.CreateRun(t.Context(), db, store.NewRun{RoomID: roomID, Agent: "agents/chat", Kind: kind, SessionID: session, At: t0}))
 }
 
 func finishRun(t *testing.T, db store.DB, id int64, status, reason string) bool {
 	t.Helper()
-	return must[bool](t)(store.FinishRun(t.Context(), db, id, status, reason, t0.Add(time.Minute)))
+	return mustValue[bool](t)(store.FinishRun(t.Context(), db, id, status, reason, t0.Add(time.Minute)))
 }
 
 func runOf(t *testing.T, db store.DB, id int64) store.Run {
@@ -43,7 +43,7 @@ func runOf(t *testing.T, db store.DB, id int64) store.Run {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return must[store.Run](t)(pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[store.Run]))
+	return mustValue[store.Run](t)(pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[store.Run]))
 }
 
 // queued stores new messages of a room, one per event id.
@@ -77,7 +77,7 @@ func TestCreateRun(t *testing.T) {
 	if follow.Kind != "follow" || follow.SessionID == nil || *follow.SessionID != session {
 		t.Errorf("follow run = %+v", follow)
 	}
-	open := must[[]store.Run](t)(store.OpenRuns(ctx, db))
+	open := mustValue[[]store.Run](t)(store.OpenRuns(ctx, db))
 	if len(open) != 2 || open[0].ID != first.ID || open[1].ID != follow.ID {
 		t.Errorf("open runs = %+v", open)
 	}
@@ -140,10 +140,10 @@ func TestRun_StepsAndGuards(t *testing.T) {
 	if _, err := store.FinishRun(ctx, db, run.ID, "running", "", t0); err == nil {
 		t.Error("finish took a status that is not an end")
 	}
-	if got := must[*store.Run](t)(store.RunOfTask(ctx, db, "task-1")); got == nil || got.ID != run.ID {
+	if got := mustValue[*store.Run](t)(store.RunOfTask(ctx, db, "task-1")); got == nil || got.ID != run.ID {
 		t.Errorf("run of task-1 = %+v", got)
 	}
-	if got := must[*store.Run](t)(store.RunOfTask(ctx, db, "task-2")); got != nil {
+	if got := mustValue[*store.Run](t)(store.RunOfTask(ctx, db, "task-2")); got != nil {
 		t.Errorf("run of task-2 = %+v", got)
 	}
 }
@@ -154,7 +154,7 @@ func TestHasOtherRun(t *testing.T) {
 	s1, s2 := uuid.New(), uuid.New()
 	has := func(session uuid.UUID, roomID string, except int64) bool {
 		t.Helper()
-		return must[bool](t)(store.HasOtherRun(ctx, db, session, roomID, except))
+		return mustValue[bool](t)(store.HasOtherRun(ctx, db, session, roomID, except))
 	}
 	first := createRun(t, db, room, "first", &s1)
 	if has(s1, room, first.ID) {
@@ -178,7 +178,7 @@ func TestCountFirstRuns(t *testing.T) {
 	a := createRun(t, db, room, "first", nil)
 	b := createRun(t, db, roomB, "first", nil)
 	createRun(t, db, "!c:example.com", "follow", nil)
-	count := func() int { t.Helper(); return must[int](t)(store.CountFirstRuns(ctx, db)) }
+	count := func() int { t.Helper(); return mustValue[int](t)(store.CountFirstRuns(ctx, db)) }
 	if count() != 2 {
 		t.Errorf("count = %d, want 2", count())
 	}
@@ -206,7 +206,7 @@ func TestReleaseReservation(t *testing.T) {
 	})
 	releaseOf := func(run int64, reason string) bool {
 		t.Helper()
-		return must[bool](t)(store.ReleaseReservation(ctx, db, run, reason))
+		return mustValue[bool](t)(store.ReleaseReservation(ctx, db, run, reason))
 	}
 	if releaseOf(99, "run_failed") {
 		t.Error("an unknown run released something")
@@ -236,7 +236,7 @@ func TestRoomsReady(t *testing.T) {
 	m := msg("$d1")
 	m.RoomID = d
 	put(t, db, store.NewInbound{Message: m, Status: "ignored", Reason: "x"})
-	ready := func() []string { t.Helper(); return must[[]string](t)(store.RoomsReady(ctx, db)) }
+	ready := func() []string { t.Helper(); return mustValue[[]string](t)(store.RoomsReady(ctx, db)) }
 	if got := ready(); !slices.Equal(got, []string{roomB, room, c}) {
 		t.Errorf("ready = %v", got)
 	}
@@ -259,7 +259,7 @@ func TestClaimRoom(t *testing.T) {
 	other := createRun(t, db, roomB, "first", nil)
 	claim := func(roomID string, id int64) []store.Inbound {
 		t.Helper()
-		return must[[]store.Inbound](t)(store.ClaimRoom(ctx, db, roomID, id, 100, 1<<20))
+		return mustValue[[]store.Inbound](t)(store.ClaimRoom(ctx, db, roomID, id, 100, 1<<20))
 	}
 	rows := claim(room, run.ID)
 	if !slices.Equal(events(rows), []string{"$1", "$2"}) {
@@ -280,13 +280,13 @@ func TestClaimRoom(t *testing.T) {
 	}
 	claim(roomB, other.ID)
 	queued(t, db, room, "$3")
-	if got := events(must[[]store.Inbound](t)(store.RunRows(ctx, db, run.ID))); !slices.Equal(got, []string{"$1", "$2"}) {
+	if got := events(mustValue[[]store.Inbound](t)(store.RunRows(ctx, db, run.ID))); !slices.Equal(got, []string{"$1", "$2"}) {
 		t.Errorf("rows of the run = %v", got)
 	}
 	if err := store.FinishRunRows(ctx, db, other.ID, "handled", ""); err != nil {
 		t.Fatal(err)
 	}
-	if got := must[[]store.Inbound](t)(store.RunRows(ctx, db, other.ID)); len(got) != 0 {
+	if got := mustValue[[]store.Inbound](t)(store.RunRows(ctx, db, other.ID)); len(got) != 0 {
 		t.Errorf("rows of the ended run = %v", events(got))
 	}
 }
@@ -299,7 +299,7 @@ func TestClaimRoom_Bounded(t *testing.T) {
 	claim := func(maxRows, maxBytes int) []string {
 		t.Helper()
 		run := createRun(t, db, room, "first", nil)
-		got := events(must[[]store.Inbound](t)(store.ClaimRoom(ctx, db, room, run.ID, maxRows, maxBytes)))
+		got := events(mustValue[[]store.Inbound](t)(store.ClaimRoom(ctx, db, room, run.ID, maxRows, maxBytes)))
 		if err := store.FinishRunRows(ctx, db, run.ID, "handled", ""); err != nil {
 			t.Fatal(err)
 		}
@@ -322,14 +322,14 @@ func TestIgnoreRow(t *testing.T) {
 	queued(t, db, room, "$1")
 	row := rowOf(t, db, "$1")
 	rule := int64(7)
-	if ok := must[bool](t)(store.IgnoreRow(ctx, db, row.ID, "denied: user", &rule)); !ok {
+	if ok := mustValue[bool](t)(store.IgnoreRow(ctx, db, row.ID, "denied: user", &rule)); !ok {
 		t.Fatal("not ignored")
 	}
 	got := rowOf(t, db, "$1")
 	if got.Status != "ignored" || *got.Reason != "denied: user" || *got.RuleID != 7 {
 		t.Errorf("row = %+v", got)
 	}
-	if ok := must[bool](t)(store.IgnoreRow(ctx, db, row.ID, "x", nil)); ok {
+	if ok := mustValue[bool](t)(store.IgnoreRow(ctx, db, row.ID, "x", nil)); ok {
 		t.Error("ignored twice")
 	}
 }
@@ -371,10 +371,10 @@ func TestInbound_GuardedTransitions(t *testing.T) {
 	queued(t, db, room, "$1", "$2")
 	queued(t, db, roomB, "$o")
 	run, other := createRun(t, db, room, "first", nil), createRun(t, db, roomB, "first", nil)
-	must[[]store.Inbound](t)(store.ClaimRoom(ctx, db, room, run.ID, 100, 1<<20))
-	must[[]store.Inbound](t)(store.ClaimRoom(ctx, db, roomB, other.ID, 100, 1<<20))
-	ignore := func() int { t.Helper(); return must[int](t)(store.IgnoreNew(ctx, db, room, "paused")) }
-	requeue := func(id int64) int { t.Helper(); return must[int](t)(store.RequeueRunRows(ctx, db, id)) }
+	mustValue[[]store.Inbound](t)(store.ClaimRoom(ctx, db, room, run.ID, 100, 1<<20))
+	mustValue[[]store.Inbound](t)(store.ClaimRoom(ctx, db, roomB, other.ID, 100, 1<<20))
+	ignore := func() int { t.Helper(); return mustValue[int](t)(store.IgnoreNew(ctx, db, room, "paused")) }
+	requeue := func(id int64) int { t.Helper(); return mustValue[int](t)(store.RequeueRunRows(ctx, db, id)) }
 	finish := func(id int64, status, reason string) {
 		t.Helper()
 		if err := store.FinishRunRows(ctx, db, id, status, reason); err != nil {
@@ -419,10 +419,10 @@ func TestRequeueRunRows_KeepsOrder(t *testing.T) {
 	ctx, db := t.Context(), storetest.New(t)
 	queued(t, db, room, "$1")
 	run := createRun(t, db, room, "first", nil)
-	must[[]store.Inbound](t)(store.ClaimRoom(ctx, db, room, run.ID, 100, 1<<20))
+	mustValue[[]store.Inbound](t)(store.ClaimRoom(ctx, db, room, run.ID, 100, 1<<20))
 	queued(t, db, room, "$2")
-	must[int](t)(store.RequeueRunRows(ctx, db, run.ID))
-	if got := events(must[[]store.Inbound](t)(store.ClaimRoom(ctx, db, room, run.ID, 100, 1<<20))); !slices.Equal(got, []string{"$1", "$2"}) {
+	mustValue[int](t)(store.RequeueRunRows(ctx, db, run.ID))
+	if got := events(mustValue[[]store.Inbound](t)(store.ClaimRoom(ctx, db, room, run.ID, 100, 1<<20))); !slices.Equal(got, []string{"$1", "$2"}) {
 		t.Errorf("claimed %v", got)
 	}
 }
@@ -434,10 +434,10 @@ func TestSetMediaOutcome_Guarded(t *testing.T) {
 	m.Media = &store.Media{Kind: "image", URL: "mxc://example.com/a", Mime: "image/png"}
 	put(t, db, store.NewInbound{Message: m})
 	run, other := createRun(t, db, room, "first", nil), createRun(t, db, roomB, "first", nil)
-	row := must[[]store.Inbound](t)(store.ClaimRoom(ctx, db, room, run.ID, 100, 1<<20))[0]
+	row := mustValue[[]store.Inbound](t)(store.ClaimRoom(ctx, db, room, run.ID, 100, 1<<20))[0]
 	set := func(runID int64, reason string) bool {
 		t.Helper()
-		return must[bool](t)(store.SetMediaOutcome(ctx, db, row.ID, runID, reason))
+		return mustValue[bool](t)(store.SetMediaOutcome(ctx, db, row.ID, runID, reason))
 	}
 	if set(other.ID, "") {
 		t.Error("another run set the outcome")

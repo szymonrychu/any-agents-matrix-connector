@@ -18,7 +18,7 @@ func questionOf(t *testing.T, db store.DB, id int64) store.Question {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return must[store.Question](t)(pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[store.Question]))
+	return mustValue[store.Question](t)(pgx.CollectExactlyOneRow(rows, pgx.RowToStructByName[store.Question]))
 }
 
 // arrive stores a message that arrived at the given time.
@@ -39,10 +39,10 @@ func TestQuestion_OneRowPerAsk(t *testing.T) {
 		}
 		return q, isNew
 	}
-	last := func() string { t.Helper(); return must[string](t)(store.LastAnsweredAsk(ctx, db, run.ID)) }
+	last := func() string { t.Helper(); return mustValue[string](t)(store.LastAnsweredAsk(ctx, db, run.ID)) }
 	open := func() *store.Question {
 		t.Helper()
-		return must[*store.Question](t)(store.OpenQuestion(ctx, db, run.ID))
+		return mustValue[*store.Question](t)(store.OpenQuestion(ctx, db, run.ID))
 	}
 	if open() != nil || last() != "" {
 		t.Error("a run without a question has one")
@@ -126,7 +126,7 @@ func TestNextAnswer_OnlyAfterThePost(t *testing.T) {
 	arrive(t, db, "$same", t0)
 	next := func() string {
 		t.Helper()
-		in := must[*store.Inbound](t)(store.NextAnswer(ctx, db, room, t0))
+		in := mustValue[*store.Inbound](t)(store.NextAnswer(ctx, db, room, t0))
 		if in == nil {
 			return ""
 		}
@@ -144,7 +144,7 @@ func TestNextAnswer_OnlyAfterThePost(t *testing.T) {
 	row := rowOf(t, db, "$ans")
 	take := func() bool {
 		t.Helper()
-		return must[bool](t)(store.TakeAnswer(ctx, db, q.ID, run.ID, row.ID, json.RawMessage(`["x"]`)))
+		return mustValue[bool](t)(store.TakeAnswer(ctx, db, q.ID, run.ID, row.ID, json.RawMessage(`["x"]`)))
 	}
 	if !take() || take() {
 		t.Error("a message is not taken exactly once")
