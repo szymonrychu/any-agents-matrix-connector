@@ -100,6 +100,12 @@ a=$(sum env.MATRIX_LOG_LEVEL=INFO) b=$(sum env.MATRIX_LOG_LEVEL=DEBUG)
 { [ -n "$a" ] && [ "$a" != "$b" ]; } || bad "env change does not change checksum/config ($a, $b)"
 [ "$(sum env.MATRIX_LOG_LEVEL=INFO)" = "$a" ] || bad "checksum/config is not stable"
 
+# The pod gets time to stop: terminationGracePeriodSeconds comes from a value (default 30), and a
+# MATRIX_SHUTDOWN_GRACE_SECONDS (default 20) that is not below it is refused.
+has '^      terminationGracePeriodSeconds: 30$' 'terminationGracePeriodSeconds: 30 by default'
+grep -Eq '^      terminationGracePeriodSeconds: 90$' <<<"$(render --set terminationGracePeriodSeconds=90 --set-string env.MATRIX_SHUTDOWN_GRACE_SECONDS=60)" ||
+  bad "terminationGracePeriodSeconds does not follow its value"
+
 # ServiceMonitor only when enabled.
 lacks '^kind: ServiceMonitor$' 'ServiceMonitor by default'
 sm=$(render --set metrics.serviceMonitor.enabled=true --set metrics.serviceMonitor.labels.release=prom)
@@ -126,6 +132,10 @@ must_fail --set secretEnv.OTHER.secretName=s --set secretEnv.OTHER.key=k
 must_fail --set unknown=1
 must_fail --set replicaCount=2
 must_fail --set image.pullPolicy=Sometimes
+must_fail --set-string env.MATRIX_SHUTDOWN_GRACE_SECONDS=30
+must_fail --set-string env.MATRIX_SHUTDOWN_GRACE_SECONDS=45 --set terminationGracePeriodSeconds=40
+must_fail --set terminationGracePeriodSeconds=20
+must_fail --set terminationGracePeriodSeconds=0
 
 [ "$fail" = 0 ] && echo "chart ok"
 exit "$fail"

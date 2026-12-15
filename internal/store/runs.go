@@ -206,13 +206,28 @@ func SetMediaOutcome(ctx context.Context, db DB, id, runID int64, reason string)
 	return tag.RowsAffected() == 1, err
 }
 
-// TurnEnded tells whether the newest run of the session in the room ended other than completed,
-// and how: a tool call that kagent still runs for such a turn may not send or upload for it (R48).
-// A session without a run in the room, or whose newest run is open or done, has not ended.
+// TurnEnded tells whether the turn that calls a tool of the session in the room has ended other
+// than completed, and how: a tool call that kagent still runs for such a turn may not send or
+// upload for it (R48). The tool call carries the session but not the task, so the run is found
+// from the two newest runs of the session in the room: the newest run when it failed, and the run
+// before it when the newest is starting and has no task yet (only a leftover task of the earlier
+// run can call then, until the new run cancels it). A session without a run in the room, or
+// whose calling run is open or done, has not ended.
 func TurnEnded(ctx context.Context, db DB, session uuid.UUID, roomID string) (reason string, ended bool, err error) {
-	run, err := NewestRunForSession(ctx, db, session, roomID)
-	if err != nil || run == nil || run.Status != "failed" {
+	rows, err := db.Query(ctx, "SELECT * FROM runs WHERE session_id = $1 AND room_id = $2 ORDER BY id DESC LIMIT 2", session, roomID)
+	if err != nil {
 		return "", false, err
+	}
+	runs, err := pgx.CollectRows(rows, pgx.RowToStructByName[Run])
+	if err != nil || len(runs) == 0 {
+		return "", false, err
+	}
+	run := runs[0]
+	if run.Status == "starting" && run.TaskID == nil && len(runs) == 2 {
+		run = runs[1]
+	}
+	if run.Status != "failed" {
+		return "", false, nil
 	}
 	if run.Reason == nil {
 		return "failed", true, nil

@@ -158,12 +158,12 @@ func TestQuestion_TimeoutPauses(t *testing.T) {
 
 func TestAnswer_MentionIsStripped(t *testing.T) {
 	r := newRig(t)
-	r.exec("INSERT INTO room_settings (room_id, agent_aliases) VALUES ($1, '{hermes}')", roomA)
+	r.exec("INSERT INTO room_settings (room_id, agent_aliases) VALUES ($1, '{assistant}')", roomA)
 	got := r.asking(lunch)
 	r.message(roomA, "ask me")
 	r.start()
 	r.untilAsked(1)
-	r.message(roomA, "@hermes 2")
+	r.message(roomA, "@assistant 2")
 	r.untilEnded(roomA, 1)
 	r.wantAnswers(got, "[[salad]]")
 }

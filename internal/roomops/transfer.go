@@ -40,8 +40,19 @@ type Note struct {
 	Version int    `json:"version"`
 }
 
-// Check refuses a transfer that the database would not take whole.
+// ErrInvalidTransfer is the error of a transfer that Check refuses.
+var ErrInvalidTransfer = errors.New("invalid transfer")
+
+// Check refuses a transfer that the database would not take whole. The error is an
+// ErrInvalidTransfer.
 func (t *Transfer) Check() error {
+	if err := t.check(); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidTransfer, err)
+	}
+	return nil
+}
+
+func (t *Transfer) check() error {
 	if t.Settings.Trigger != nil && *t.Settings.Trigger != "all" && *t.Settings.Trigger != "mention" {
 		return fmt.Errorf("settings.trigger is %q, want all, mention or null", *t.Settings.Trigger)
 	}
@@ -160,7 +171,7 @@ func List(ctx context.Context, db store.DB) ([]RoomLine, error) {
 }
 
 // IsInput says whether err is a mistake of the command line or of the input rather than a
-// failure: an unknown room or marker.
+// failure: an unknown room or marker, or a transfer that Check refuses.
 func IsInput(err error) bool {
-	return errors.Is(err, ErrUnknownMarker) || errors.Is(err, ErrUnknownRoom)
+	return errors.Is(err, ErrUnknownMarker) || errors.Is(err, ErrUnknownRoom) || errors.Is(err, ErrInvalidTransfer)
 }

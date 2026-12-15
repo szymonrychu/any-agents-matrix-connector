@@ -201,6 +201,27 @@ func TestPause_WithheldBodiesHaveNoRaw(t *testing.T) {
 	}
 }
 
+// A row whose text the take-over withholds loses the address of its file as well, as when the
+// row is stored under a deny rule.
+func TestTakeOver_WithheldRowLosesMedia(t *testing.T) {
+	d := newDB(t)
+	ctx := t.Context()
+	marker := d.msg(roomA, alice, "marker", "handled", "")
+	e := d.msg(roomA, bob, "photo", "ignored", "paused")
+	d.exec(`UPDATE inbound SET media_kind = 'image', media_url = 'mxc://example.com/abc', media_mime = 'image/png', media_size = 5,
+		media_name = 'a.png', media_w = 2, media_h = 3 WHERE event_id = $1`, e)
+	if _, err := store.AddRule(ctx, d.p, store.AccessRule{List: "deny", Kind: "user", Value: bob}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := roomops.TakeOver(ctx, d.p, policyConfig(), roomA, marker); err != nil {
+		t.Fatal(err)
+	}
+	if n := scalar[int](t, d.p, `SELECT count(*) FROM inbound WHERE event_id = $1 AND body IS NULL AND raw IS NULL AND media_kind IS NULL
+		AND media_url IS NULL AND media_mime IS NULL AND media_size IS NULL AND media_name IS NULL AND media_w IS NULL AND media_h IS NULL`, e); n != 1 {
+		t.Error("the withheld row keeps a media column")
+	}
+}
+
 // --wait has a bound of its own: a question nobody answers keeps its run open up to 24 hours.
 func TestPause_WaitIsBounded(t *testing.T) {
 	d := newDB(t)
@@ -215,6 +236,27 @@ func TestPause_WaitIsBounded(t *testing.T) {
 	d.exec("UPDATE runs SET status = 'done', finished_at = now()")
 	if err := roomops.WaitIdle(t.Context(), d.p, roomA, 20*time.Millisecond); err != nil {
 		t.Errorf("err = %v after the run ended", err)
+	}
+}
+
+// R40: a row of an agent post that is still pending is posted after the pause, so --wait also waits
+// for it and names the rows left when the bound is hit.
+func TestPause_WaitCoversPendingAgentPosts(t *testing.T) {
+	d := newDB(t)
+	d.exec("INSERT INTO outbound (room_id, kind, body, txn_id, status) VALUES ($1, 'agent', 'x', 'kmc-t1', 'pending')", roomA)
+	d.exec("INSERT INTO outbound (room_id, kind, body, txn_id, status) VALUES ($1, 'notice', 'x', 'kmc-t2', 'pending')", roomA)
+	d.exec("INSERT INTO outbound (room_id, kind, body, txn_id, status) VALUES ($1, 'agent', 'x', 'kmc-t3', 'pending')", roomB)
+	id := scalar[int64](t, d.p, "SELECT id FROM outbound WHERE txn_id = 'kmc-t1'")
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	err := roomops.WaitIdle(ctx, d.p, roomA, 20*time.Millisecond)
+	var left *roomops.PendingPostsError
+	if !errors.As(err, &left) || len(left.IDs) != 1 || left.IDs[0] != id {
+		t.Fatalf("err = %v, want the one pending agent row %d (not the notice, not the other room)", err, id)
+	}
+	d.exec("UPDATE outbound SET status = 'sent' WHERE id = $1", id)
+	if err := roomops.WaitIdle(t.Context(), d.p, roomA, 20*time.Millisecond); err != nil {
+		t.Errorf("err = %v after the row was sent", err)
 	}
 }
 
@@ -254,10 +296,12 @@ func TestTransfer_RoundTrip(t *testing.T) {
 		"section": `{"settings": {"agent_aliases": []}, "notes": [{"section": "diary", "body": "x", "version": 1}]}`,
 		"trigger": `{"settings": {"trigger": "always", "agent_aliases": []}, "notes": []}`,
 		"field":   `{"settings": {"agent_aliases": [], "preset": 1}, "notes": []}`,
+		"json":    `{"settings": `,
+		"two":     `{"settings": {"agent_aliases": []}, "notes": []} {}`,
 	} {
 		before := scalar[string](t, d.p, "SELECT json_build_array((SELECT json_agg(s) FROM room_settings s), (SELECT json_agg(n ORDER BY section) FROM room_note_sections n))::text")
-		if out, code := runCLI(t, url, bad, "room", "import", "--room", roomA, "--agent", "kagent/chat"); code == 0 {
-			t.Errorf("import of a bad %s = 0: %s", name, out)
+		if out, code := runCLI(t, url, bad, "room", "import", "--room", roomA, "--agent", "kagent/chat"); code != 2 {
+			t.Errorf("import of a bad %s = %d, want 2: %s", name, code, out)
 		}
 		after := scalar[string](t, d.p, "SELECT json_build_array((SELECT json_agg(s) FROM room_settings s), (SELECT json_agg(n ORDER BY section) FROM room_note_sections n))::text")
 		if before != after {

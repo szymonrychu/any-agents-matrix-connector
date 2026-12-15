@@ -9,12 +9,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net"
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/errkind"
+
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/anonymize"
@@ -84,7 +83,7 @@ func (e *Engine) Run(ctx context.Context) error {
 	defer wg.Wait()
 	for ctx.Err() == nil {
 		if err := e.pass(ctx, &wg); err != nil && ctx.Err() == nil {
-			e.log.Error("turns: pass failed", slog.String("error", errKind(err)))
+			e.log.Error("turns: pass failed", slog.String("error", errkind.Of(err)))
 		}
 		tick, stop := e.clk.NewTimer(period)
 		select {
@@ -171,36 +170,10 @@ func (e *Engine) room(ctx context.Context, roomID string, wake contract.Wake) (a
 	case errors.Is(err, errRequeued):
 		return false // the next pass tries again: not at once, in case it goes wrong each time
 	case err != nil && !errors.Is(err, errEnded):
-		e.log.Error("turns: run interrupted", slog.String("room", roomID), slog.String("error", errKind(err)))
+		e.log.Error("turns: run interrupted", slog.String("room", roomID), slog.String("error", errkind.Of(err)))
 		return false
 	}
 	return true
-}
-
-// errKind names an error for the log without its text, which can hold message text, addresses or
-// values: the SQLSTATE of a database error, else its kind.
-func errKind(err error) string {
-	var pg *pgconn.PgError
-	var nerr net.Error
-	switch {
-	case errors.As(err, &pg):
-		return "sqlstate " + pg.Code
-	case errors.Is(err, context.Canceled):
-		return "cancelled"
-	case errors.Is(err, context.DeadlineExceeded):
-		return "deadline"
-	case errors.Is(err, contract.ErrMatrixAuth):
-		return "matrix_auth"
-	case errors.Is(err, contract.ErrForbidden):
-		return "matrix_forbidden"
-	case errors.Is(err, contract.ErrMatrixNotFound):
-		return "matrix_not_found"
-	case errors.Is(err, pgx.ErrNoRows):
-		return "no_rows"
-	case errors.As(err, &nerr):
-		return "network"
-	}
-	return "other"
 }
 
 // sleep waits d. Its error is that of ctx.

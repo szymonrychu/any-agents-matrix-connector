@@ -317,7 +317,8 @@ func TestClaimRoom_Bounded(t *testing.T) {
 	}
 }
 
-// R48: only a newest run that failed ends the turn of a session in a room.
+// R48: a newest run that failed ends the turn of a session in a room, and so does a newest run
+// that has no task yet when the run before it failed (its task may still run).
 func TestTurnEnded(t *testing.T) {
 	ctx, db := t.Context(), storetest.New(t)
 	session := uuid.New()
@@ -347,10 +348,27 @@ func TestTurnEnded(t *testing.T) {
 		t.Errorf("another room: %s", got)
 	}
 	second := createRun(t, db, room, "follow", &session)
+	// The scenario of the final review: the first run timed out and its cancel did not reach
+	// kagent. The new run is starting and has no task yet, so a call can only come from the
+	// leftover task of the first run.
+	if got := ended(room); got != "question_expired" {
+		t.Errorf("a new run that has no task yet: %s, want the end of the run before it", got)
+	}
+	if _, err := db.Exec(ctx, "UPDATE runs SET status = 'running', task_id = 't2' WHERE id = $1", second.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got := ended(room); got != "-" {
+		t.Errorf("a new run that has its task: %s", got)
+	}
 	finishRun(t, db, second.ID, "done", "")
 	if got := ended(room); got != "-" {
 		t.Errorf("a later completed run: %s", got)
 	}
+	third := createRun(t, db, room, "follow", &session)
+	if got := ended(room); got != "-" {
+		t.Errorf("a new run after a completed one: %s", got)
+	}
+	finishRun(t, db, third.ID, "done", "")
 }
 
 func TestIgnoreRow(t *testing.T) {

@@ -35,6 +35,7 @@ Build with `CGO_ENABLED=0`. Tests and vet use the build tags `nodynamic,crashtes
 ## Conventions
 
 - The repository is public: no real host name, room id, user id, name or secret anywhere, also not in tests, commits and pull requests. Use `example.com`.
+  Use generic names (`Alice Example`, `assistant`). `check:hygiene` also fails on every word listed (one per line) in `.hygiene-forbidden` in the repo root, a gitignored file that each developer keeps locally with the real names and account names to keep out; the check is skipped when the file is absent.
 - TDD; test observable behaviour only, one test per behaviour, table-driven variants. Tests use a real Postgres, never a mock and never a skip.
 - Settings are environment variables.
 - Logs carry ids, sizes and reason codes, never message text, names, notes, tokens or upload addresses.

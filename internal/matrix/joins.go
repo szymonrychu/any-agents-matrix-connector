@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/errkind"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -40,7 +41,7 @@ func (s *Syncer) joinInvites(ctx context.Context) error {
 			if errors.Is(err, contract.ErrMatrixAuth) || ctx.Err() != nil {
 				return err
 			}
-			s.log.Warn("join failed, trying again after the next sync", slog.String("room", r.RoomID), slog.Any("error", err))
+			s.log.Warn("join failed, trying again after the next sync", slog.String("room", r.RoomID), slog.String("error_kind", errkind.Of(err)))
 		}
 	}
 	return nil

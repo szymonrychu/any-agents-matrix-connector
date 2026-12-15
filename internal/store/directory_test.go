@@ -191,7 +191,7 @@ func TestFindUsersByName(t *testing.T) {
 	_ = store.UpsertMembers(ctx, db, "!a:x", map[string]store.MemberState{
 		"@facebook_2:example.org": {"Jane Doe", "join"}, "@facebook_1:example.org": {"jane doe", "join"},
 		"@facebook_3:example.org": {"Jane Doe Jr", "join"}, "@other:example.org": {"", "join"},
-		"@me:example.org": {"Szymon", "join"}, "@facebook_5:example.org": {"Szymon", "join"},
+		"@me:example.org": {"Alice", "join"}, "@facebook_5:example.org": {"Alice", "join"},
 	}, fb, t0)
 	found, err := store.FindUsersByName(ctx, db, "JANE DOE", nil)
 	if err != nil || len(found) != 2 || found[0].UserID != "@facebook_1:example.org" || found[1].UserID != "@facebook_2:example.org" {
@@ -205,7 +205,7 @@ func TestFindUsersByName(t *testing.T) {
 			t.Errorf("%q found %v", name, got)
 		}
 	}
-	got, _ := store.FindUsersByName(ctx, db, "szymon", []string{"@me:example.org"})
+	got, _ := store.FindUsersByName(ctx, db, "alice", []string{"@me:example.org"})
 	if len(got) != 1 || got[0].UserID != "@facebook_5:example.org" {
 		t.Errorf("exclude self = %+v", got)
 	}

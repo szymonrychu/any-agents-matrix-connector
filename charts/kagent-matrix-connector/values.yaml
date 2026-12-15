@@ -35,6 +35,10 @@ databaseUrl:
   secretName: ""
   key: url
 
+# Time the pod gets to stop. MATRIX_SHUTDOWN_GRACE_SECONDS (default 20) must be
+# below it: the chart refuses to render otherwise.
+terminationGracePeriodSeconds: 30
+
 resources: {}
 
 podAnnotations: {}

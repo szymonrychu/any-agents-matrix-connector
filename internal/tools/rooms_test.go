@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -104,6 +105,25 @@ func TestRooms_HiddenNamesShowPseudonyms(t *testing.T) {
 	}
 	if names[roomB] != "Jane Example and friends" {
 		t.Errorf("shown room is named %q", names[roomB])
+	}
+}
+
+// The prompt leaves the bridge bots out of the name of a hidden room, and the tool does the same.
+func TestRooms_HiddenNameLeavesBridgeBotsOut(t *testing.T) {
+	w := newWorld(t, func(c *config.Tools) { c.BridgeBots = []string{"@bridgebot:example.com"} })
+	w.session("a")
+	w.room(roomA, "dm", "Jane Example", store.RoomSettingsPatch{AgentsMayInitiate: on(true), AnonymizeNames: on(true)})
+	if err := store.UpsertMembers(t.Context(), w.pool, roomA, map[string]store.MemberState{
+		"@jane:example.com":      {Membership: "join", DisplayName: "Jane Example"},
+		"@bridgebot:example.com": {Membership: "join", DisplayName: "Bridge Bot"},
+		"@bot:example.com":       {Membership: "join"},
+	}, func(string) string { return "" }, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	rooms := w.call("a", "chat_rooms", nil).Data["rooms"].([]any)
+	name := str(rooms[0].(map[string]any), "name")
+	if n := strings.Count(name, "user-"); n != 1 {
+		t.Errorf("hidden room is named %q, want the one person only", name)
 	}
 }
 

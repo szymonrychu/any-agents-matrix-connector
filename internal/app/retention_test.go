@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"log/slog"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -154,4 +157,46 @@ func TestRetention(t *testing.T) {
 	if n, err := prune(ctx, db, cutoff); err != nil || n != 0 {
 		t.Errorf("second prune = %d, %v; want 0", n, err)
 	}
+}
+
+// A failed pass logs the kind of the error (the SQLSTATE), never its text: the text of a database
+// error can hold the values of the row.
+func TestRetention_LogsErrorKindOnly(t *testing.T) {
+	db := storetest.New(t)
+	if _, err := db.Exec(t.Context(), "DROP TABLE attachment_fetches CASCADE"); err != nil {
+		t.Fatal(err)
+	}
+	var buf syncBuffer
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- retain(ctx, db, 1, slog.New(slog.NewTextHandler(&buf, nil))) }()
+	deadline := time.Now().Add(10 * time.Second)
+	for !strings.Contains(buf.String(), "retention failed") && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	got := buf.String()
+	if !strings.Contains(got, "sqlstate 42P01") || strings.Contains(got, "attachment_fetches") {
+		t.Errorf("log = %q, want the SQLSTATE and not the text of the error", got)
+	}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }

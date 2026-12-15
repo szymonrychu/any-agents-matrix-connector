@@ -90,6 +90,9 @@ func (c *Chat) notesUpdate(ctx context.Context, _ *mcp.CallToolRequest, in notes
 		if caller, room, err = contract.OwnRoom(ctx, tx); err != nil {
 			return err
 		}
+		if err = c.mayAct(ctx, tx, caller, room); err != nil {
+			return err
+		}
 		written, err = store.PutNoteSection(ctx, tx, room, in.Section, in.Body, in.ExpectedVersion, caller.Agent.String(),
 			c.cfg.NotesSectionMaxChars, c.cfg.NotesMaxChars)
 		if err != nil {

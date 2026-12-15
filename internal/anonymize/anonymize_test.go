@@ -15,7 +15,7 @@ import (
 const (
 	ann = "@facebook_1:example.com"
 	bob = "@facebook_2:example.com"
-	bot = "@hermes:example.com"
+	bot = "@assistant:example.com"
 )
 
 func digest(id string) string {
@@ -144,12 +144,12 @@ func TestLabeler_RoomNames(t *testing.T) {
 	l := anonymize.NewLabeler(nil, nil)
 	left := member(bob, "Bob Lee")
 	left.Membership = "leave"
-	members := []store.RoomMember{member(ann, "Anna Smith"), left, member(bot, "Hermes")}
+	members := []store.RoomMember{member(ann, "Anna Smith"), left, member(bot, "Assistant")}
 	excluded := []string{bot}
 	pa, pb := anonymize.Pseudonym(ann, false), anonymize.Pseudonym(bob, false)
 	for _, c := range []struct{ name, kind, want string }{
 		{"Anna Smith", "dm", pa + ", " + pb},
-		{"Anna Smith, Bob Lee and Hermes", "group", pa + ", " + pb + " and Hermes"},
+		{"Anna Smith, Bob Lee and Assistant", "group", pa + ", " + pb + " and Assistant"},
 		{"Family", "group", "Family"},
 		{"", "group", ""},
 	} {
@@ -157,7 +157,7 @@ func TestLabeler_RoomNames(t *testing.T) {
 			t.Errorf("%+v: %q", c, got)
 		}
 	}
-	if got := l.Room("", "dm", []store.RoomMember{member(bot, "Hermes")}, excluded); got != "" {
+	if got := l.Room("", "dm", []store.RoomMember{member(bot, "Assistant")}, excluded); got != "" {
 		t.Errorf("a DM with nobody: %q", got)
 	}
 }

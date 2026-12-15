@@ -102,7 +102,11 @@ func decideAgain(ctx context.Context, tx pgx.Tx, intake *policy.Intake, room sto
 		}
 		keep := v.Status == "new" || policy.StoresBody(v.Reason)
 		if _, err := tx.Exec(ctx, `UPDATE inbound SET status = $2, reason = $3, rule_id = $4, mentioned = $5,
-			body = CASE WHEN $6 THEN body END, raw = CASE WHEN $6 THEN raw END WHERE id = $1`,
+			body = CASE WHEN $6 THEN body END, raw = CASE WHEN $6 THEN raw END,
+			media_kind = CASE WHEN $6 THEN media_kind END, media_url = CASE WHEN $6 THEN media_url END,
+			media_mime = CASE WHEN $6 THEN media_mime END, media_size = CASE WHEN $6 THEN media_size END,
+			media_name = CASE WHEN $6 THEN media_name END, media_w = CASE WHEN $6 THEN media_w END,
+			media_h = CASE WHEN $6 THEN media_h END WHERE id = $1`,
 			r.id, v.Status, nilIfEmpty(v.Reason), v.RuleID, v.Mentioned, keep); err != nil {
 			return fmt.Errorf("take-over: %w", err)
 		}

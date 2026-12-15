@@ -25,6 +25,11 @@ spec:
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
+      {{- $grace := int (default 20 (index .Values.env "MATRIX_SHUTDOWN_GRACE_SECONDS")) }}
+      {{- if ge $grace (int .Values.terminationGracePeriodSeconds) }}
+      {{- fail (printf "env.MATRIX_SHUTDOWN_GRACE_SECONDS (%d) must be below terminationGracePeriodSeconds (%d)" $grace (int .Values.terminationGracePeriodSeconds)) }}
+      {{- end }}
+      terminationGracePeriodSeconds: {{ int .Values.terminationGracePeriodSeconds }}
       automountServiceAccountToken: false
       enableServiceLinks: false
       {{- with .Values.imagePullSecrets }}

@@ -28,9 +28,20 @@ for r in $(scan ':!*.go' ':!go.mod' ':!go.sum'); do
 done
 
 # The owner's real domain stays out of the repo (the pattern is split so this file does not match itself).
-real="szymon""richert"
+real="sz""ymon""rich""ert"
 hits=$(git ls-files -z | xargs -0 grep -IilE "$real" || true)
 [ -z "$hits" ] || bad "real owner domain in: $hits"
+
+# Words that must not appear anywhere in tracked files (real names, account names): one per line in
+# the untracked, gitignored .hygiene-forbidden, so no real name has to be written into the repo.
+# The check is skipped when the file is absent.
+if [ -f .hygiene-forbidden ]; then
+  while IFS= read -r word || [ -n "$word" ]; do
+    [ -n "$word" ] || continue
+    hits=$(git ls-files -z | xargs -0 grep -IilF -e "$word" || true)
+    [ -z "$hits" ] || bad "a forbidden word from .hygiene-forbidden is in: $hits"
+  done <.hygiene-forbidden
+fi
 
 mod=$(go list -m)
 others=$(go list -m all | awk '{print $1}' | grep -E '^github\.com/szymonrychu/' | grep -vx "$mod" || true)
