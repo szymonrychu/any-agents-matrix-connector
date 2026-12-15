@@ -112,16 +112,19 @@ func ApplyEdit(ctx context.Context, db DB, roomID, eventID, sender, body string,
 // ApplyRedaction blanks the row's text, raw event and media and marks it redacted. A row that
 // still waits is ignored, so it never reaches an agent. True when the row was newly redacted.
 func ApplyRedaction(ctx context.Context, db DB, roomID, eventID string) (bool, error) {
-	tag, err := db.Exec(ctx, `
-		UPDATE inbound SET redacted = true, body = NULL, raw = NULL, media_kind = NULL, media_url = NULL,
-			media_name = NULL, media_mime = NULL, media_size = NULL, media_w = NULL, media_h = NULL
-		WHERE room_id = $1 AND event_id = $2 AND NOT redacted`, roomID, eventID)
-	if err != nil {
-		return false, err
-	}
-	changed := tag.RowsAffected() == 1
-	_, err = db.Exec(ctx, "UPDATE inbound SET status = 'ignored', reason = $3 WHERE room_id = $1 AND event_id = $2 AND status = 'new'",
-		roomID, eventID, ReasonRedacted)
+	// One statement: a claim sees the row either before the redaction or after it, never emptied
+	// but still new.
+	var changed bool
+	err := db.QueryRow(ctx, `
+		WITH target AS (
+			SELECT id, redacted FROM inbound WHERE room_id = $1 AND event_id = $2 AND (NOT redacted OR status = 'new') FOR UPDATE),
+		done AS (
+			UPDATE inbound i SET redacted = true, body = NULL, raw = NULL, media_kind = NULL, media_url = NULL,
+				media_name = NULL, media_mime = NULL, media_size = NULL, media_w = NULL, media_h = NULL,
+				status = CASE WHEN i.status = 'new' THEN 'ignored' ELSE i.status END,
+				reason = CASE WHEN i.status = 'new' THEN $3 ELSE i.reason END
+			FROM target t WHERE i.id = t.id RETURNING NOT t.redacted AS changed)
+		SELECT COALESCE(bool_or(changed), false) FROM done`, roomID, eventID, ReasonRedacted).Scan(&changed)
 	return changed, err
 }
 

@@ -185,10 +185,10 @@ func (f *Files) upload(ctx context.Context, _ *mcp.CallToolRequest, in uploadArg
 
 // checkUpload refuses an upload that could never be sent.
 func (f *Files) checkUpload(ctx context.Context, tx pgx.Tx, c contract.Caller, roomID string, in uploadArgs, now time.Time) error {
-	if run, err := store.NewestRunForSession(ctx, tx, c.SessionID, roomID); err != nil {
+	if reason, ended, err := store.TurnEnded(ctx, tx, c.SessionID, roomID); err != nil {
 		return err
-	} else if run != nil && run.Reason != nil && (*run.Reason == "timeout" || *run.Reason == "cancelled") {
-		return refused("turn_ended", "the turn of this session has ended; nothing can be uploaded for it", nil)
+	} else if ended {
+		return refused("turn_ended", "the turn of this session ended ("+reason+"); nothing can be uploaded for it", nil)
 	}
 	settings, err := store.RoomSettingsFor(ctx, tx, roomID)
 	if err != nil {

@@ -474,7 +474,8 @@ func TestSend_ParallelSessionsRespectTheRoomCap(t *testing.T) {
 }
 
 func TestSend_AfterTurnEnded(t *testing.T) {
-	for _, reason := range []string{"timeout", "cancelled"} {
+	// R48: every end other than completed, not only timeout and cancelled.
+	for _, reason := range []string{"timeout", "cancelled", "turn_failed", "question_expired", "question_not_posted", "unknown_ask", "pseudonym_disclosed", "rejected", "session_gone"} {
 		t.Run(reason, func(t *testing.T) {
 			w := newWorld(t)
 			session := w.session("a")
@@ -492,15 +493,6 @@ func TestSend_AfterTurnEnded(t *testing.T) {
 			queued(t, w.call("a", "chat_send", map[string]any{"text": "again"}))
 		})
 	}
-}
-
-func TestSend_OtherEndsOfATurnAreFine(t *testing.T) {
-	w := newWorld(t)
-	session := w.session("a")
-	home(w, roomA)
-	w.bind(roomA, session)
-	w.run(roomA, session, "failed", "turn_failed")
-	queued(t, w.call("a", "chat_send", map[string]any{"text": "still allowed"}))
 }
 
 func TestSend_NeverStartedSessionAllowed(t *testing.T) {
