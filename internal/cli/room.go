@@ -210,8 +210,9 @@ func newRoomPauseCmd() *cobra.Command {
 		Use:   "pause --room <id> [--wait] [--show-text]",
 		Short: "Stop the answers in a room and print the messages nobody will answer",
 		Long: `Pause the room: waiting messages become ignored (paused) and new ones are stored but not answered.
-An open run goes on to its end; --wait returns when no run is open, or fails after --wait-timeout
-naming the open run (an unanswered question keeps its run open for up to a day). Prints the time
+An open run goes on to its end, and a pending agent post is still sent; --wait returns when no run is
+open and no agent post of the room is pending, or fails after --wait-timeout naming the open run or the
+pending rows (an unanswered question keeps its run open for up to a day). Prints the time
 and event id of each message the pause left without an answer; the text only with --show-text.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -257,7 +258,7 @@ and event id of each message the pause left without an answer; the text only wit
 		},
 	}
 	roomFlag(cmd, &room)
-	cmd.Flags().BoolVar(&wait, "wait", false, "return only when no run of the room is open")
+	cmd.Flags().BoolVar(&wait, "wait", false, "return only when no run of the room is open and no agent post is pending")
 	cmd.Flags().DurationVar(&bound, "wait-timeout", defaultPauseWait, "the longest --wait")
 	cmd.Flags().BoolVar(&showText, "show-text", false, "print the text of each message")
 	return cmd

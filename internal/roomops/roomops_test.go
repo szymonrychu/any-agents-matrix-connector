@@ -218,6 +218,27 @@ func TestPause_WaitIsBounded(t *testing.T) {
 	}
 }
 
+// R40: a row of an agent post that is still pending is posted after the pause, so --wait also waits
+// for it and names the rows left when the bound is hit.
+func TestPause_WaitCoversPendingAgentPosts(t *testing.T) {
+	d := newDB(t)
+	d.exec("INSERT INTO outbound (room_id, kind, body, txn_id, status) VALUES ($1, 'agent', 'x', 'kmc-t1', 'pending')", roomA)
+	d.exec("INSERT INTO outbound (room_id, kind, body, txn_id, status) VALUES ($1, 'notice', 'x', 'kmc-t2', 'pending')", roomA)
+	d.exec("INSERT INTO outbound (room_id, kind, body, txn_id, status) VALUES ($1, 'agent', 'x', 'kmc-t3', 'pending')", roomB)
+	id := scalar[int64](t, d.p, "SELECT id FROM outbound WHERE txn_id = 'kmc-t1'")
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	err := roomops.WaitIdle(ctx, d.p, roomA, 20*time.Millisecond)
+	var left *roomops.PendingPostsError
+	if !errors.As(err, &left) || len(left.IDs) != 1 || left.IDs[0] != id {
+		t.Fatalf("err = %v, want the one pending agent row %d (not the notice, not the other room)", err, id)
+	}
+	d.exec("UPDATE outbound SET status = 'sent' WHERE id = $1", id)
+	if err := roomops.WaitIdle(t.Context(), d.p, roomA, 20*time.Millisecond); err != nil {
+		t.Errorf("err = %v after the row was sent", err)
+	}
+}
+
 // The command line of pause: the time and id of each message nobody will answer, the text only
 // with --show-text.
 func TestPause_PrintsUnanswered(t *testing.T) {

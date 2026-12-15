@@ -61,8 +61,11 @@ Both connectors use one account and see all rooms. First silence the old one, th
        kc room pause --room <room> --wait --show-text
 
    Waiting messages become `ignored: paused`; new ones are stored and not answered. `--wait` returns when no
-   run of the room is open, or fails after `--wait-timeout` (default 10m) naming the run that is still open:
-   a question nobody answers keeps its run open for up to 24 h. Run it again, or answer the question first.
+   run of the room is open and the room has no agent post still pending in the outbox (a post that Matrix
+   did not take yet is sent even after the pause), or fails after `--wait-timeout` (default 10m) naming the
+   run that is still open or the outbound rows and sends still pending: a question nobody answers keeps its
+   run open for up to 24 h. Run it again, or answer the question first. Do not remove the deny rule of the old
+   connector (step 3) before the command has returned without an error.
    The command prints the time and event id of each message nobody will answer (`--show-text` adds the text).
 2. Copy the notes back: `kc room export --room <room> > room.json`, and load them into the old connector.
 3. Remove the deny rule in the old connector (after step 8 of the switch also add its allow rule back).
