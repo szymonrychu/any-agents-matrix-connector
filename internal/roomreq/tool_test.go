@@ -186,7 +186,7 @@ func TestRequest_InviteNeedsJoinedMatrixRoom(t *testing.T) {
 		code string
 	}{
 		{Input{Action: "invite", Target: "@carol:example.org"}, "invalid_target"},
-		{Input{Action: "invite", Target: "@carol:example.org", RoomID: "!nope:example.com"}, "not_found"},
+		{Input{Action: "invite", Target: "@carol:example.org", RoomID: "!nope:example.com"}, "invalid_target"},
 		{Input{Action: "invite", Target: "@carol:example.org", RoomID: "!inv:example.com"}, "invalid_target"},
 		{Input{Action: "invite", Target: "@carol:example.org", RoomID: "!grp:example.com"}, "invalid_target"},
 		{Input{Action: "invite", Target: "111", RoomID: "!mx:example.com"}, "invalid_target"},
@@ -208,11 +208,65 @@ func TestRequest_InviteNeedsJoinedMatrixRoom(t *testing.T) {
 	}
 }
 
+// A room that does not exist and a room the request cannot use answer with the same code and
+// words, as chat_send does for what a session may not see: no probing of room ids.
+func TestRequest_RoomRefusalsAreOne(t *testing.T) {
+	r := newRig(t)
+	r.permit(agentName)
+	r.room("!inv:example.com", "matrix", "invite", false)
+	r.room("!grp:example.com", "group", "join", false)
+	var seen []string
+	for _, room := range []string{"!nope:example.com", "!inv:example.com", "!grp:example.com"} {
+		_, err := r.ask(Input{Action: "invite", Target: "@carol:example.org", RoomID: room})
+		var te *contract.ToolError
+		if !errors.As(err, &te) {
+			t.Fatalf("%s: err = %v", room, err)
+		}
+		seen = append(seen, te.Code+": "+te.Message)
+	}
+	if seen[0] != seen[1] || seen[0] != seen[2] {
+		t.Errorf("refusals differ: %q", seen)
+	}
+	_, err := r.ask(Input{Action: "accept", RoomID: "!nope:example.com"})
+	var te *contract.ToolError
+	if !errors.As(err, &te) || te.Code+": "+te.Message != seen[0] {
+		t.Errorf("accept of an unknown room = %v, want %q", err, seen[0])
+	}
+}
+
+// A session in a room with hidden names gets pseudonyms for the candidates, as everywhere else.
+func TestRequest_CandidatesAreHiddenInAnAnonymizedRoom(t *testing.T) {
+	r := newRig(t)
+	r.permit(agentName)
+	r.exec("INSERT INTO users (user_id, display_name, facebook_id) VALUES ('@facebook_111:example.com', 'Alice A', '111'), ('@facebook_333:example.com', 'Alice A', '333')")
+	r.room("!home:example.com", "dm", "join", false)
+	r.exec("INSERT INTO room_settings (room_id, anonymize_names) VALUES ('!home:example.com', true)")
+	session := uuid.New()
+	r.exec("INSERT INTO bindings (room_id, session_id, agent, origin, run_id) VALUES ('!home:example.com', $1, $2, 'inbound', 1)", session, agentName)
+	out, err := r.tool.request(caller(agentName, session), Input{Action: "open", Target: "Alice A"})
+	if err != nil || out.Status != "candidates" || len(out.Candidates) != 2 {
+		t.Fatalf("out = %+v %v", out, err)
+	}
+	for _, c := range out.Candidates {
+		if strings.Contains(c, "Alice") || !strings.HasPrefix(c, "user-") {
+			t.Errorf("candidate %q is not a pseudonym", c)
+		}
+	}
+	if out.Candidates[0] == out.Candidates[1] {
+		t.Errorf("the two candidates have one name: %v", out.Candidates)
+	}
+	// The same question again reads the stored request and hides the names the same way.
+	got, err := r.tool.request(caller(agentName, session), Input{Action: "status", ID: out.ID})
+	if err != nil || strings.Contains(strings.Join(got.Candidates, ","), "Alice") {
+		t.Errorf("status = %+v %v", got, err)
+	}
+}
+
 func TestRequest_Accept(t *testing.T) {
 	r := newRig(t)
 	r.permit(agentName)
 	_, err := r.ask(Input{Action: "accept", RoomID: "!nope:example.com"})
-	wantCode(t, err, "not_found")
+	wantCode(t, err, "invalid_target")
 	_, err = r.ask(Input{Action: "accept"})
 	wantCode(t, err, "invalid_target")
 	r.room("!req:example.com", "dm", "invite", true)

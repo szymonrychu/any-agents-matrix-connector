@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/szymonrychu/kagent-matrix-connector/internal/anonymize"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/bridge"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
@@ -51,14 +52,15 @@ type Output struct {
 const capWindow = time.Hour
 
 type tool struct {
-	p   *pgxpool.Pool
-	cfg config.RoomRequests
+	p       *pgxpool.Pool
+	cfg     config.RoomRequests
+	labeler *anonymize.Labeler
 }
 
 // NewTool returns the module that adds chat_room_request to the tool server. The agent needs
 // the permission may_request_rooms.
 func NewTool(p *pgxpool.Pool, cfg config.RoomRequests) contract.ToolModule {
-	return &tool{p: p, cfg: cfg}
+	return &tool{p: p, cfg: cfg, labeler: anonymize.NewLabeler(cfg.AnonymizeAdmins, cfg.FacebookID)}
 }
 
 // Register adds the tool.
@@ -82,6 +84,12 @@ func (t *tool) handle(ctx context.Context, _ *mcp.CallToolRequest, in Input) (*m
 
 func refuse(code, format string, args ...any) error {
 	return &contract.ToolError{Code: code, Message: fmt.Sprintf(format, args...)}
+}
+
+// unusableRoom answers a room id that is unknown and one that is no joined Matrix room with the
+// same words: no probing of which room ids exist.
+func unusableRoom() error {
+	return refuse("invalid_target", "room_id: not a joined Matrix room this request can use")
 }
 
 func requestID(id int64) string { return "r" + strconv.FormatInt(id, 10) }
@@ -121,10 +129,40 @@ func (t *tool) status(ctx context.Context, c contract.Caller, id string) (Output
 	if row == nil || row.SessionID == nil || *row.SessionID != c.SessionID {
 		return Output{}, refuse("not_found", "no such request")
 	}
-	return output(*row), nil
+	return t.output(ctx, c, *row)
 }
 
-func output(row store.RoomRequest) Output {
+// output is the answer for a stored request. The candidates are named as the session's room
+// names people: with pseudonyms when the room hides names.
+func (t *tool) output(ctx context.Context, c contract.Caller, row store.RoomRequest) (Output, error) {
+	out := plainOutput(row)
+	if len(out.Candidates) == 0 {
+		return out, nil
+	}
+	b, err := store.ActiveBindingForSession(ctx, t.p, c.SessionID)
+	if err != nil || b == nil {
+		return out, err
+	}
+	rs, err := store.RoomSettingsFor(ctx, t.p, b.RoomID)
+	if err != nil || !rs.AnonymizeNames {
+		return out, err
+	}
+	var cands []candidate
+	if err := json.Unmarshal(row.Candidates, &cands); err != nil {
+		return Output{}, err
+	}
+	out.Candidates = out.Candidates[:0]
+	for _, c := range cands {
+		id := deref(c.UserID)
+		if id == "" {
+			id = "facebook:" + deref(c.FacebookID)
+		}
+		out.Candidates = append(out.Candidates, t.labeler.User(id))
+	}
+	return out, nil
+}
+
+func plainOutput(row store.RoomRequest) Output {
 	out := Output{ID: requestID(row.ID), Status: row.Status}
 	if row.Reason != nil {
 		out.Reason = *row.Reason
@@ -170,6 +208,7 @@ func (t *tool) create(ctx context.Context, c contract.Caller, in Input) (Output,
 		}
 	}
 	var out Output
+	var saved store.RoomRequest
 	err := store.InTx(ctx, t.p, func(tx pgx.Tx) error {
 		// One lock for the limit and for the one open accept per room: two calls at once wait.
 		if err := store.LockRoom(ctx, tx, "room-requests-cap"); err != nil {
@@ -202,10 +241,13 @@ func (t *tool) create(ctx context.Context, c contract.Caller, in Input) (Output,
 		if err := notifyOwner(ctx, tx, t.cfg, row); err != nil {
 			return err
 		}
-		out = output(row)
+		out, saved = plainOutput(row), row
 		return nil
 	})
-	return out, err
+	if err != nil || len(out.Candidates) == 0 {
+		return out, err
+	}
+	return t.output(ctx, c, saved)
 }
 
 // checkAccept sets the room of an accept request. The room must be one the connector knows.
@@ -214,7 +256,7 @@ func (t *tool) checkAccept(ctx context.Context, in Input, n *store.NewRoomReques
 		return refuse("invalid_target", "room_id: required to accept")
 	}
 	if _, err := store.RoomByID(ctx, t.p, in.RoomID); errors.Is(err, pgx.ErrNoRows) {
-		return refuse("not_found", "no such room")
+		return unusableRoom()
 	} else if err != nil {
 		return err
 	}
@@ -235,13 +277,13 @@ func (t *tool) checkRoom(ctx context.Context, in Input, target bridge.Target, n 
 	}
 	room, err := store.RoomByID(ctx, t.p, in.RoomID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return refuse("not_found", "no such room")
+		return unusableRoom()
 	}
 	if err != nil {
 		return err
 	}
 	if room.Membership != "join" || room.Kind == nil || *room.Kind != "matrix" {
-		return refuse("invalid_target", "room_id: not a joined Matrix room")
+		return unusableRoom()
 	}
 	if target.Kind != "matrix" {
 		return refuse("invalid_target", "target: only a Matrix user id can be invited")
