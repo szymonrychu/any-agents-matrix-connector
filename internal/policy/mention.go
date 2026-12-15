@@ -155,10 +155,10 @@ func EffectiveTrigger(kind string, memberCount int, roomTrigger *string, groupDe
 	return "mention"
 }
 
-// StripMention removes a mention of the bot from the start of body, so "@hermes 2" and
-// "hermes: 2" are answers like "2". The mention is a self id, the local part of one, or an
+// StripMention removes a mention of the bot from the start of body, so "@assistant 2" and
+// "assistant: 2" are answers like "2". The mention is a self id, the local part of one, or an
 // alias, with or without "@", as a whole word, followed by white space, a comma or a colon.
-// A colon that leads into a server name ("@hermes:example.com") does not end a mention unless
+// A colon that leads into a server name ("@assistant:example.com") does not end a mention unless
 // the whole id is one. Other text is returned as it came.
 func StripMention(body string, selfIDs, aliases []string) string {
 	var names []string

@@ -25,10 +25,10 @@ func TestMentionsSelf_Structured(t *testing.T) {
 		{"link to someone else", store.Message{FormattedBody: `<a href="https://matrix.to/#/@x:hs.test">x</a>`}, false},
 		{"link to a longer id", store.Message{FormattedBody: `<a href="https://matrix.to/#/@me:hs.test.evil.example">x</a>`}, false},
 		{"owner tag with the bot's display name", store.Message{
-			Body:          "@Szymon Richert",
-			FormattedBody: `<a href="https://matrix.to/#/@owner-puppet:hs.test">Szymon Richert</a>`}, false},
+			Body:          "@Alice Example",
+			FormattedBody: `<a href="https://matrix.to/#/@owner-puppet:hs.test">Alice Example</a>`}, false},
 		{"reply to the bot", store.Message{Body: "Nie zesraj sie", MentionIDs: []string{"@me:hs.test"}}, true},
-		{"own name in the body", store.Message{Body: "Hermes said hi"}, false},
+		{"own name in the body", store.Message{Body: "Assistant said hi"}, false},
 		{"empty mention id", store.Message{MentionIDs: []string{""}}, false},
 	} {
 		if got := MentionsSelf(c.m, selfIDs, nil); got != c.want {
@@ -136,32 +136,32 @@ func TestEffectiveTrigger(t *testing.T) {
 }
 
 func TestStripMention(t *testing.T) {
-	ids, aliases := []string{"@hermes:example.com"}, []string{"Hermes", "agent smith"}
+	ids, aliases := []string{"@assistant:example.com"}, []string{"Assistant", "agent smith"}
 	for body, want := range map[string]string{
-		"@hermes 2":              "2",
-		"hermes: 2":              "2",
-		"Hermes, 2":              "2",
-		"@HERMES   2":            "2",
-		"2":                      "2",
-		"see @hermes2":           "see @hermes2",
-		"@hermes2 2":             "@hermes2 2",
-		"@hermes:example.com 2":  "2",
-		"@hermes:evil.example 2": "@hermes:evil.example 2",
-		"agent smith: yes":       "yes",
-		"2 hermes":               "2 hermes",
-		"@hermes":                "",
-		"":                       "",
-		"  @hermes 1, 2":         "1, 2",
-		"\u00c5gent smith 2":     "\u00c5gent smith 2",
-		"@hermes\n\nsecond line": "second line",
-		"xhermes 2":              "xhermes 2",
-		"@me 2":                  "@me 2",
+		"@assistant 2":              "2",
+		"assistant: 2":              "2",
+		"Assistant, 2":              "2",
+		"@ASSISTANT   2":            "2",
+		"2":                         "2",
+		"see @assistant2":           "see @assistant2",
+		"@assistant2 2":             "@assistant2 2",
+		"@assistant:example.com 2":  "2",
+		"@assistant:evil.example 2": "@assistant:evil.example 2",
+		"agent smith: yes":          "yes",
+		"2 assistant":               "2 assistant",
+		"@assistant":                "",
+		"":                          "",
+		"  @assistant 1, 2":         "1, 2",
+		"\u00c5gent smith 2":        "\u00c5gent smith 2",
+		"@assistant\n\nsecond line": "second line",
+		"xassistant 2":              "xassistant 2",
+		"@me 2":                     "@me 2",
 	} {
 		if got := StripMention(body, ids, aliases); got != want {
 			t.Errorf("%q: got %q, want %q", body, got, want)
 		}
 	}
-	if got := StripMention("@hermes 2", nil, nil); got != "@hermes 2" {
+	if got := StripMention("@assistant 2", nil, nil); got != "@assistant 2" {
 		t.Errorf("no names: %q", got)
 	}
 }

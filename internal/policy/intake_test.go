@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	bot    = "@hermes:example.com"
+	bot    = "@assistant:example.com"
 	selfFB = "@facebook_999:example.com"
 	bridge = "@facebookbot:example.com"
 	alice  = "@facebook_1:example.com"
@@ -251,11 +251,11 @@ func TestIntake_QueueCap(t *testing.T) {
 
 func TestIntake_GroupMentionTrigger(t *testing.T) {
 	w := newWorld(t)
-	g := w.addRoom(group, "group", alice, "Alice", bob, "Bob", selfFB, "Hermes Bot", bot, "hermes")
+	g := w.addRoom(group, "group", alice, "Alice", bob, "Bob", selfFB, "Assistant Bot", bot, "assistant")
 	w.rule("allow", "room", group)
-	w.aliases(group, "hermes bot")
+	w.aliases(group, "assistant bot")
 	sameVerdict(t, w.receive(g, alice, "hello everyone", t0), "ignored", "not_mentioned")
-	v := w.receive(g, alice, "hey hermes bot, a question", t0)
+	v := w.receive(g, alice, "hey assistant bot, a question", t0)
 	sameVerdict(t, v, "new", "")
 	if !v.Mentioned {
 		t.Error("an alias is a mention")
@@ -275,10 +275,10 @@ func TestIntake_GroupMentionTrigger(t *testing.T) {
 
 func TestIntake_OwnerTagDoesNotWakeMentionRoom(t *testing.T) {
 	w := newWorld(t)
-	g := w.addRoom(group, "group", alice, "Alice", selfFB, "Szymon Richert", bot, "hermes")
+	g := w.addRoom(group, "group", alice, "Alice", selfFB, "Alice Example", bot, "assistant")
 	w.rule("allow", "room", group)
-	v := w.receive(g, alice, "@Szymon Richert", t0, func(m *store.Message) {
-		m.FormattedBody = `<a href="https://matrix.to/#/@owner-puppet:example.com">Szymon Richert</a>`
+	v := w.receive(g, alice, "@Alice Example", t0, func(m *store.Message) {
+		m.FormattedBody = `<a href="https://matrix.to/#/@owner-puppet:example.com">Alice Example</a>`
 	})
 	sameVerdict(t, v, "ignored", "not_mentioned")
 	if v.Mentioned {
@@ -326,13 +326,13 @@ func TestIntake_MediaBeforeMentionJoinsIt(t *testing.T) {
 	w := newWorld(t)
 	g := w.addRoom(group, "group", alice, "Alice", bob, "Bob")
 	w.rule("allow", "room", group)
-	w.aliases(group, "hermes")
+	w.aliases(group, "assistant")
 	ms := func(n int) time.Time { return t0.Add(time.Duration(n) * time.Millisecond) }
 	w.receive(g, alice, "", ms(-130_000), photo("old"))
 	w.receive(g, alice, "", ms(-100_000), photo("a"))
 	w.receive(g, bob, "", ms(-90_000), photo("bob"))
 	w.receive(g, alice, "", ms(-30_000), photo("b"))
-	sameVerdict(t, w.receive(g, alice, "hermes look at these", t0), "new", "")
+	sameVerdict(t, w.receive(g, alice, "assistant look at these", t0), "new", "")
 	equal(t, w.statuses(), []string{"ignored/not_mentioned", "new/", "ignored/not_mentioned", "new/", "new/"})
 }
 
@@ -340,11 +340,11 @@ func TestIntake_MediaBeforeMentionRespectsQueueCap(t *testing.T) {
 	w := newWorld(t, func(c *config.Policy) { c.MaxQueuedPerRoom = 2 })
 	g := w.addRoom(group, "group", alice, "Alice")
 	w.rule("allow", "room", group)
-	w.aliases(group, "hermes")
+	w.aliases(group, "assistant")
 	for n := range 3 {
 		w.receive(g, alice, "", t0.Add(-30*time.Second+time.Duration(n)*time.Millisecond), photo(fmt.Sprint("p", n)))
 	}
-	w.receive(g, alice, "hermes look", t0)
+	w.receive(g, alice, "assistant look", t0)
 	equal(t, w.statuses(), []string{"ignored/not_mentioned", "ignored/not_mentioned", "new/", "new/"})
 }
 
@@ -352,9 +352,9 @@ func TestIntake_MediaAfterMentionIsAccepted(t *testing.T) {
 	w := newWorld(t)
 	g := w.addRoom(group, "group", alice, "Alice", bob, "Bob")
 	w.rule("allow", "room", group)
-	w.aliases(group, "hermes")
+	w.aliases(group, "assistant")
 	ms := func(n int) time.Time { return t0.Add(time.Duration(n) * time.Millisecond) }
-	w.receive(g, alice, "hermes what is this", t0)
+	w.receive(g, alice, "assistant what is this", t0)
 	w.receive(g, alice, "", ms(60_000), photo("soon"))
 	w.receive(g, bob, "", ms(61_000), photo("bob"))
 	w.receive(g, alice, "", ms(130_000), photo("late"))
@@ -367,8 +367,8 @@ func TestIntake_MediaAfterDeniedMentionIsIgnored(t *testing.T) {
 	g := w.addRoom(group, "group", alice, "Alice", bob, "Bob")
 	w.rule("allow", "room", group)
 	w.rule("deny", "facebook", "2")
-	w.aliases(group, "hermes")
-	w.receive(g, bob, "hermes look", t0)
+	w.aliases(group, "assistant")
+	w.receive(g, bob, "assistant look", t0)
 	w.receive(g, bob, "", t0.Add(10*time.Second), photo("b1"))
 	equal(t, w.statuses(), []string{"ignored/denied: facebook", "ignored/denied: facebook"})
 }
@@ -377,9 +377,9 @@ func TestIntake_MediaAfterQueueFullMentionIsIgnored(t *testing.T) {
 	w := newWorld(t, func(c *config.Policy) { c.MaxQueuedPerRoom = 1 })
 	g := w.addRoom(group, "group", alice, "Alice", bob, "Bob")
 	w.rule("allow", "room", group)
-	w.aliases(group, "hermes")
-	w.receive(g, bob, "hermes first", t0.Add(-time.Second))
-	w.receive(g, alice, "hermes look", t0)
+	w.aliases(group, "assistant")
+	w.receive(g, bob, "assistant first", t0.Add(-time.Second))
+	w.receive(g, alice, "assistant look", t0)
 	w.receive(g, alice, "", t0.Add(10*time.Second), photo("a1"))
 	equal(t, w.statuses(), []string{"new/", "ignored/queue_full", "ignored/not_mentioned"})
 }
@@ -465,7 +465,7 @@ func TestIntake_IsSendPolicy(t *testing.T) {
 	var _ contract.SendPolicy = (*policy.Intake)(nil)
 	var _ contract.Intake = (*policy.Intake)(nil)
 	w := newWorld(t) // the default policy of the config is deny
-	w.addRoom(dm, "dm", alice, "Alice", bot, "hermes")
+	w.addRoom(dm, "dm", alice, "Alice", bot, "assistant")
 	var sp contract.SendPolicy = w.intake
 	reason, err := sp.AgentMaySend(t.Context(), w.pool, dm)
 	if err != nil || reason != "not_allowed" {
@@ -563,10 +563,10 @@ func TestIntake_MediaPromotionStaysInRoomAndOnMedia(t *testing.T) {
 	other := w.addRoom("!other:example.com", "group", alice, "Alice")
 	w.rule("allow", "room", group)
 	w.rule("allow", "room", "!other:example.com")
-	w.aliases(group, "hermes")
+	w.aliases(group, "assistant")
 	w.receive(other, alice, "", t0.Add(-10*time.Second), photo("elsewhere"))
 	w.receive(g, alice, "plain text before", t0.Add(-10*time.Second))
-	w.receive(g, alice, "hermes look", t0)
+	w.receive(g, alice, "assistant look", t0)
 	equal(t, w.statuses(), []string{"ignored/not_mentioned", "ignored/not_mentioned", "new/"})
 }
 
@@ -574,8 +574,8 @@ func TestIntake_MediaAfterHandledMentionIsStillAccepted(t *testing.T) {
 	w := newWorld(t)
 	g := w.addRoom(group, "group", alice, "Alice")
 	w.rule("allow", "room", group)
-	w.aliases(group, "hermes")
-	w.receive(g, alice, "hermes look", t0)
+	w.aliases(group, "assistant")
+	w.receive(g, alice, "assistant look", t0)
 	w.exec("UPDATE inbound SET status = 'handled'")
 	w.receive(g, alice, "", t0.Add(30*time.Second), photo("after"))
 	equal(t, w.statuses(), []string{"handled/", "new/"})

@@ -3,3 +3,4 @@
 /kagent-matrix-connector.exe
 *.test
 /THIRD_PARTY_NOTICES/
+.hygiene-forbidden
