@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"os"
@@ -75,14 +76,40 @@ type rig struct {
 	mtr   string // base URL of the metrics port
 }
 
+// Ports come from below the ephemeral ranges of Linux (32768 and up) and macOS (49152 and up), so no
+// outgoing connection can take one between the check here and the later bind by serve.
+const (
+	portLow  = 20000
+	portSpan = 10000
+)
+
+var (
+	portMu   sync.Mutex
+	portNext = rand.IntN(portSpan)
+	portUsed = map[int]bool{}
+)
+
+// freePort returns a port nobody listens on and that this test binary has not handed out before.
 func freePort(t *testing.T) int {
 	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	portMu.Lock()
+	defer portMu.Unlock()
+	for range portSpan {
+		port := portLow + portNext%portSpan
+		portNext++
+		if portUsed[port] {
+			continue
+		}
+		ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+		if err != nil {
+			continue
+		}
+		_ = ln.Close()
+		portUsed[port] = true
+		return port
 	}
-	defer func() { _ = ln.Close() }()
-	return ln.Addr().(*net.TCPAddr).Port
+	t.Fatal("no free port in the range")
+	return 0
 }
 
 func newRig(t *testing.T) *rig {
