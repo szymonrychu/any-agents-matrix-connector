@@ -54,7 +54,7 @@ description = "Check project hygiene: URL hosts are example domains, loopback or
 run = "scripts/check-hygiene.sh"
 
 [tasks."smoke:image"]
-description = "Run an image and check /healthz and /readyz on the metrics port: mise run smoke:image IMAGE"
+description = "Run an image: version, serve without settings exits 78, /healthz 200 and /readyz 503 without a database: mise run smoke:image IMAGE"
 run = "scripts/smoke-image.sh"
 
 [tasks."release:snapshot"]

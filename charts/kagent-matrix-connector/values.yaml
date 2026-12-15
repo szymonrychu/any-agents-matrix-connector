@@ -7,15 +7,30 @@ image:
 imagePullSecrets: []
 
 # Plain settings: every entry becomes an environment variable of the pod, through
-# a ConfigMap (the pod restarts when it changes). Values are strings.
+# a ConfigMap (the pod restarts when it changes). Values are strings. The schema
+# knows every setting of the service (see README.md); these are required:
+#   MATRIX_HOMESERVER_URL, MATRIX_USER_ID, KAGENT_URL, KAGENT_OWNER_ISSUER,
+#   KAGENT_OWNER_SUBJECT, TOOLS_PUBLIC_URL, PAGE_PUBLIC_URL, PAGE_OIDC_ISSUER
+# TOOLS_ADDR (:8080), PAGE_ADDR (:8081) and METRICS_ADDR (:9090) are fixed by the
+# chart's ports and cannot be set. Example:
+# env:
+#   MATRIX_HOMESERVER_URL: https://matrix.example.com
+#   MATRIX_USER_ID: "@bot:example.com"
+#   KAGENT_URL: http://kagent.example.com:8083
+#   KAGENT_OWNER_ISSUER: https://sso.example.com/realms/example
+#   KAGENT_OWNER_SUBJECT: owner-subject
+#   TOOLS_PUBLIC_URL: http://connector.example.com:8080
+#   PAGE_PUBLIC_URL: https://kagent.example.com/matrix/
+#   PAGE_OIDC_ISSUER: https://sso.example.com/realms/example
 env: {}
 
-# Secret settings: variable name -> Secret name and key.
+# Secret settings: variable name -> Secret name and key. MATRIX_ACCESS_TOKEN is
+# required and the only one.
 # secretEnv:
 #   MATRIX_ACCESS_TOKEN: {secretName: matrix, key: token}
 secretEnv: {}
 
-# Postgres connection URL, becomes DATABASE_URL.
+# Postgres connection URL, becomes DATABASE_URL. Required.
 databaseUrl:
   secretName: ""
   key: url
@@ -25,7 +40,7 @@ resources: {}
 podAnnotations: {}
 
 metrics:
-  # The /metrics endpoint arrives with the metrics task; until then a ServiceMonitor scrapes a 404.
+  # /metrics on port 9090 (kmc_* series plus Go and process metrics).
   serviceMonitor:
     # Renders a prometheus-operator ServiceMonitor (needs its CRD installed).
     enabled: false

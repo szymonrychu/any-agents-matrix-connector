@@ -1,0 +1,63 @@
+package app
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+)
+
+// retainEvery is how often settled rows older than the retention are deleted.
+const retainEvery = 24 * time.Hour
+
+// pruneStatements delete the settled rows older than the cutoff ($1). Questions go with their
+// runs and the files of a send with the send. Open rows, notes, rules and settings stay, and so
+// do room requests and history crawls (as in the old connector).
+var pruneStatements = []string{
+	"DELETE FROM inbound WHERE received_at < $1 AND status IN ('handled', 'ignored', 'failed')",
+	"DELETE FROM runs WHERE finished_at < $1 AND status IN ('done', 'failed')",
+	"DELETE FROM outbound WHERE created_at < $1 AND status IN ('sent', 'failed')",
+	"DELETE FROM sends WHERE created_at < $1 AND status IN ('sent', 'failed', 'refused')",
+	"DELETE FROM bindings WHERE released_at < $1",
+	"DELETE FROM attachment_fetches WHERE created_at < $1",
+}
+
+// prune deletes the settled rows older than cutoff in one transaction and returns how many.
+func prune(ctx context.Context, db *pgxpool.Pool, cutoff time.Time) (int64, error) {
+	var n int64
+	err := store.InTx(ctx, db, func(tx pgx.Tx) error {
+		for _, sql := range pruneStatements {
+			tag, err := tx.Exec(ctx, sql, cutoff)
+			if err != nil {
+				return fmt.Errorf("retention: %w", err)
+			}
+			n += tag.RowsAffected()
+		}
+		return nil
+	})
+	return n, err
+}
+
+// retain prunes at the start and then once a day until ctx ends. A failed pass is logged and
+// tried again on the next day.
+func retain(ctx context.Context, db *pgxpool.Pool, days int, log *slog.Logger) error {
+	for {
+		n, err := prune(ctx, db, time.Now().AddDate(0, 0, -days))
+		switch {
+		case ctx.Err() != nil:
+			return nil
+		case err != nil:
+			log.Warn("retention failed", slog.String("error", err.Error()))
+		case n > 0:
+			log.Info("retention deleted old rows", slog.Int64("rows", n))
+		}
+		if sleep(ctx, retainEvery) != nil {
+			return nil
+		}
+	}
+}
