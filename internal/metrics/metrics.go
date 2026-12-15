@@ -14,7 +14,9 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 
+	"github.com/szymonrychu/kagent-matrix-connector/internal/anonymize"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -88,7 +90,51 @@ func New() *Metrics {
 		}, func() float64 { return read(&m.unclear) }),
 	)
 	m.reg.MustRegister(&ages{db: &m.db})
+	for _, r := range TurnResults {
+		m.turns.WithLabelValues(r)
+	}
+	for _, r := range SendResults {
+		m.sends.WithLabelValues(r)
+	}
+	for _, sr := range InboundSeries() {
+		m.inbound.WithLabelValues(sr[0], sr[1])
+	}
 	return m
+}
+
+// The label values that exist at 0 from the start, so that increase() and rate() see the first
+// step of each series.
+var (
+	// TurnResults are the results of a finished turn: done, or the reason of a failed run
+	// (internal/turns: the reason constants of open.go, reasonOf in start.go, and the pseudonym
+	// refusal of a question).
+	TurnResults = []string{
+		"done", "timeout", "cancelled", "turn_failed", "rejected", "session_gone", "session_locked",
+		"no_reservation", "answer_too_large", "question_not_posted", "question_expired", "unknown_ask",
+		"empty_question", "bad_agent", "busy", "not_accepted", "unavailable", anonymize.Refusal,
+	}
+	// SendResults are the outcomes of a post of the outbox.
+	SendResults = []string{"sent", "failed", "refused"}
+	// denyRuleKinds are the kinds of a deny rule (policy.ValidateRule, the schema of access_rules).
+	denyRuleKinds = []string{"user", "facebook", "room", "alias", "display_name"}
+)
+
+// InboundSeries are the status and reason pairs that the sync stores: a new message, and every
+// reason of an ignored one (policy decisions, redacted and unsupported events).
+func InboundSeries() [][2]string {
+	out := [][2]string{{"new", ""}}
+	reasons := []string{
+		policy.NotAllowed, policy.RoomInfrastructure, policy.RoomEncrypted, policy.ReasonPaused,
+		policy.ReasonNotMentioned, policy.ReasonQueueFull, policy.ReasonError,
+		store.ReasonRedacted, store.ReasonUnsupportedContent,
+	}
+	for _, k := range denyRuleKinds {
+		reasons = append(reasons, policy.Denied(k))
+	}
+	for _, r := range reasons {
+		out = append(out, [2]string{"ignored", r})
+	}
+	return out
 }
 
 func read(p *atomic.Pointer[func() int64]) float64 {

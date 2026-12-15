@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -48,6 +49,29 @@ func TestMetrics_ZeroAtStart(t *testing.T) {
 	for _, s := range []string{"kmc_foreign_posts_total", "kmc_sync_skipped_total", "kmc_outbound_unclear_total", "kmc_sync_last_success_timestamp_seconds"} {
 		if v := value(t, text, s); v != 0 {
 			t.Errorf("%s = %v, want 0", s, v)
+		}
+	}
+	// Every known label value is there at 0 too.
+	var labelled []string
+	for _, r := range metrics.TurnResults {
+		labelled = append(labelled, `kmc_turns_total{result="`+r+`"}`)
+	}
+	for _, r := range metrics.SendResults {
+		labelled = append(labelled, `kmc_sends_total{result="`+r+`"}`)
+	}
+	for _, sr := range metrics.InboundSeries() {
+		labelled = append(labelled, `kmc_inbound_total{reason="`+sr[1]+`",status="`+sr[0]+`"}`)
+	}
+	for _, s := range labelled {
+		if v := value(t, text, s); v != 0 {
+			t.Errorf("%s = %v, want 0", s, v)
+		}
+	}
+	for _, want := range []string{`kmc_turns_total{result="done"}`, `kmc_turns_total{result="timeout"}`, `kmc_sends_total{result="failed"}`,
+		`kmc_inbound_total{reason="",status="new"}`, `kmc_inbound_total{reason="denied: user",status="ignored"}`,
+		`kmc_inbound_total{reason="queue_full",status="ignored"}`, `kmc_inbound_total{reason="unsupported_content",status="ignored"}`} {
+		if !slices.Contains(labelled, want) {
+			t.Errorf("%s is not created at the start", want)
 		}
 	}
 	if !strings.Contains(text, "go_goroutines") || !strings.Contains(text, "process_") {

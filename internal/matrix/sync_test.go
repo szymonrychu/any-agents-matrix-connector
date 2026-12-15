@@ -764,3 +764,30 @@ func TestSync_InviteToOwnRoomIsJoined(t *testing.T) {
 		}
 	}
 }
+
+// Parity R6: messages of the bot itself, of its other identities and of the bridge bots are
+// skipped: nothing is stored, nothing is decided, and no foreign post is counted for them.
+func TestSync_OwnSelfAndBridgeBotMessagesAreSkipped(t *testing.T) {
+	const ghost = "@facebook_999:example.com"
+	r := newRig(t, roomA)
+	r.s.cfg.SelfIdentities = []string{ghost}
+	r.f.AddRoom(roomA, nil, map[string]string{bot: "Bot", alice: "Alice", bridge: "bridge", ghost: "Bot ghost"})
+	r.once()
+	r.f.PostWithTxn(roomA, bot, "kmc-1", text("own post"))
+	r.f.Post(roomA, ghost, text("bridged copy of the bot's post"))
+	r.f.Post(roomA, bridge, text("notice of the bridge bot"))
+	kept := r.f.Post(roomA, alice, text("from a person"))
+	r.once()
+	if got := r.query("SELECT event_id || '/' || body FROM inbound"); !slices.Equal(got, []string{kept + "/from a person"}) {
+		t.Errorf("stored = %v, want only the person's message", got)
+	}
+	r.in.mu.Lock()
+	seen := len(r.in.seen)
+	r.in.mu.Unlock()
+	if seen != 1 {
+		t.Errorf("intake saw %d messages, want 1", seen)
+	}
+	if r.met.foreign != 0 {
+		t.Errorf("foreign = %d, want 0", r.met.foreign)
+	}
+}

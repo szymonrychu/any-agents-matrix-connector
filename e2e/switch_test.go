@@ -124,7 +124,7 @@ func TestSwitchDrill(t *testing.T) {
 		r.waitStored(e)
 	}
 	labs.last(t)
-	notes := `{"settings": {"trigger": null, "agent_aliases": ["hermes"], "anonymize_names": false, "agents_may_initiate": true, "agents_may_send_files": true},
+	notes := `{"settings": {"trigger": null, "agent_aliases": ["assistant"], "anonymize_names": false, "agents_may_initiate": true, "agents_may_send_files": true},
 		"notes": [{"section": "preferences", "body": "plain text", "version": 3}]}`
 	if _, errOut, code := r.run(notes, "room", "import", "--room", roomA, "--agent", agent.String()); code != 0 {
 		t.Fatalf("room import = %d: %s", code, errOut)
@@ -202,5 +202,45 @@ func TestSwitchDrill(t *testing.T) {
 	}
 	if st := scalar[string](t, r.pool, "SELECT status || ':' || reason FROM inbound WHERE event_id = $1", later); st != "ignored:paused" {
 		t.Errorf("new connector stored the message after the rollback as %s", st)
+	}
+}
+
+// Parity M4 "crawled again for each moved room": every room taken over gets its own crawl of the
+// history from before the connector knew it, once its first turn binds a session there.
+func TestE2E_MovedRoomIsCrawled(t *testing.T) {
+	r := newRig(t)
+	people := map[string]string{roomA: alice, roomB: bob}
+	old := map[string][]string{}
+	for room, person := range people {
+		r.dm(room, person, "Person")
+		for n := range 3 {
+			old[room] = append(old[room], r.hs.Post(room, person, text(fmt.Sprintf("old %s %d", room, n))))
+		}
+	}
+	r.fk.OnTurn(answerEach)
+	r.waitReady(r.serve(nil))
+	for room, person := range people {
+		r.waitRoom(room)
+		marker := r.hs.Post(room, person, text("last one of the old connector"))
+		r.waitStored(marker)
+		gap := r.hs.Post(room, person, text("first one for the new connector"))
+		r.waitStored(gap)
+		if out, errOut, code := r.run("", "room", "take-over", "--room", room, "--after-event", marker); code != 0 {
+			t.Fatalf("take-over %s = %d: %s %s", room, code, out, errOut)
+		}
+		waitFor(t, "the answer in "+room, func() bool { return r.repliesTo(room, gap) == 1 })
+	}
+	for room := range people {
+		waitFor(t, "the crawl of "+room, func() bool {
+			return scalar[int](t, r.pool, "SELECT count(*) FROM history_crawls WHERE room_id = $1 AND status = 'done'", room) == 1
+		})
+		for _, e := range old[room] {
+			if n := scalar[int](t, r.pool, "SELECT count(*) FROM inbound WHERE event_id = $1 AND room_id = $2 AND source = 'history'", e, room); n != 1 {
+				t.Errorf("old message %s of %s: %d history rows, want 1", e, room, n)
+			}
+		}
+	}
+	if n := scalar[int](t, r.pool, "SELECT count(*) FROM history_crawls"); n != 2 {
+		t.Errorf("%d crawls, want one per moved room", n)
 	}
 }

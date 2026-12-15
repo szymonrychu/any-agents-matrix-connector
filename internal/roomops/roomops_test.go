@@ -237,7 +237,7 @@ func TestPause_PrintsUnanswered(t *testing.T) {
 // import and export carry the settings and the notes of a room; the agent comes from --agent.
 func TestTransfer_RoundTrip(t *testing.T) {
 	d := newDB(t)
-	in := `{"settings": {"trigger": "all", "agent_aliases": ["hermes", "bot"], "anonymize_names": true, "agents_may_initiate": true, "agents_may_send_files": false},
+	in := `{"settings": {"trigger": "all", "agent_aliases": ["assistant", "bot"], "anonymize_names": true, "agents_may_initiate": true, "agents_may_send_files": false},
 		"notes": [{"section": "preferences", "body": "plain text", "version": 3}, {"section": "requests", "body": "none", "version": 1}]}`
 	url := d.p.Config().ConnString()
 	if out, code := runCLI(t, url, in, "room", "import", "--room", roomA, "--agent", "kagent/chat"); code != 0 {
