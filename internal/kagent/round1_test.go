@@ -116,8 +116,8 @@ func TestFollow_FinalEventSwallowed(t *testing.T) {
 		}
 		done <- got
 	}()
-	waitFor(t, "the stream", func() bool { return calls(srv, "SubscribeToTask") > 0 })
-	clk.BlockUntil(1) // the minute check of the open stream
+	waitFor(t, "the stream", func() bool { return srv.Streams() > 0 }) // it must see the end as an event
+	clk.BlockUntilTimer(time.Minute)                                   // the minute check of the open stream
 	close(release)
 	waitFor(t, "the turn to end", func() bool { return srv.Turns(session)[0].State() == contract.TaskCompleted })
 	select {
@@ -146,7 +146,7 @@ func TestFollow_UnknownStateIsLoggedOnce(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { _, err := c.Follow(ctx, agent, uuid.Nil, task, ""); done <- err }()
 	for i := 0; i < 4; i++ { // it keeps polling
-		clk.BlockUntil(1)
+		clk.BlockUntilTimer(3 * time.Second) // the pause, not the time limit of a call
 		clk.Advance(3 * time.Second)
 	}
 	cancel()
@@ -182,7 +182,7 @@ func TestFollow_AnsweredAskIsStillWorking(t *testing.T) {
 			result <- got
 		}()
 		for i := 0; i < 3; i++ {
-			clk.BlockUntil(1)
+			clk.BlockUntilTimer(3 * time.Second) // the pause, not the time limit of a call
 			clk.Advance(3 * time.Second)
 		}
 		if got := <-result; got.State != contract.TaskCompleted || n.Load() < 4 {
