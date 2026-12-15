@@ -455,7 +455,7 @@ func (s *Syncer) apply(ctx context.Context, tx pgx.Tx, resp *syncResponse, proce
 				inviter = e.Sender
 			}
 		}
-		// The inviter chose the name, so it only fills a name that is not known yet (see UpsertRoom).
+		// The inviter chose the name, so it goes to room_invites as a claim and never into rooms.name (see UpsertRoom).
 		name := roomName(stripped)
 		if _, err := s.guard(ctx, tx, "invite", id, "", func(sp pgx.Tx) error {
 			return store.UpsertRoom(ctx, sp, store.RoomUpsert{RoomID: id, Membership: membershipInvite, Inviter: inviter, InviteName: name, At: at})
