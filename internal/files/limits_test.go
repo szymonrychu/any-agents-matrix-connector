@@ -279,7 +279,10 @@ func TestDownload_CutTransferKeepsTheFile(t *testing.T) {
 	if again.StatusCode != http.StatusOK || !bytes.Equal(got, data) {
 		t.Fatalf("second GET = %d with %d bytes, want the whole file", again.StatusCode, len(got))
 	}
-	// Delivered whole: gone.
+	// Delivered whole: gone. The handler deletes the row after the client has the body.
+	waitFor(t, "the delivered download is deleted", func() bool {
+		return scalar[int](t, r.db, "SELECT count(*) FROM downloads") == 0
+	})
 	if n := scalar[int](t, r.db, "SELECT count(*) FROM downloads"); n != 0 {
 		t.Errorf("%d downloads left after a delivery", n)
 	}
@@ -367,6 +370,8 @@ func TestFiles_ProcessWideLimit(t *testing.T) {
 	if resp := r.get(address, s); resp.StatusCode != http.StatusOK || !bytes.Equal(readAll(t, resp), data) {
 		t.Errorf("GET with a free slot = %d: the busy refusal must leave the file", resp.StatusCode)
 	}
+	// The handler gives the slot back after the client has the body.
+	waitFor(t, "the slots are free again", func() bool { return len(slots) == 0 })
 	if len(slots) != 0 {
 		t.Errorf("%d slots still held", len(slots))
 	}
