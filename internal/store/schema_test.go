@@ -36,7 +36,7 @@ var schema = map[string][]string{
 		"room_id text", "kind text null", "name text null", "alias text null", "encrypted boolean =false",
 		"message_request boolean =false", "membership text", "inviter text null", "member_count integer =0",
 		"discovered_at timestamptz =now()", "joined_at timestamptz null", "last_event_at timestamptz null",
-		"updated_at timestamptz =now()",
+		"updated_at timestamptz =now()", "invite_name text null",
 	},
 	"users": {
 		"user_id text", "display_name text null", "facebook_id text null", "first_seen_at timestamptz =now()",
@@ -166,14 +166,14 @@ func TestMigrate_TwiceIsNoop(t *testing.T) {
 	defer db.Close()
 	exec(t, db, "UPDATE settings SET default_agent = 'kagent/chat'")
 	versions := func() int { return scalar[int](t, db, "SELECT count(*) FROM goose_db_version WHERE version_id > 0") }
-	if got := versions(); got != 1 {
-		t.Fatalf("%d migrations applied, want 1", got)
+	if got := versions(); got != 2 {
+		t.Fatalf("%d migrations applied, want 2", got)
 	}
 	if err := store.Migrate(ctx, url); err != nil {
 		t.Fatal(err)
 	}
-	if got := versions(); got != 1 {
-		t.Errorf("%d migrations after the second run, want 1", got)
+	if got := versions(); got != 2 {
+		t.Errorf("%d migrations after the second run, want 2", got)
 	}
 	if got := scalar[string](t, db, "SELECT default_agent FROM settings"); got != "kagent/chat" {
 		t.Errorf("default_agent = %q after the second run", got)
@@ -547,6 +547,42 @@ func TestTypes_MatchTables(t *testing.T) {
 		}
 		if err := tc.read(t.Context(), db); err != nil {
 			t.Error(err)
+		}
+	}
+}
+
+// The upgrade from the v0.1.1 schema keeps the rows that are there.
+func TestMigrate_InviteNameOnRowsOfTheOldSchema(t *testing.T) {
+	ctx, url := t.Context(), storetest.EmptyURL(t)
+	if err := store.Migrate(ctx, url); err != nil {
+		t.Fatal(err)
+	}
+	db, err := store.Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	exec(t, db, "ALTER TABLE rooms DROP COLUMN invite_name")
+	exec(t, db, "DELETE FROM goose_db_version WHERE version_id = 2")
+	exec(t, db, "INSERT INTO rooms (room_id, name, membership, inviter) VALUES ('!a', 'Kept', 'invite', '@x:example.com'), ('!b', NULL, 'join', NULL)")
+	if err := store.Migrate(ctx, url); err != nil {
+		t.Fatal(err)
+	}
+	if got := scalar[int](t, db, "SELECT count(*) FROM rooms WHERE invite_name IS NULL"); got != 2 {
+		t.Errorf("%d rooms with no claim, want 2", got)
+	}
+	if got := scalar[string](t, db, "SELECT name FROM rooms WHERE room_id = '!a'"); got != "Kept" {
+		t.Errorf("name = %q", got)
+	}
+}
+
+func TestCleanInviteName(t *testing.T) {
+	for in, want := range map[string]string{
+		"  a \t b\n c ": "a b c", "a\x00b": "ab", "x\u202ey\u200bz": "xyz", "\xff\xfeok": "ok", "": "", "\u0000": "",
+		strings.Repeat("\u00e9", 150): strings.Repeat("\u00e9", 100),
+	} {
+		if got := store.CleanInviteName(in); got != want {
+			t.Errorf("CleanInviteName(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

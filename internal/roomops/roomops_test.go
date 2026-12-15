@@ -339,3 +339,13 @@ func TestList(t *testing.T) {
 		t.Errorf("list:\n%s", out)
 	}
 }
+
+// The inviter's claim about a room's name is not part of the list the owner reads in a terminal.
+func TestRoomList_NeverShowsTheInvitersName(t *testing.T) {
+	d := newDB(t)
+	d.exec("INSERT INTO rooms (room_id, membership, invite_name) VALUES ('!inv:example.com', 'invite', 'Claimed name')")
+	out, code := runCLI(t, d.p.Config().ConnString(), "", "room", "list")
+	if code != 0 || !strings.Contains(out, "!inv:example.com") || strings.Contains(out, "Claimed name") {
+		t.Errorf("code %d, output %q", code, out)
+	}
+}

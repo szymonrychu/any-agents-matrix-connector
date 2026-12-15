@@ -3,7 +3,7 @@
 <p class="meta">{{.ID}}{{if .Alias}} - {{.Alias}}{{end}}</p>
 <p>{{if .Kind}}{{.Kind}}, {{end}}{{.Members}} people{{if .Encrypted}}, encrypted{{end}}{{if .Last}}, last message {{.Last | when}}{{end}}.</p>
 <p class="status {{.Access.Class}}">{{.Access.Text}}</p>
-{{if .Invited}}<p>The bot was invited{{if .Inviter}} by {{.Inviter}}{{end}} and has not joined yet. Allowing the chat makes it join.</p>{{end}}
+{{if .Invited}}<p>The bot was invited{{if .Inviter}} by {{.Inviter}}{{end}} and has not joined yet.{{if .InviteName}} The inviter claims the room is called "{{.InviteName}}" (not checked; the room id is the only sure name).{{end}} Allowing the chat makes it join.</p>{{end}}
 {{if .MessageRequest}}<p>This is a message request: somebody wrote to the bot for the first time. Allowing the chat accepts it.</p>{{end}}
 {{range .Waiting}}<p>{{if .Name}}{{.Name}} ({{.UserID}}){{else}}{{.UserID}}{{end}} wrote {{.Messages}} message{{if ne .Messages 1}}s{{end}} that nobody answered because no rule lets them in.</p>{{end}}
 

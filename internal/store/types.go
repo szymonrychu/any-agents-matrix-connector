@@ -48,6 +48,7 @@ type Room struct {
 	MessageRequest bool
 	Membership     string
 	Inviter        *string
+	InviteName     *string // the inviter's claim, only while Membership is invite
 	MemberCount    int
 	DiscoveredAt   time.Time
 	JoinedAt       *time.Time

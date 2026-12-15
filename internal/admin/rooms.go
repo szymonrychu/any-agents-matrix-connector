@@ -136,6 +136,7 @@ type roomRow struct {
 	Waiting         []waitingPerson
 	Invited         bool
 	Inviter         string
+	InviteName      string // the inviter's claim, only for a room that is still an invite
 	MessageRequest  bool
 	Queued          int
 	NeedsYou        bool
@@ -193,7 +194,7 @@ func (s *Server) handleRooms(w http.ResponseWriter, r *http.Request) {
 		row := roomRow{
 			ID: room.RoomID, Title: roomTitle(room), Kind: kindWord(deref(room.Kind)), Encrypted: room.Encrypted, Members: room.MemberCount,
 			Last: room.LastEventAt, Access: accessOf(policy.Evaluate(roomSubject(room), rules, s.cfg.DefaultPolicy)), Agent: agent,
-			Waiting: waiting[room.RoomID], Invited: room.Membership == "invite", Inviter: safe(deref(room.Inviter)),
+			Waiting: waiting[room.RoomID], Invited: room.Membership == "invite", Inviter: safe(deref(room.Inviter)), InviteName: inviteName(room),
 			MessageRequest: room.MessageRequest, Queued: queued[room.RoomID],
 		}
 		row.NeedsYou = len(row.Waiting) > 0 || row.Invited || (row.MessageRequest && row.Access.Class != "ok")
@@ -341,7 +342,7 @@ func (s *Server) handleRoom(w http.ResponseWriter, r *http.Request) {
 	page.roomRow = roomRow{
 		ID: id, Title: roomTitle(room), Kind: kindWord(deref(room.Kind)), Encrypted: room.Encrypted, Members: room.MemberCount, Last: room.LastEventAt,
 		Access: accessOf(policy.Evaluate(roomSubject(room), rules, s.cfg.DefaultPolicy)), Agent: effective,
-		Waiting: waiting[id], Invited: room.Membership == "invite", Inviter: safe(deref(room.Inviter)), MessageRequest: room.MessageRequest,
+		Waiting: waiting[id], Invited: room.Membership == "invite", Inviter: safe(deref(room.Inviter)), InviteName: inviteName(room), MessageRequest: room.MessageRequest,
 	}
 	page.Never = refusedRoom(room)
 	page.CanAllow = !page.Never && page.Access.Class != "ok"
@@ -818,4 +819,12 @@ func (s *Server) handlePeople(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	s.render(w, r, http.StatusOK, "people", "people", "People", page)
+}
+
+// inviteName is what the inviter calls a room the bot is invited to; it is shown only as their claim.
+func inviteName(r store.Room) string {
+	if r.Membership != "invite" {
+		return ""
+	}
+	return safe(deref(r.InviteName))
 }

@@ -63,52 +63,86 @@ func TestSync_InviteThenJoinClassifiesDM(t *testing.T) {
 	}
 }
 
-func TestSync_InviteStoresNameFromStrippedState(t *testing.T) {
+func inviteNames(t *testing.T, r *rig) (name, invite *string, membership string) {
+	t.Helper()
+	room, err := store.RoomByID(t.Context(), r.db, roomA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return room.Name, room.InviteName, room.Membership
+}
+
+// The inviter's name goes to invite_name, never to rooms.name, which tools and the prompt read.
+func TestSync_InviteStoresInviterNameApart(t *testing.T) {
 	r := newRig(t)
 	r.f.AddRoom(roomA, []fakesynapse.Event{fakesynapse.State("m.room.name", "", alice, map[string]any{"name": "Team"})},
 		map[string]string{alice: "Alice"})
 	r.f.Invite(roomA, alice)
 	r.once()
-	room, err := store.RoomByID(t.Context(), r.db, roomA)
-	if err != nil || room.Membership != "invite" || room.Name == nil || *room.Name != "Team" || room.Inviter == nil || *room.Inviter != alice {
-		t.Fatalf("invited room = %+v, %v", room, err)
+	name, invite, m := inviteNames(t, r)
+	if m != "invite" || name != nil || invite == nil || *invite != "Team" {
+		t.Fatalf("name %v invite_name %v membership %s", name, invite, m)
 	}
-	// after the join the name comes from the room's state, as before
+	// after the join the name comes from the room's state and the claim is gone
 	r.f.SetState(roomA, "m.room.name", "", map[string]any{"name": "Team renamed"})
 	r.in.join[roomA] = true
 	r.once()
 	r.once()
-	room, _ = store.RoomByID(t.Context(), r.db, roomA)
-	if room.Membership != "join" || room.Name == nil || *room.Name != "Team renamed" {
-		t.Errorf("joined room = %+v", room)
+	name, invite, m = inviteNames(t, r)
+	if m != "join" || name == nil || *name != "Team renamed" || invite != nil {
+		t.Errorf("name %v invite_name %v membership %s", name, invite, m)
 	}
 }
 
-func TestSync_InviteWithoutNameKeepsKnownName(t *testing.T) {
+func TestSync_InviteNameIsCleaned(t *testing.T) {
+	long := strings.Repeat("x", 300)
+	for _, c := range []struct{ in, want string }{
+		{"Te\u0000am\n\tchat\x1b[31m \u202etxt\u2066 end", "Team chat[31m txt end"},
+		{long, strings.Repeat("x", 100)},
+		{"\u0000\u202e", ""},
+	} {
+		r := newRig(t)
+		r.f.AddRoom(roomA, []fakesynapse.Event{fakesynapse.State("m.room.name", "", alice, map[string]any{"name": c.in})},
+			map[string]string{alice: "Alice"})
+		r.f.Invite(roomA, alice)
+		r.once()
+		name, invite, m := inviteNames(t, r)
+		if m != "invite" || name != nil {
+			t.Fatalf("%q: the invite is not stored: name %v membership %q", c.in, name, m)
+		}
+		if got := deref(invite); got != c.want {
+			t.Errorf("%q: invite_name = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestSync_InviteNameClearedOnLeaveAndReinviteTakesNoNameFromTheInviter(t *testing.T) {
 	r := newRig(t)
-	r.f.AddRoom(roomA, nil, map[string]string{alice: "Alice"})
+	r.f.AddRoom(roomA, []fakesynapse.Event{fakesynapse.State("m.room.name", "", alice, map[string]any{"name": "First"})},
+		map[string]string{alice: "Alice"})
 	r.f.Invite(roomA, alice)
 	r.once()
-	room, _ := store.RoomByID(t.Context(), r.db, roomA)
-	if room.Name != nil {
-		t.Fatalf("name = %q, want none", *room.Name)
+	r.f.SetMember(roomA, bot, "leave", "")
+	r.once()
+	name, invite, m := inviteNames(t, r)
+	if m != "leave" || name != nil || invite != nil {
+		t.Fatalf("after leave: name %v invite_name %v membership %s", name, invite, m)
 	}
+	r.f.SetState(roomA, "m.room.name", "", map[string]any{"name": "Second"})
+	r.f.Invite(roomA, alice)
+	r.once()
+	name, invite, m = inviteNames(t, r)
+	if m != "invite" || name != nil || deref(invite) != "Second" {
+		t.Fatalf("after re-invite: name %v invite_name %v membership %s", name, invite, m)
+	}
+	// a room whose own name is known keeps it when an invite comes again
 	if _, err := r.db.Exec(t.Context(), "UPDATE rooms SET name = 'Known' WHERE room_id = $1", roomA); err != nil {
 		t.Fatal(err)
 	}
-	r.f.Invite(roomA, alice) // a new invite event
-	r.once()
-	room, _ = store.RoomByID(t.Context(), r.db, roomA)
-	if room.Name == nil || *room.Name != "Known" {
-		t.Errorf("name = %v, want Known kept", room.Name)
-	}
-	// an invite that names the room never replaces a name already known
-	r.f.SetState(roomA, "m.room.name", "", map[string]any{"name": "Chosen by the inviter"})
 	r.f.Invite(roomA, alice)
 	r.once()
-	room, _ = store.RoomByID(t.Context(), r.db, roomA)
-	if room.Name == nil || *room.Name != "Known" {
-		t.Errorf("name = %v, want Known kept", room.Name)
+	if name, _, _ = inviteNames(t, r); name == nil || *name != "Known" {
+		t.Errorf("name = %v, want Known kept", name)
 	}
 }
 

@@ -3,7 +3,10 @@ package store
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -23,8 +26,8 @@ type RoomUpsert struct {
 	Membership string
 	Inviter    string
 	Info       *RoomInfo
-	// InviteName is the name from an invite's stripped state; it is used only without Info and only
-	// fills a name that is not stored yet, because the inviter chose it.
+	// InviteName is the inviter's name for the room, from the invite's stripped state. It is stored only
+	// for an invite, cleaned by CleanInviteName, and never in rooms.name.
 	InviteName string
 	At         time.Time
 }
@@ -34,26 +37,28 @@ func UpsertRoom(ctx context.Context, db DB, r RoomUpsert) error {
 	var kind, name, alias *string
 	var encrypted, request *bool
 	var members *int
-	name = nilIfEmpty(r.InviteName)
 	if i := r.Info; i != nil {
 		kind, name, alias = &i.Kind, nilIfEmpty(i.Name), nilIfEmpty(i.Alias)
 		encrypted, request, members = &i.Encrypted, &i.MessageRequest, &i.MemberCount
 	}
 	_, err := db.Exec(ctx, `
 		INSERT INTO rooms (room_id, membership, inviter, kind, name, alias, encrypted, message_request,
-		                   member_count, discovered_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, false), COALESCE($8, false), COALESCE($9, 0), $10, $10)
+		                   member_count, discovered_at, updated_at, invite_name)
+		VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, false), COALESCE($8, false), COALESCE($9, 0), $10, $10,
+		        CASE WHEN $2 = 'invite' THEN $12::text END)
 		ON CONFLICT (room_id) DO UPDATE SET
 			membership = EXCLUDED.membership,
 			inviter = COALESCE(EXCLUDED.inviter, rooms.inviter),
 			kind = COALESCE(EXCLUDED.kind, rooms.kind),
-			name = CASE WHEN $11 THEN EXCLUDED.name ELSE COALESCE(rooms.name, EXCLUDED.name) END,
+			name = CASE WHEN $11 THEN EXCLUDED.name ELSE rooms.name END,
 			alias = CASE WHEN $11 THEN EXCLUDED.alias ELSE rooms.alias END,
 			encrypted = COALESCE($7, rooms.encrypted),
 			message_request = COALESCE($8, rooms.message_request),
 			member_count = COALESCE($9, rooms.member_count),
+			invite_name = EXCLUDED.invite_name,
 			updated_at = EXCLUDED.updated_at`,
-		r.RoomID, r.Membership, nilIfEmpty(r.Inviter), kind, name, alias, encrypted, request, members, r.At, r.Info != nil)
+		r.RoomID, r.Membership, nilIfEmpty(r.Inviter), kind, name, alias, encrypted, request, members, r.At, r.Info != nil,
+		nilIfEmpty(CleanInviteName(r.InviteName)))
 	return err
 }
 
@@ -66,7 +71,7 @@ func nilIfEmpty(s string) *string {
 
 // SetMembership changes the bot's membership of a room.
 func SetMembership(ctx context.Context, db DB, roomID, membership string, at time.Time) error {
-	_, err := db.Exec(ctx, "UPDATE rooms SET membership = $1, updated_at = $2 WHERE room_id = $3", membership, at, roomID)
+	_, err := db.Exec(ctx, "UPDATE rooms SET membership = $1, invite_name = CASE WHEN $1::text = 'invite' THEN invite_name END, updated_at = $2 WHERE room_id = $3", membership, at, roomID)
 	return err
 }
 
@@ -206,4 +211,29 @@ func escapeLike(q string) string {
 		out = append(out, c)
 	}
 	return string(out)
+}
+
+// maxInviteName is the longest invite name that is stored, in characters.
+const maxInviteName = 100
+
+// CleanInviteName makes the name that an inviter chose fit to store and to show: invalid UTF-8, NUL,
+// control and bidirectional formatting characters are dropped, white space is collapsed, and the
+// result is cut to maxInviteName characters. Empty means no name.
+func CleanInviteName(s string) string {
+	s = strings.ToValidUTF8(s, "")
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case unicode.IsSpace(r):
+			b.WriteByte(' ')
+		case unicode.IsControl(r), unicode.Is(unicode.Cf, r), r == utf8.RuneError: // RuneError: the sync already turned NUL and bad bytes into it
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out := []rune(strings.Join(strings.Fields(b.String()), " "))
+	if len(out) > maxInviteName {
+		out = out[:maxInviteName]
+	}
+	return strings.TrimSpace(string(out))
 }

@@ -396,12 +396,16 @@ func TestPeople(t *testing.T) {
 	lacks(t, body, "Alice A")
 }
 
-func TestRoomList_InvitedRoomShowsNameIdAndInviter(t *testing.T) {
+func TestRoomList_InvitedRoomShowsTheInvitersClaimBesideIdAndInviter(t *testing.T) {
 	w := newWorld(t)
 	const evil = `<script>alert(1)</script>`
-	w.exec("INSERT INTO rooms (room_id, name, membership, inviter) VALUES ('!inv:example.com', 'Team chat', 'invite', '@b:example.com')")
-	w.exec("INSERT INTO rooms (room_id, name, membership, inviter) VALUES ('!evil:example.com', $1, 'invite', '@c:example.com')", evil)
+	w.exec("INSERT INTO rooms (room_id, invite_name, membership, inviter) VALUES ('!inv:example.com', 'Team chat', 'invite', '@b:example.com')")
+	w.exec("INSERT INTO rooms (room_id, invite_name, membership, inviter) VALUES ('!evil:example.com', $1, 'invite', '@c:example.com')", evil)
+	w.exec("INSERT INTO rooms (room_id, membership, inviter) VALUES ('!plain:example.com', 'invite', '@d:example.com')")
+	// a claim left on a room that is not an invite any more is not shown
+	w.exec("INSERT INTO rooms (room_id, invite_name, name, membership) VALUES ('!joined:example.com', 'Stale claim', 'Own name', 'join')")
 	body := w.get("/matrix/").Body.String()
-	contains(t, body, "Waiting for you", "Team chat", "!inv:example.com", "@b:example.com", "!evil:example.com", "@c:example.com")
-	lacks(t, body, evil, "<script")
+	contains(t, body, "Waiting for you", "Team chat", "!inv:example.com", "@b:example.com", "!evil:example.com", "@c:example.com", "!plain:example.com", "claims")
+	lacks(t, body, evil, "<script", "Stale claim")
+	contains(t, w.get(roomPath("!inv:example.com")).Body.String(), "Team chat", "claims")
 }
