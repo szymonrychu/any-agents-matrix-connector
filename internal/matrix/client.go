@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/szymonrychu/kagent-matrix-connector/internal/errkind"
+
 	"go.mau.fi/util/retryafter"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/id"
@@ -258,7 +260,7 @@ func (c *Client) CreateDM(ctx context.Context, userID string) (string, error) {
 		err = c.request(ctx, http.MethodPut, []any{"v3", "user", c.cfg.UserID, "account_data", directEvent}, nil, direct, nil, 0)
 	}
 	if err != nil {
-		slogger().Warn("m.direct not updated", "room", out.RoomID, "error", err)
+		slogger().Warn("m.direct not updated", "room", out.RoomID, "error_kind", errkind.Of(err))
 	}
 	return out.RoomID, nil
 }

@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/szymonrychu/kagent-matrix-connector/internal/errkind"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -254,7 +256,7 @@ func (f *Files) put(w http.ResponseWriter, r *http.Request) {
 	now := f.now()
 	u, err := store.OpenUploadByToken(r.Context(), f.p, hashToken(r.PathValue("token")), now)
 	if err != nil {
-		f.log.Error("upload lookup failed", slog.Any("error", err))
+		f.log.Error("upload lookup failed", slog.String("error_kind", errkind.Of(err)))
 		reply(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
 		return
 	}
@@ -305,7 +307,7 @@ func (f *Files) put(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		f.log.Error("upload could not be prepared", slog.Any("error", err))
+		f.log.Error("upload could not be prepared", slog.String("error_kind", errkind.Of(err)))
 		reply(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
 		return
 	}
@@ -313,7 +315,7 @@ func (f *Files) put(w http.ResponseWriter, r *http.Request) {
 		Mime: prepared.Mime, Size: int64(len(prepared.Data)), SHA256: hexSum(prepared.Data), W: prepared.W, H: prepared.H, Data: prepared.Data,
 	})
 	if err != nil {
-		f.log.Error("upload could not be stored", slog.Any("error", err))
+		f.log.Error("upload could not be stored", slog.String("error_kind", errkind.Of(err)))
 		reply(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
 		return
 	}

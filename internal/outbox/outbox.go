@@ -7,13 +7,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
 	"sync/atomic"
 	"time"
 
+	"github.com/szymonrychu/kagent-matrix-connector/internal/errkind"
+
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/anonymize"
@@ -107,23 +107,13 @@ func New(p *pgxpool.Pool, m contract.Matrix, sp contract.SendPolicy, w contract.
 		searches: map[int64]*searchState{}}, nil
 }
 
-// errKind names an error for the log without its text, which can hold what a homeserver sent: the
-// SQLSTATE of a database error, the text of a fixed sentinel, the type of anything else.
+// errKind names an error for the log without its text (see errkind.Of), and the one sentinel of
+// this package.
 func errKind(err error) string {
-	var pg *pgconn.PgError
-	switch {
-	case errors.As(err, &pg):
-		return "sqlstate " + pg.Code
-	case errors.Is(err, contract.ErrMatrixAuth):
-		return contract.ErrMatrixAuth.Error()
-	case errors.Is(err, contract.ErrForbidden):
-		return contract.ErrForbidden.Error()
-	case errors.Is(err, contract.ErrMatrixNotFound):
-		return contract.ErrMatrixNotFound.Error()
-	case errors.Is(err, errSearchIncomplete):
-		return errSearchIncomplete.Error()
+	if errors.Is(err, errSearchIncomplete) {
+		return "search_incomplete"
 	}
-	return fmt.Sprintf("%T", err)
+	return errkind.Of(err)
 }
 
 // Run posts until ctx ends (it returns nil then). A refused token ends it with

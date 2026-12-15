@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/szymonrychu/kagent-matrix-connector/internal/errkind"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -305,7 +307,7 @@ func (s *Syncer) fetchStates(ctx context.Context, joined map[string]*joinedRoom)
 			if !skippable(ctx, err) {
 				return nil, err
 			}
-			s.log.Warn("cannot read the state of a room, it stays unclassified", slog.String("room", id), slog.Any("error", err))
+			s.log.Warn("cannot read the state of a room, it stays unclassified", slog.String("room", id), slog.String("error_kind", errkind.Of(err)))
 			continue
 		}
 		info := classify(events, s.cfg.SelfIDs(), s.cfg.BridgeBots)
@@ -376,7 +378,7 @@ func (s *Syncer) backfill(ctx context.Context, joined map[string]*joinedRoom) (m
 			if !skippable(ctx, err) {
 				return nil, err
 			}
-			s.log.Warn("cannot read the history of a room, not backfilled", slog.String("room", id), slog.Any("error", err))
+			s.log.Warn("cannot read the history of a room, not backfilled", slog.String("room", id), slog.String("error_kind", errkind.Of(err)))
 			continue
 		}
 		recovered[id] = events

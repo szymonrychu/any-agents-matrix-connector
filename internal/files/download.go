@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/errkind"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -19,7 +20,7 @@ func (f *Files) get(w http.ResponseWriter, r *http.Request) {
 	}
 	d, err := store.ClaimDownload(r.Context(), f.p, hashToken(r.PathValue("token")), c.SessionID, f.now())
 	if err != nil {
-		f.log.Error("download lookup failed", slog.Any("error", err))
+		f.log.Error("download lookup failed", slog.String("error_kind", errkind.Of(err)))
 		reply(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
 		return
 	}
@@ -38,7 +39,7 @@ func (f *Files) get(w http.ResponseWriter, r *http.Request) {
 			err = store.ReopenDownload(ctx, f.p, d.ID)
 		}
 		if err != nil {
-			f.log.Error("download state not saved", slog.String("download", d.ID.String()), slog.Bool("delivered", delivered), slog.Any("error", err))
+			f.log.Error("download state not saved", slog.String("download", d.ID.String()), slog.Bool("delivered", delivered), slog.String("error_kind", errkind.Of(err)))
 		}
 	}()
 	release, err := acquire(r.Context())
@@ -51,7 +52,7 @@ func (f *Files) get(w http.ResponseWriter, r *http.Request) {
 	f.setDeadline(http.NewResponseController(w).SetWriteDeadline)
 	data, err := store.DownloadBytes(r.Context(), f.p, d.ID)
 	if err != nil {
-		f.log.Error("download bytes not read", slog.Any("error", err))
+		f.log.Error("download bytes not read", slog.String("error_kind", errkind.Of(err)))
 		reply(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
 		return
 	}
@@ -99,7 +100,7 @@ func (f *Files) Run(ctx context.Context) error {
 			return nil
 		case <-t.C:
 			if n, err := f.Sweep(ctx); err != nil && ctx.Err() == nil {
-				f.log.Error("sweep of expired files failed", slog.Any("error", err))
+				f.log.Error("sweep of expired files failed", slog.String("error_kind", errkind.Of(err)))
 			} else if n > 0 {
 				f.log.Info("expired files deleted", slog.Int64("count", n))
 			}

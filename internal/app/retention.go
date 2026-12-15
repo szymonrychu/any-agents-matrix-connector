@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/szymonrychu/kagent-matrix-connector/internal/errkind"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -52,7 +54,7 @@ func retain(ctx context.Context, db *pgxpool.Pool, days int, log *slog.Logger) e
 		case ctx.Err() != nil:
 			return nil
 		case err != nil:
-			log.Warn("retention failed", slog.String("error", err.Error()))
+			log.Warn("retention failed", slog.String("error_kind", errkind.Of(err)))
 		case n > 0:
 			log.Info("retention deleted old rows", slog.Int64("rows", n))
 		}
