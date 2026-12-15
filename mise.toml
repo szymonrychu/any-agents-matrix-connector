@@ -43,7 +43,9 @@ run = "golangci-lint fmt ./..."
 [tasks.licenses]
 description = "Fail when a dependency has a license outside the allowlist"
 env = { GOFLAGS = "-tags=nodynamic" }
-run = "go-licenses check ./cmd/... --allowed_licenses=Apache-2.0,BSD-2-Clause,BSD-3-Clause,MIT,ISC,MPL-2.0"
+# github.com/segmentio/asm (through the MCP SDK) is MIT-0, "MIT No Attribution", which go-licenses
+# does not classify; it asks less than MIT.
+run = "go-licenses check ./cmd/... --allowed_licenses=Apache-2.0,BSD-2-Clause,BSD-3-Clause,MIT,ISC,MPL-2.0 --ignore github.com/segmentio/asm"
 
 [tasks."check:chart"]
 description = "Check charts/kagent-matrix-connector: helm lint and template, pod hardening, ports, probes, checksum annotation, no Secret, Ingress or PVC, guards fail closed"
@@ -54,7 +56,7 @@ description = "Check project hygiene: URL hosts are example domains, loopback or
 run = "scripts/check-hygiene.sh"
 
 [tasks."smoke:image"]
-description = "Run an image and check /healthz and /readyz on the metrics port: mise run smoke:image IMAGE"
+description = "Run an image: version, serve without settings exits 78, /healthz 200 and /readyz 503 without a database: mise run smoke:image IMAGE"
 run = "scripts/smoke-image.sh"
 
 [tasks."release:snapshot"]

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Chart check: exactly one chart; lint and template pass; the rendered Deployment is
 # a hardened single replica with the three ports, probes on the metrics port and a
-# config checksum; no Secret, Ingress or PersistentVolumeClaim; unknown values fail.
+# config checksum; no Secret, Ingress or PersistentVolumeClaim; unknown values and
+# settings, the fixed addresses and missing required settings fail.
 # Needs helm only (no cluster).
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
@@ -18,10 +19,19 @@ bad() { echo "chart: $*" >&2; fail=1; }
 n=$(find . -name Chart.yaml -not -path './.git/*' | wc -l | tr -d ' ')
 [ "$n" = 1 ] || { echo "want exactly one chart, found $n" >&2; exit 1; }
 
-render() { helm template rel "$chart" --set secretEnv.MATRIX_ACCESS_TOKEN.secretName=matrix --set secretEnv.MATRIX_ACCESS_TOKEN.key=token "$@"; }
+# The required values: the Secrets and the plain settings the service cannot start without.
+required=(
+  --set secretEnv.MATRIX_ACCESS_TOKEN.secretName=matrix --set secretEnv.MATRIX_ACCESS_TOKEN.key=token
+  --set databaseUrl.secretName=db --set databaseUrl.key=url
+  --set env.MATRIX_HOMESERVER_URL=https://matrix.example.com --set env.MATRIX_USER_ID=@bot:example.com
+  --set env.KAGENT_URL=http://kagent.example.com --set env.KAGENT_OWNER_ISSUER=https://sso.example.com/realms/example
+  --set env.KAGENT_OWNER_SUBJECT=owner --set env.TOOLS_PUBLIC_URL=http://connector.example.com:8080
+  --set env.PAGE_PUBLIC_URL=https://kagent.example.com/matrix/ --set env.PAGE_OIDC_ISSUER=https://sso.example.com/realms/example
+)
+render() { helm template rel "$chart" "${required[@]}" "$@"; }
 
-helm lint --strict "$chart" --set secretEnv.MATRIX_ACCESS_TOKEN.secretName=matrix --set secretEnv.MATRIX_ACCESS_TOKEN.key=token
-out=$(render --set databaseUrl.secretName=db --set databaseUrl.key=url --set env.MATRIX_HOMESERVER=https://matrix.example.com)
+helm lint --strict "$chart" "${required[@]}"
+out=$(render)
 
 has() { grep -Eq -- "$1" <<<"$out" || bad "missing: $2"; }
 lacks() { ! grep -Eq -- "$1" <<<"$out" || bad "unexpected: $2"; }
@@ -37,7 +47,7 @@ has 'containerPort: 8081$' 'container port 8081'
 has '^ *- name: metrics$' 'container port name metrics'
 has 'containerPort: 9090$' 'container port 9090'
 # Three Service ports with these names and numbers.
-svc=$(helm template rel "$chart" -s templates/service.yaml)
+svc=$(render -s templates/service.yaml)
 for p in tools:8080 page:8081 metrics:9090; do
   grep -Eq "^ *- name: ${p%%:*}$" <<<"$svc" && grep -Eq "^ *port: ${p##*:}$" <<<"$svc" || bad "Service port ${p%%:*} ${p##*:}"
 done
@@ -55,7 +65,7 @@ section() {
     on { print }
   ' <<<"$1"
 }
-deploy=$(helm template rel "$chart" -s templates/deployment.yaml --set secretEnv.MATRIX_ACCESS_TOKEN.secretName=matrix --set secretEnv.MATRIX_ACCESS_TOKEN.key=token)
+deploy=$(render -s templates/deployment.yaml)
 main=$(section "$deploy" 8 '- name: kagent-matrix-connector')
 init=$(section "$deploy" 8 '- name: migrate')
 [ -n "$main" ] || bad "container kagent-matrix-connector not found"
@@ -86,9 +96,9 @@ lacks '^kind: (Ingress|PersistentVolumeClaim|Secret)$' 'Ingress, PersistentVolum
 
 # The pod follows the ConfigMap: a changed env changes the checksum annotation.
 sum() { render --set-string "$1" | sed -n 's#^ *checksum/config: ##p'; }
-a=$(sum env.A=1) b=$(sum env.A=2)
+a=$(sum env.MATRIX_LOG_LEVEL=INFO) b=$(sum env.MATRIX_LOG_LEVEL=DEBUG)
 { [ -n "$a" ] && [ "$a" != "$b" ]; } || bad "env change does not change checksum/config ($a, $b)"
-[ "$(sum env.A=1)" = "$a" ] || bad "checksum/config is not stable"
+[ "$(sum env.MATRIX_LOG_LEVEL=INFO)" = "$a" ] || bad "checksum/config is not stable"
 
 # ServiceMonitor only when enabled.
 lacks '^kind: ServiceMonitor$' 'ServiceMonitor by default'
@@ -99,6 +109,20 @@ grep -Eq 'port: metrics$' <<<"$sm" && grep -Eq 'release: prom$' <<<"$sm" || bad 
 must_fail() {
   if render "$@" >/dev/null 2>&1; then bad "expected failure: $*"; fi
 }
+# A missing required value fails, without any of the required ones too.
+if helm template rel "$chart" >/dev/null 2>&1; then bad "expected failure without the required values"; fi
+for v in databaseUrl.secretName secretEnv.MATRIX_ACCESS_TOKEN env.MATRIX_HOMESERVER_URL env.MATRIX_USER_ID env.KAGENT_URL \
+  env.KAGENT_OWNER_ISSUER env.KAGENT_OWNER_SUBJECT env.TOOLS_PUBLIC_URL env.PAGE_PUBLIC_URL env.PAGE_OIDC_ISSUER; do
+  must_fail --set "$v=null"
+done
+# Unknown settings, the fixed addresses and other secrets fail.
+must_fail --set env.MATRIX_HOMESERVER=https://matrix.example.com
+must_fail --set env.TOOLS_ADDR=:9999
+must_fail --set env.PAGE_ADDR=:9999
+must_fail --set env.METRICS_ADDR=:9999
+must_fail --set env.DATABASE_URL=x
+must_fail --set env.MATRIX_ACCESS_TOKEN=x
+must_fail --set secretEnv.OTHER.secretName=s --set secretEnv.OTHER.key=k
 must_fail --set unknown=1
 must_fail --set replicaCount=2
 must_fail --set image.pullPolicy=Sometimes
