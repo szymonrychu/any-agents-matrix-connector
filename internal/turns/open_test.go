@@ -367,3 +367,52 @@ func TestAttachments_JudgedFromTheEvent(t *testing.T) {
 		t.Errorf("outcomes = %q, want %q", got, want)
 	}
 }
+
+// R47: a rule added after a message was stored wins when the message is claimed. The message is
+// ignored with the reason and the rule, and is not in the prompt; a room with only such messages
+// starts nothing.
+func TestClaim_NewerRuleWins(t *testing.T) {
+	r := newRig(t)
+	const bob = "@bob:example.com"
+	r.message(roomA, "before the rule")
+	r.message(roomA, "from bob", func(in *store.NewInbound) { in.Sender = bob })
+	r.message(roomB, "only alice")
+	rule, err := store.AddRule(t.Context(), r.db, store.AccessRule{List: "deny", Kind: "user", Value: alice})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.start()
+	r.untilStates(roomA, "before the rule: ignored denied: user", "from bob: handled")
+	r.untilStates(roomB, "only alice: ignored denied: user")
+	if got := query[int64](r, "SELECT rule_id FROM inbound WHERE body = 'before the rule'"); len(got) != 1 || got[0] != rule.ID {
+		t.Errorf("rule of the message = %v, want %d", got, rule.ID)
+	}
+	if text := r.prompts(roomA)[0]; strings.Contains(text, "before the rule") || !strings.Contains(text, ">from bob<") {
+		t.Errorf("prompt = %s", text)
+	}
+	r.pass(10 * time.Second)
+	if n := len(r.runs(roomB)); n != 0 {
+		t.Errorf("%d runs in a room without a message left", n)
+	}
+}
+
+// R47: a batch has an upper bound; what is over it goes into the next turn, in order.
+func TestBatch_HasAnUpperBound(t *testing.T) {
+	r := newRig(t)
+	long := strings.Repeat("x", 12000)
+	for i := range 3 {
+		r.message(roomA, fmt.Sprintf("m%d %s", i, long))
+	}
+	r.start()
+	r.untilEnded(roomA, 2)
+	got := r.prompts(roomA)
+	if len(got) != 2 || !strings.Contains(got[0], ">m0 ") || !strings.Contains(got[0], ">m1 ") || strings.Contains(got[0], ">m2 ") ||
+		!strings.Contains(got[1], ">m2 ") || strings.Contains(got[1], ">m1 ") {
+		t.Errorf("%d prompts, want m0 and m1, then m2", len(got))
+	}
+	for _, s := range r.states(roomA) {
+		if !strings.HasSuffix(s, ": handled") {
+			t.Errorf("message %.10s", s)
+		}
+	}
+}

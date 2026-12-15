@@ -1,7 +1,9 @@
 package store_test
 
 import (
+	"fmt"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -257,7 +259,7 @@ func TestClaimRoom(t *testing.T) {
 	other := createRun(t, db, roomB, "first", nil)
 	claim := func(roomID string, id int64) []store.Inbound {
 		t.Helper()
-		return must[[]store.Inbound](t)(store.ClaimRoom(ctx, db, roomID, id))
+		return must[[]store.Inbound](t)(store.ClaimRoom(ctx, db, roomID, id, 100, 1<<20))
 	}
 	rows := claim(room, run.ID)
 	if !slices.Equal(events(rows), []string{"$1", "$2"}) {
@@ -289,14 +291,88 @@ func TestClaimRoom(t *testing.T) {
 	}
 }
 
+// A batch has an upper bound of messages and bytes; the oldest message always goes, the rest stays
+// new in order.
+func TestClaimRoom_Bounded(t *testing.T) {
+	ctx, db := t.Context(), storetest.New(t)
+	queued(t, db, room, "$1", "$2", "$3", "$4") // each body is "body $n", 7 bytes
+	claim := func(maxRows, maxBytes int) []string {
+		t.Helper()
+		run := createRun(t, db, room, "first", nil)
+		got := events(must[[]store.Inbound](t)(store.ClaimRoom(ctx, db, room, run.ID, maxRows, maxBytes)))
+		if err := store.FinishRunRows(ctx, db, run.ID, "handled", ""); err != nil {
+			t.Fatal(err)
+		}
+		finishRun(t, db, run.ID, "done", "")
+		return got
+	}
+	if got := claim(2, 1000); !slices.Equal(got, []string{"$1", "$2"}) {
+		t.Errorf("by count: %v", got)
+	}
+	if got := claim(10, 3); !slices.Equal(got, []string{"$3"}) {
+		t.Errorf("an oversized first message still goes alone: %v", got)
+	}
+	if got := claim(10, 14); !slices.Equal(got, []string{"$4"}) {
+		t.Errorf("the rest: %v", got)
+	}
+}
+
+func TestIgnoreRow(t *testing.T) {
+	ctx, db := t.Context(), storetest.New(t)
+	queued(t, db, room, "$1")
+	row := rowOf(t, db, "$1")
+	rule := int64(7)
+	if ok := must[bool](t)(store.IgnoreRow(ctx, db, row.ID, "denied: user", &rule)); !ok {
+		t.Fatal("not ignored")
+	}
+	got := rowOf(t, db, "$1")
+	if got.Status != "ignored" || *got.Reason != "denied: user" || *got.RuleID != 7 {
+		t.Errorf("row = %+v", got)
+	}
+	if ok := must[bool](t)(store.IgnoreRow(ctx, db, row.ID, "x", nil)); ok {
+		t.Error("ignored twice")
+	}
+}
+
+// A claim never takes a message that a redaction has emptied: the redaction is one statement.
+func TestClaimRoom_NeverSeesAHalfRedaction(t *testing.T) {
+	ctx, db := t.Context(), storetest.New(t)
+	for i := range 150 {
+		id := fmt.Sprintf("$r%d", i)
+		queued(t, db, room, id)
+		run := createRun(t, db, room, "first", nil)
+		var wg sync.WaitGroup
+		var claimed []store.Inbound
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, _ = store.ApplyRedaction(ctx, db, room, id)
+		}()
+		go func() {
+			defer wg.Done()
+			claimed, _ = store.ClaimRoom(ctx, db, room, run.ID, 100, 1<<20)
+		}()
+		wg.Wait()
+		for _, r := range claimed {
+			if r.Body == nil || r.Redacted {
+				t.Fatalf("round %d claimed an emptied row: %+v", i, r)
+			}
+		}
+		if err := store.FinishRunRows(ctx, db, run.ID, "handled", ""); err != nil {
+			t.Fatal(err)
+		}
+		finishRun(t, db, run.ID, "done", "")
+	}
+}
+
 // Port of test_guarded_transitions.
 func TestInbound_GuardedTransitions(t *testing.T) {
 	ctx, db := t.Context(), storetest.New(t)
 	queued(t, db, room, "$1", "$2")
 	queued(t, db, roomB, "$o")
 	run, other := createRun(t, db, room, "first", nil), createRun(t, db, roomB, "first", nil)
-	must[[]store.Inbound](t)(store.ClaimRoom(ctx, db, room, run.ID))
-	must[[]store.Inbound](t)(store.ClaimRoom(ctx, db, roomB, other.ID))
+	must[[]store.Inbound](t)(store.ClaimRoom(ctx, db, room, run.ID, 100, 1<<20))
+	must[[]store.Inbound](t)(store.ClaimRoom(ctx, db, roomB, other.ID, 100, 1<<20))
 	ignore := func() int { t.Helper(); return must[int](t)(store.IgnoreNew(ctx, db, room, "paused")) }
 	requeue := func(id int64) int { t.Helper(); return must[int](t)(store.RequeueRunRows(ctx, db, id)) }
 	finish := func(id int64, status, reason string) {
@@ -343,10 +419,10 @@ func TestRequeueRunRows_KeepsOrder(t *testing.T) {
 	ctx, db := t.Context(), storetest.New(t)
 	queued(t, db, room, "$1")
 	run := createRun(t, db, room, "first", nil)
-	must[[]store.Inbound](t)(store.ClaimRoom(ctx, db, room, run.ID))
+	must[[]store.Inbound](t)(store.ClaimRoom(ctx, db, room, run.ID, 100, 1<<20))
 	queued(t, db, room, "$2")
 	must[int](t)(store.RequeueRunRows(ctx, db, run.ID))
-	if got := events(must[[]store.Inbound](t)(store.ClaimRoom(ctx, db, room, run.ID))); !slices.Equal(got, []string{"$1", "$2"}) {
+	if got := events(must[[]store.Inbound](t)(store.ClaimRoom(ctx, db, room, run.ID, 100, 1<<20))); !slices.Equal(got, []string{"$1", "$2"}) {
 		t.Errorf("claimed %v", got)
 	}
 }
@@ -358,7 +434,7 @@ func TestSetMediaOutcome_Guarded(t *testing.T) {
 	m.Media = &store.Media{Kind: "image", URL: "mxc://example.com/a", Mime: "image/png"}
 	put(t, db, store.NewInbound{Message: m})
 	run, other := createRun(t, db, room, "first", nil), createRun(t, db, roomB, "first", nil)
-	row := must[[]store.Inbound](t)(store.ClaimRoom(ctx, db, room, run.ID))[0]
+	row := must[[]store.Inbound](t)(store.ClaimRoom(ctx, db, room, run.ID, 100, 1<<20))[0]
 	set := func(runID int64, reason string) bool {
 		t.Helper()
 		return must[bool](t)(store.SetMediaOutcome(ctx, db, row.ID, runID, reason))

@@ -547,3 +547,112 @@ func TestBoundByAgent_GetsTheMessage(t *testing.T) {
 		t.Errorf("binding = %+v, %v", b, err)
 	}
 }
+
+// R45: a message that kagent never takes ends the run after the run time limit, counted from its
+// start. Typing stops, and the place in MATRIX_MAX_NEW_SESSIONS is free for the next room.
+func TestStart_NeverAcceptedEndsAtTheLimit(t *testing.T) {
+	r := newRig(t)
+	r.cfg.MaxNewSessions = 1
+	r.cfg.RunTimeout = time.Minute
+	var refuse atomic.Bool
+	refuse.Store(true)
+	r.k.hook(func() {
+		r.k.send = func(uuid.UUID, string) error {
+			if refuse.Load() {
+				return contract.ErrNotAccepted
+			}
+			return nil
+		}
+	})
+	r.message(roomA, "never taken")
+	r.message(roomB, "waits for a place")
+	r.start()
+	run := r.untilEnded(roomA, 1)[0]
+	refuse.Store(false)
+	if run.Status != "failed" || *run.Reason != "timeout" || run.FinishedAt.Sub(run.StartedAt) < time.Minute {
+		t.Errorf("run = %+v", run)
+	}
+	if r.m.isTyping(roomA) {
+		t.Error("typing is still on")
+	}
+	equal(t, "messages", r.states(roomA), "never taken: failed timeout")
+	equal(t, "errors", r.posts("error"), errorText)
+	r.untilStates(roomB, "waits for a place: handled")
+	if b := r.runs(roomB)[0]; b.StartedAt.Before(*run.FinishedAt) {
+		t.Errorf("room b started at %s, before room a ended at %s", b.StartedAt, *run.FinishedAt)
+	}
+}
+
+// R45: after a crash the resend of an accepted message can get ErrBusy from the very turn it
+// started, which no run knows. That task asks on kagent's page. The run waits at most the run time
+// from the first sight of the task, then leaves the session to it; a new turn takes the messages,
+// once, and nothing is posted.
+func TestForeignTask_OwnTaskAfterCrashEndsAtTheLimit(t *testing.T) {
+	r := newRig(t)
+	r.cfg.RunTimeout = time.Minute
+	var asked atomic.Bool
+	r.srv.OnTurn(func(turn fakekagent.Turn) {
+		if asked.CompareAndSwap(false, true) {
+			_, _ = turn.Ask(lunch)
+		}
+	})
+	r.message(roomA, "hello")
+	var hit atomic.Bool
+	restore := crash.Set(func(name string) {
+		if name == "after-send-accepted" && hit.CompareAndSwap(false, true) {
+			r.cancel()
+			runtime.Goexit()
+		}
+	})
+	defer restore()
+	r.start()
+	r.until("the crash", hit.Load)
+	r.stop()
+	first := *r.runs(roomA)[0].SessionID
+	r.k.hook(func() {
+		r.k.send = func(session uuid.UUID, _ string) error {
+			if session == first {
+				return contract.ErrBusy
+			}
+			return nil
+		}
+	})
+	r.start()
+	runs := r.untilEnded(roomA, 2)
+	if runs[0].Status != "failed" || *runs[0].Reason != "timeout" || runs[1].Status != "done" || *runs[1].SessionID == first {
+		t.Errorf("runs = %+v", runs)
+	}
+	if d := runs[0].FinishedAt.Sub(runs[0].StartedAt); d > 2*time.Minute {
+		t.Errorf("the run waited %s, want about the run time", d)
+	}
+	equal(t, "messages", r.states(roomA), "hello: handled")
+	equal(t, "bindings", r.bindings(roomA), "inbound session_busy", "inbound active")
+	equal(t, "posts", query[string](r, "SELECT kind FROM outbound"))
+	if n := len(r.turns()); n != 2 {
+		t.Errorf("%d turns, want the lost one and the new one", n)
+	}
+}
+
+// A new session that kagent does not know either ends the run: no loop of new sessions.
+func TestSessionGone_NewSessionAlsoGone(t *testing.T) {
+	r := newRig(t)
+	r.bindAgent(roomA, chat)
+	before := len(r.srv.Sessions())
+	r.k.hook(func() {
+		r.k.send = func(uuid.UUID, string) error { return contract.ErrNotFound }
+	})
+	r.message(roomA, "hello")
+	r.start()
+	r.untilEnded(roomA, 2)
+	r.pass(30 * time.Second)
+	runs := r.runs(roomA)
+	if len(runs) != 2 || runs[0].Kind != "follow" || runs[1].Kind != "first" || *runs[1].Reason != "session_gone" {
+		t.Errorf("runs = %+v", runs)
+	}
+	if n := len(r.srv.Sessions()) - before; n != 1 {
+		t.Errorf("%d new sessions, want 1", n)
+	}
+	equal(t, "messages", r.states(roomA), "hello: failed session_gone")
+	equal(t, "errors", r.posts("error"), errorText)
+	equal(t, "bindings", r.bindings(roomA), "agent session_gone", "inbound session_gone")
+}

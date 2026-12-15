@@ -12,6 +12,7 @@ import (
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent/fakekagent"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
 var lunch = contract.Question{Text: "Lunch?", Choices: []string{"soup", "salad"}}
@@ -490,4 +491,93 @@ func TestTyping_OffWhileAsking(t *testing.T) {
 	close(end)
 	r.untilEnded(roomA, 1)
 	r.until("typing off", func() bool { return !r.m.isTyping(roomA) })
+}
+
+// R46: a question that nobody answers ends after 24 hours: the task is cancelled, the room gets
+// the sentence, and the answer to an earlier question is a new message again for the next turn.
+func TestQuestion_Expires(t *testing.T) {
+	r := newRig(t)
+	r.asking(lunch, contract.Question{Text: "When?"})
+	r.message(roomA, "ask me")
+	r.start()
+	r.untilAsked(1)
+	r.message(roomA, "2")
+	r.untilAsked(2)
+	r.clk.Advance(questionTTL - time.Minute)
+	r.pass(10 * time.Second)
+	if run := r.runs(roomA)[0]; run.Status != "waiting" {
+		t.Fatalf("before the day is over: %+v", run)
+	}
+	r.clk.Advance(time.Minute)
+	run := r.untilEnded(roomA, 1)[0]
+	if run.Status != "failed" || *run.Reason != "question_expired" || r.calls("CancelTask") == 0 {
+		t.Errorf("run = %+v, %d cancels", run, r.calls("CancelTask"))
+	}
+	equal(t, "errors", r.posts("error"), errorText)
+	r.untilStates(roomA, "ask me: failed question_expired", "2: handled")
+	if text := r.prompts(roomA); len(text) != 2 || !strings.Contains(text[1], ">2<") {
+		t.Errorf("prompts = %v", text)
+	}
+}
+
+// R46: while a question waits, the task is read now and then: a cancel on kagent's page or a
+// deleted session ends the wait within minutes, without a message in the room.
+func TestQuestion_WaitNoticesTheTask(t *testing.T) {
+	for _, tt := range []struct {
+		name, reason string
+		posts        []string
+		do           func(r *rig, run store.Run)
+	}{
+		{"cancelled on the page", "cancelled", []string{errorText}, func(r *rig, run store.Run) {
+			if err := r.k.Kagent.Cancel(r.t.Context(), chat, *run.TaskID); err != nil {
+				r.t.Fatal(err)
+			}
+		}},
+		{"session deleted", "session_gone", nil, func(r *rig, run store.Run) { r.srv.DeleteSession(*run.SessionID) }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newRig(t)
+			r.asking(lunch)
+			r.message(roomA, "ask me")
+			r.start()
+			r.untilAsked(1)
+			r.pass(10 * time.Second)
+			at := r.clk.Now()
+			tt.do(r, r.untilStatus(roomA, "waiting"))
+			run := r.untilEnded(roomA, 1)[0]
+			if run.Status != "failed" || *run.Reason != tt.reason || run.FinishedAt.Sub(at) > questionPoll+time.Minute {
+				t.Errorf("run = %+v, noticed after %s", run, run.FinishedAt.Sub(at))
+			}
+			equal(t, "errors", r.posts("error"), tt.posts...)
+		})
+	}
+}
+
+// An ask answered on kagent's page after the room answered its first question: kagent never got
+// that answer, so it is a new message again and starts the next turn.
+func TestAnswer_GivenOnThePage_AfterAFirstAnswer(t *testing.T) {
+	r := newRig(t)
+	got := r.asking(lunch, contract.Question{Text: "When?"})
+	r.message(roomA, "ask me")
+	r.start()
+	r.untilAsked(1)
+	r.message(roomA, "2")
+	r.untilAsked(2)
+	run := r.runs(roomA)[0]
+	task, err := r.k.Kagent.GetTask(t.Context(), chat, *run.SessionID, *run.TaskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.k.Kagent.Answer(t.Context(), chat, task, uuid.NewString(), [][]string{{"soup"}, {"noon"}}); err != nil {
+		t.Fatal(err)
+	}
+	r.wantAnswers(got, "[[soup] [noon]]")
+	r.untilEnded(roomA, 2)
+	equal(t, "messages", r.states(roomA), "ask me: handled", "2: handled")
+	if text := r.prompts(roomA); len(text) != 2 || !strings.Contains(text[1], ">2<") {
+		t.Errorf("prompts = %v", text)
+	}
+	if n := r.k.answers; n != 0 {
+		t.Errorf("%d answers sent", n)
+	}
 }

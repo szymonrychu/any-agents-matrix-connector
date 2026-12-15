@@ -52,7 +52,7 @@ func (y *typing) stop() {
 
 func (y *typing) set(ctx context.Context, on bool) {
 	if err := y.e.m.Typing(ctx, y.roomID, on); err != nil && ctx.Err() == nil {
-		y.log.Warn("typing failed", slog.Bool("on", on), slog.String("error", err.Error()))
+		y.log.Warn("typing failed", slog.Bool("on", on), slog.String("error", errKind(err)))
 	}
 }
 
@@ -70,7 +70,7 @@ func (t *turn) receipt(ctx context.Context) error {
 		if err := t.m.MarkRead(ctx, t.run.RoomID, newest(rows).EventID); ctx.Err() != nil {
 			return ctx.Err()
 		} else if err != nil {
-			t.log.Warn("receipt failed", slog.String("error", err.Error()))
+			t.log.Warn("receipt failed", slog.String("error", errKind(err)))
 		}
 	}
 	if err := store.SetRunReceiptSent(ctx, t.p, t.run.ID); err != nil {

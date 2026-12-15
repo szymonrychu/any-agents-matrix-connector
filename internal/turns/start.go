@@ -37,13 +37,15 @@ func (t *turn) createSession(ctx context.Context) error {
 		switch {
 		case ctx.Err() != nil:
 			return ctx.Err()
+		case errors.Is(err, contract.ErrUnavailable) && t.startOver(t.run.StartedAt.Add(t.cfg.RunTimeout)):
+			return t.fail(ctx, reasonTimeout)
 		case errors.Is(err, contract.ErrUnavailable):
 			if err := t.retryLater(ctx, err); err != nil {
 				return err
 			}
 			continue
 		case err != nil: // also when the session of this request id was deleted since
-			return t.fail(ctx, "rejected")
+			return t.fail(ctx, reasonRejected)
 		}
 		crash.Point("after-create-session")
 		err = store.InTx(ctx, t.p, func(tx pgx.Tx) error {
@@ -57,7 +59,7 @@ func (t *turn) createSession(ctx context.Context) error {
 		})
 		if errors.Is(err, store.ErrNoReservation) || errors.Is(err, store.ErrSessionBound) {
 			// The room is not reserved for this run any more. Nothing was sent yet.
-			return t.requeue(ctx, "no_reservation")
+			return t.requeue(ctx, reasonNoReservation)
 		}
 		if err != nil {
 			return err
@@ -90,8 +92,12 @@ func (t *turn) send(ctx context.Context) error {
 // sendPrompt sends until kagent has taken the message. The task id is empty when the message was
 // taken but its turn has ended and cannot be found.
 func (t *turn) sendPrompt(ctx context.Context) (taskID string, err error) {
-	busy := &busySession{foreign: map[string]bool{}}
+	busy := &busySession{foreign: map[string]bool{}, deadline: t.run.StartedAt.Add(t.cfg.RunTimeout)}
 	for {
+		if busy.task == "" && t.startOver(busy.deadline) {
+			// Nothing was started, or kagent does not tell: the run ends like one that took too long.
+			return "", t.fail(ctx, reasonTimeout)
+		}
 		task, err := t.k.Send(ctx, t.agent, *t.run.SessionID, t.run.MessageID.String(), deref(t.run.Prompt))
 		switch {
 		case ctx.Err() != nil:
@@ -103,16 +109,29 @@ func (t *turn) sendPrompt(ctx context.Context) (taskID string, err error) {
 		case errors.Is(err, contract.ErrNotAccepted), errors.Is(err, contract.ErrUnavailable):
 			err = t.retryLater(ctx, err)
 		case errors.Is(err, contract.ErrNotFound):
-			err = t.requeue(ctx, reasonSessionGone)
+			err = t.sessionGone(ctx)
 		case errors.Is(err, contract.ErrBusy):
 			err = t.waitBusy(ctx, busy)
 		default:
-			err = t.fail(ctx, "rejected")
+			err = t.fail(ctx, reasonRejected)
 		}
 		if err != nil {
 			return "", err
 		}
 	}
+}
+
+// startOver tells whether the time to start the turn is over.
+func (t *turn) startOver(deadline time.Time) bool { return !t.clk.Now().Before(deadline) }
+
+// sessionGone ends a run whose session kagent does not know. The messages go to a new session,
+// unless the session is the new one already: then kagent loses sessions, and the run fails rather
+// than making sessions in a loop.
+func (t *turn) sessionGone(ctx context.Context) error {
+	if t.run.Kind == "first" {
+		return t.finish(ctx, ending{status: "failed", reason: reasonSessionGone, release: true, tell: true})
+	}
+	return t.requeue(ctx, reasonSessionGone)
 }
 
 // ownTask returns the id of the task unless it belongs to another turn. The answer to a message
@@ -141,12 +160,14 @@ func (t *turn) findTask(ctx context.Context, busy *busySession) (string, error) 
 			return t.ownTask(ctx, task.ID, busy)
 		case err == nil:
 			return "", nil
+		case errors.Is(err, contract.ErrUnavailable) && t.startOver(busy.deadline):
+			return "", t.fail(ctx, reasonTimeout)
 		case errors.Is(err, contract.ErrUnavailable):
 			if err := t.retryLater(ctx, err); err != nil {
 				return "", err
 			}
 		case errors.Is(err, contract.ErrAnswerTooLarge):
-			return "", t.fail(ctx, "answer_too_large")
+			return "", t.fail(ctx, reasonAnswerTooLarge)
 		default:
 			return "", t.fail(ctx, reasonOf(err))
 		}
@@ -158,6 +179,9 @@ type busySession struct {
 	foreign  map[string]bool // tasks of somebody else, seen while the message was refused
 	since    time.Time       // when it was first seen refusing without a task, or was reverted
 	reverted bool
+	deadline time.Time // when the run gives up starting: its start, or the first sight of a foreign task, plus the run time
+	task     string    // the foreign task waited for, and when it was first seen
+	seen     time.Time
 }
 
 // waitBusy waits a while for a session that refuses the message. With an active task somebody
@@ -169,12 +193,13 @@ func (t *turn) waitBusy(ctx context.Context, busy *busySession) error {
 	case ctx.Err() != nil:
 		return ctx.Err()
 	case errors.Is(err, contract.ErrNotFound):
-		return t.requeue(ctx, reasonSessionGone)
+		return t.sessionGone(ctx)
 	case err != nil && !errors.Is(err, contract.ErrAnswerTooLarge):
 		return t.retryLater(ctx, err)
 	case active:
 		return t.waitTask(ctx, task.ID, busy)
 	}
+	busy.task = ""
 	now := t.clk.Now()
 	switch {
 	case busy.since.IsZero():
@@ -206,14 +231,31 @@ func (t *turn) waitTask(ctx context.Context, taskID string, busy *busySession) e
 		t.log.Info("leftover turn cancelled", slog.String("task", taskID), slog.Int64("of_run", owner.ID), slog.Bool("ok", err == nil))
 		return t.sleep(ctx, period)
 	}
+	now := t.clk.Now()
 	if !busy.foreign[taskID] {
 		busy.foreign[taskID] = true
 		t.log.Info("waiting for a turn that was started elsewhere", slog.String("session", t.run.SessionID.String()), slog.String("task", taskID))
 	}
-	task, err := t.k.Follow(ctx, t.agent, *t.run.SessionID, taskID, "")
-	if err != nil || task.State == contract.TaskInputRequired { // its question is asked on the page
+	if busy.task != taskID {
+		busy.task, busy.seen = taskID, now
+		if by := now.Add(t.cfg.RunTimeout); by.After(busy.deadline) {
+			busy.deadline = by
+		}
+	}
+	// A task that is not ours, also our own one that a crash made unknown, is waited for as long
+	// as a run may take. Then the messages go to a new session: this one is not free.
+	by := busy.seen.Add(t.cfg.RunTimeout)
+	if t.startOver(by) {
+		return t.finish(ctx, ending{status: "failed", reason: reasonTimeout, release: true, bindingReason: reasonSessionBusy, requeue: true})
+	}
+	task, late, err := t.followBy(ctx, taskID, "", by)
+	switch {
+	case late:
+		return nil
+	case err != nil || task.State == contract.TaskInputRequired: // its question is asked on the page
 		return t.sleep(ctx, period)
 	}
+	busy.task = ""
 	return nil
 }
 
@@ -234,13 +276,13 @@ func reasonOf(err error) string {
 		code string
 	}{
 		{contract.ErrBusy, "busy"}, {contract.ErrNotFound, reasonSessionGone}, {contract.ErrNotAccepted, "not_accepted"},
-		{contract.ErrUnavailable, "unavailable"}, {contract.ErrAnswerTooLarge, "answer_too_large"},
+		{contract.ErrUnavailable, "unavailable"}, {contract.ErrAnswerTooLarge, reasonAnswerTooLarge},
 	} {
 		if errors.Is(err, known.err) {
 			return known.code
 		}
 	}
-	return "rejected"
+	return reasonRejected
 }
 
 // reload reads the run again after a step that changed it.

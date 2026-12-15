@@ -65,32 +65,39 @@ func (t *turn) step(ctx context.Context) (contract.Task, error) {
 // ended meanwhile, or while no process ran, is returned also after that time.
 func (t *turn) followUntilDeadline(ctx context.Context, answered string) (contract.Task, error) {
 	session, taskID := *t.run.SessionID, *t.run.TaskID
-	if left := t.run.DeadlineAt.Sub(t.clk.Now()); left > 0 {
-		fctx, cancel := context.WithCancelCause(ctx)
-		timer, stop := t.clk.NewTimer(left)
-		watched := make(chan struct{})
-		go func() {
-			defer close(watched)
-			select {
-			case <-timer:
-				cancel(errDeadline)
-			case <-fctx.Done():
-			}
-		}()
-		task, err := t.k.Follow(fctx, t.agent, session, taskID, answered)
-		late := errors.Is(context.Cause(fctx), errDeadline)
-		stop()
-		cancel(nil)
-		<-watched
-		if err == nil || !late {
-			return task, err
-		}
+	if task, late, err := t.followBy(ctx, taskID, answered, *t.run.DeadlineAt); !late {
+		return task, err
 	}
 	task, err := t.k.GetTask(ctx, t.agent, session, taskID)
 	if err == nil && (task.State == contract.TaskCompleted || task.State == contract.TaskFailed || task.State == contract.TaskRejected) {
 		return task, nil
 	}
 	return contract.Task{}, errDeadline
+}
+
+// followBy is Follow of a task of the run's session that gives up at the time by: late says so.
+func (t *turn) followBy(ctx context.Context, taskID, answered string, by time.Time) (task contract.Task, late bool, err error) {
+	left := by.Sub(t.clk.Now())
+	if left <= 0 {
+		return contract.Task{}, true, nil
+	}
+	fctx, cancel := context.WithCancelCause(ctx)
+	timer, stop := t.clk.NewTimer(left)
+	watched := make(chan struct{})
+	go func() {
+		defer close(watched)
+		select {
+		case <-timer:
+			cancel(errDeadline)
+		case <-fctx.Done():
+		}
+	}()
+	task, err = t.k.Follow(fctx, t.agent, *t.run.SessionID, taskID, answered)
+	late = err != nil && errors.Is(context.Cause(fctx), errDeadline)
+	stop()
+	cancel(nil)
+	<-watched
+	return task, late, err
 }
 
 // timeout ends a run that used up its time. The task is cancelled first: a process that ends in
@@ -100,7 +107,7 @@ func (t *turn) timeout(ctx context.Context) error {
 	if err := t.cancelTask(ctx); err != nil {
 		return err
 	}
-	return t.fail(ctx, "timeout")
+	return t.fail(ctx, reasonTimeout)
 }
 
 // broken ends a run whose task cannot be followed or answered.
@@ -145,7 +152,8 @@ func (t *turn) requeue(ctx context.Context, reason string) error {
 // ending says how a run ends.
 type ending struct {
 	status, reason string
-	release        bool    // the session is gone or locked: end its binding too
+	release        bool    // the session cannot be used any more: end its binding too
+	bindingReason  string  // the reason of that, when it is not the run's
 	requeue        bool    // the messages of the batch are new again
 	answers        []int64 // messages taken as answers that are new again
 	tell           bool    // post the error sentence
@@ -224,7 +232,11 @@ func (t *turn) finishRows(ctx context.Context, tx pgx.Tx, end ending) error {
 			return err
 		}
 		if b != nil && b.SessionID != nil && *b.SessionID == *t.run.SessionID {
-			if err := store.ReleaseBinding(ctx, tx, b.ID, end.reason); err != nil {
+			reason := end.bindingReason
+			if reason == "" {
+				reason = end.reason
+			}
+			if err := store.ReleaseBinding(ctx, tx, b.ID, reason); err != nil {
 				return err
 			}
 		}

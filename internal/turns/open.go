@@ -17,14 +17,32 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
-// The reasons why a binding ends or a batch of messages is ignored.
+// The reason codes of runs, messages, bindings and files. Task 8 and the metrics read them.
 const (
-	reasonNoAgent       = "no_agent"
-	reasonAgentChanged  = "agent_changed"
-	reasonRunFailed     = "run_failed"
-	reasonSessionGone   = "session_gone"
-	reasonSessionLocked = "session_locked"
-	reasonForeignMedia  = "foreign_media"
+	reasonNoAgent           = "no_agent"         // messages: the room has no agent
+	reasonAgentChanged      = "agent_changed"    // binding: the room got another agent
+	reasonRunFailed         = "run_failed"       // binding: the reservation of an ended run
+	reasonSessionGone       = "session_gone"     // run and binding: kagent does not know the session
+	reasonSessionLocked     = "session_locked"   // run and binding: the session refuses without working
+	reasonSessionBusy       = "session_busy"     // binding: a task that is not ours held the session too long
+	reasonForeignMedia      = "foreign_media"    // file: on another server
+	reasonNoReservation     = "no_reservation"   // run: the room was not reserved for it any more
+	reasonRejected          = "rejected"         // run: kagent refused the session or the message
+	reasonTimeout           = "timeout"          // run: the run time limit is over
+	reasonCancelled         = "cancelled"        // run: the task was cancelled
+	reasonTurnFailed        = "turn_failed"      // run: the task failed
+	reasonAnswerTooLarge    = "answer_too_large" // run: kagent's answer could not be read
+	reasonQuestionNotPosted = "question_not_posted"
+	reasonQuestionExpired   = "question_expired" // run: nobody answered within questionTTL
+	reasonUnknownAsk        = "unknown_ask"
+	reasonEmptyQuestion     = "empty_question"
+	reasonBadAgent          = "bad_agent" // run: the stored agent is not a valid reference
+)
+
+// A batch has an upper bound; what is over it goes into the next turn, in order.
+const (
+	maxBatchMessages = 50
+	maxBatchBytes    = 32 << 10 // of message text
 )
 
 // errNotNow rolls back an opening: the room waits for a later pass.
@@ -119,11 +137,14 @@ func (e *Engine) openLocked(ctx context.Context, tx pgx.Tx, roomID string, b *st
 			return false, err
 		}
 	}
+	if left, err := e.recheck(ctx, tx, roomID); err != nil || left == 0 {
+		return false, err
+	}
 	created, err := store.CreateRun(ctx, tx, run)
 	if err != nil {
 		return false, err
 	}
-	rows, err := store.ClaimRoom(ctx, tx, roomID, created.ID)
+	rows, err := store.ClaimRoom(ctx, tx, roomID, created.ID, maxBatchMessages, maxBatchBytes)
 	if err != nil {
 		return false, err
 	}
@@ -144,6 +165,48 @@ func (e *Engine) openLocked(ctx context.Context, tx pgx.Tx, roomID string, b *st
 	}
 	e.log.Info("run opened", slog.Int64("run", created.ID), slog.String("room", roomID), slog.String("kind", run.Kind), slog.Int("messages", len(rows)))
 	return true, nil
+}
+
+// recheck judges the new messages of a room by the access rules once more: a rule added after a
+// message was stored wins. A message that was stored as new was let in, so only a refusal can
+// change; the default is not needed for that. It returns how many messages are left.
+func (e *Engine) recheck(ctx context.Context, tx pgx.Tx, roomID string) (int, error) {
+	rows, err := store.NewRows(ctx, tx, roomID)
+	if err != nil || len(rows) == 0 {
+		return 0, err
+	}
+	stored, err := store.Rules(ctx, tx)
+	if err != nil {
+		return 0, err
+	}
+	rules := make([]policy.Rule, len(stored))
+	for i, r := range stored {
+		rules[i] = policy.Rule{ID: r.ID, List: r.List, Kind: r.Kind, Value: r.Value}
+	}
+	room, err := store.RoomByID(ctx, tx, roomID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return 0, err
+	}
+	left := 0
+	for _, r := range rows {
+		d := policy.Evaluate(policy.Subject{
+			RoomID: roomID, RoomKind: deref(room.Kind), RoomAlias: deref(room.Alias), Encrypted: room.Encrypted,
+			SenderID: r.Sender, SenderName: deref(r.SenderName), SenderFacebookID: e.cfg.FacebookID(r.Sender),
+		}, rules, "allow")
+		if d.Allowed {
+			left++
+			continue
+		}
+		var rule *int64
+		if d.RuleID != 0 {
+			rule = &d.RuleID
+		}
+		if _, err := store.IgnoreRow(ctx, tx, r.ID, d.Reason, rule); err != nil {
+			return 0, err
+		}
+		e.log.Info("message refused by a newer rule", slog.String("room", roomID), slog.Int64("message", r.ID), slog.String("reason", d.Reason))
+	}
+	return left, nil
 }
 
 func (e *Engine) ignore(ctx context.Context, tx pgx.Tx, roomID, reason string) error {
@@ -266,13 +329,13 @@ func (e *Engine) preamble(ctx context.Context, tx pgx.Tx, run store.Run, rows []
 
 // memory is the block of the room's notes for a first prompt.
 func (e *Engine) memory(ctx context.Context, tx pgx.Tx, roomID string) (string, error) {
-	rows, err := tx.Query(ctx, "SELECT section, body FROM room_note_sections WHERE room_id = $1", roomID)
+	stored, err := store.NoteSections(ctx, tx, roomID)
 	if err != nil {
 		return "", err
 	}
-	sections, err := pgx.CollectRows(rows, pgx.RowToStructByPos[prompt.Section])
-	if err != nil {
-		return "", err
+	sections := make([]prompt.Section, len(stored))
+	for i, s := range stored {
+		sections[i] = prompt.Section{Key: s.Section, Body: s.Body}
 	}
 	rule := e.cfg.MemoryRule
 	if rule == "" {

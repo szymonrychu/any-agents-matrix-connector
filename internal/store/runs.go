@@ -130,16 +130,38 @@ func RoomsReady(ctx context.Context, db DB) ([]string, error) {
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// ClaimRoom gives every new message of the room to the run and returns them, oldest first.
-func ClaimRoom(ctx context.Context, db DB, roomID string, runID int64) ([]Inbound, error) {
+// ClaimRoom gives the oldest new messages of the room to the run and returns them, oldest first:
+// at most maxRows, and no more body bytes than maxBytes, but always the oldest one. The rest stays
+// new, in order, for the next run.
+func ClaimRoom(ctx context.Context, db DB, roomID string, runID int64, maxRows, maxBytes int) ([]Inbound, error) {
 	rows, err := db.Query(ctx, `
-		WITH claimed AS (
-			UPDATE inbound SET status = 'in-progress', run_id = $2 WHERE room_id = $1 AND status = 'new' RETURNING *)
-		SELECT * FROM claimed ORDER BY id`, roomID, runID)
+		WITH queue AS (
+			SELECT id, row_number() OVER w AS n, sum(COALESCE(octet_length(body), 0)) OVER w AS bytes
+			FROM inbound WHERE room_id = $1 AND status = 'new' WINDOW w AS (ORDER BY id)),
+		claimed AS (
+			UPDATE inbound SET status = 'in-progress', run_id = $2
+			WHERE id IN (SELECT id FROM queue WHERE n = 1 OR (n <= $3 AND bytes <= $4)) AND status = 'new' RETURNING *)
+		SELECT * FROM claimed ORDER BY id`, roomID, runID, maxRows, maxBytes)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByName[Inbound])
+}
+
+// NewRows returns the new messages of a room, oldest first.
+func NewRows(ctx context.Context, db DB, roomID string) ([]Inbound, error) {
+	rows, err := db.Query(ctx, "SELECT * FROM inbound WHERE room_id = $1 AND status = 'new' ORDER BY id", roomID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByName[Inbound])
+}
+
+// IgnoreRow ignores one new message with the reason and the rule that decided it. False means that
+// it is not new any more.
+func IgnoreRow(ctx context.Context, db DB, id int64, reason string, ruleID *int64) (bool, error) {
+	tag, err := db.Exec(ctx, "UPDATE inbound SET status = 'ignored', reason = $2, rule_id = $3 WHERE id = $1 AND status = 'new'", id, reason, ruleID)
+	return tag.RowsAffected() == 1, err
 }
 
 // RunRows returns the messages that an open run works on, oldest first.

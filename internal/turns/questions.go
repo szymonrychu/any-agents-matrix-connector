@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -19,6 +20,14 @@ import (
 // declineReason is what the agent hears when a tool waits for an approval.
 const declineReason = "Approvals are not available in chat."
 
+const (
+	// questionTTL is how long a question waits for the room. kagent keeps a waiting task for 7 days.
+	questionTTL = 24 * time.Hour
+	// questionPoll is how often the task is read while a question waits, so that a cancel on
+	// kagent's page or a deleted session ends the wait without a message in the room.
+	questionPoll = 2 * time.Minute
+)
+
 // given is one entry of questions.answers: the message that answered, and what it says. With the
 // message id the answer can become a normal message again when the session is gone.
 type given struct {
@@ -30,7 +39,7 @@ type given struct {
 // post and with the run's wait, so after a crash it is neither lost nor posted twice.
 func (t *turn) ask(ctx context.Context, ask *contract.Ask) error {
 	if ask == nil || (ask.Kind != contract.AskQuestion && ask.Kind != contract.AskApproval) {
-		return t.refuseAsk(ctx, "unknown_ask")
+		return t.refuseAsk(ctx, reasonUnknownAsk)
 	}
 	rs, err := store.RoomSettingsFor(ctx, t.p, t.run.RoomID)
 	if err != nil {
@@ -42,7 +51,7 @@ func (t *turn) ask(ctx context.Context, ask *contract.Ask) error {
 			return t.refuseAsk(ctx, anonymize.Refusal)
 		}
 		if len(chunks.Split(text, t.cfg.ReplyChunkChars)) == 0 {
-			return t.refuseAsk(ctx, "empty_question")
+			return t.refuseAsk(ctx, reasonEmptyQuestion)
 		}
 	}
 	payload, err := json.Marshal(ask)
@@ -68,6 +77,9 @@ func (t *turn) ask(ctx context.Context, ask *contract.Ask) error {
 	}
 	t.outbox.Ring()
 	t.log.Info("the agent asks", slog.Int64("question", q.ID), slog.String("kind", q.Kind), slog.Int("questions", len(ask.Questions)))
+	if err := t.reload(ctx); err != nil { // the time it waits since
+		return err
+	}
 	return t.question(ctx, q)
 }
 
@@ -113,19 +125,26 @@ func (t *turn) question(ctx context.Context, q store.Question) error {
 
 // answerNext waits for the message that answers the question q stands at, stores it and queues the
 // next question. It returns nil when the task does not wait for this ask any more: somebody
-// answered it in kagent's page, or it ended. The message stays new then.
+// answered it in kagent's page, or it ended. The message stays new then, and so do the answers to
+// the earlier questions of the ask, which kagent never got.
 func (t *turn) answerNext(ctx context.Context, q store.Question, ask *contract.Ask) (*store.Question, error) {
 	for {
-		row, err := t.nextAnswer(ctx, q)
+		row, closed, err := t.nextAnswer(ctx, q)
 		if err != nil {
 			return nil, err
 		}
-		_, open, err := t.openTask(ctx, q)
-		if err != nil {
-			return nil, err
+		open := false
+		if !closed {
+			if _, open, err = t.openTask(ctx, q); err != nil {
+				return nil, err
+			}
 		}
 		if !open {
-			return nil, t.resume(ctx, q, "closed", nil)
+			answers, err := answersOf(q)
+			if err != nil {
+				return nil, err
+			}
+			return nil, t.resume(ctx, q, "closed", messageIDs(answers))
 		}
 		rs, err := store.RoomSettingsFor(ctx, t.p, t.run.RoomID)
 		if err != nil {
@@ -164,31 +183,60 @@ func (t *turn) answerNext(ctx context.Context, q store.Question, ask *contract.A
 }
 
 // nextAnswer waits for a new message that came after the question was posted. Older ones wait
-// for the next turn.
-func (t *turn) nextAnswer(ctx context.Context, q store.Question) (*store.Inbound, error) {
+// for the next turn. closed says that the task does not wait for this ask any more. A question
+// that nobody answers within questionTTL ends the run.
+func (t *turn) nextAnswer(ctx context.Context, q store.Question) (row *store.Inbound, closed bool, err error) {
+	expires := t.clk.Now().Add(questionTTL)
+	if t.run.WaitingSince != nil {
+		expires = t.run.WaitingSince.Add(questionTTL)
+	}
+	polled := t.clk.Now()
 	for {
 		at, failed, err := store.QuestionPosted(ctx, t.p, q)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		if failed { // nobody can answer what nobody can read
-			return nil, t.refuseAsk(ctx, "question_not_posted")
+			return nil, false, t.refuseAsk(ctx, reasonQuestionNotPosted)
 		}
 		if at != nil {
 			if row, err := store.NextAnswer(ctx, t.p, t.run.RoomID, *at); err != nil || row != nil {
-				return row, err
+				return row, false, err
+			}
+		}
+		now := t.clk.Now()
+		if !now.Before(expires) {
+			return nil, false, t.expireQuestion(ctx, q)
+		}
+		if now.Sub(polled) >= questionPoll {
+			polled = now
+			if _, open, err := t.openTask(ctx, q); err != nil || !open {
+				return nil, !open, err
 			}
 		}
 		tick, stop := t.clk.NewTimer(period)
 		select {
 		case <-ctx.Done():
 			stop()
-			return nil, ctx.Err()
+			return nil, false, ctx.Err()
 		case <-t.wake:
 		case <-tick:
 		}
 		stop()
 	}
+}
+
+// expireQuestion ends a run whose question nobody answered in time. The answers given to its
+// earlier questions are new messages again.
+func (t *turn) expireQuestion(ctx context.Context, q store.Question) error {
+	answers, err := answersOf(q)
+	if err != nil {
+		return err
+	}
+	if err := t.cancelTask(ctx); err != nil {
+		return err
+	}
+	return t.finish(ctx, ending{status: "failed", reason: reasonQuestionExpired, tell: true, answers: messageIDs(answers)})
 }
 
 // openTask reads the task and tells whether it still waits for this ask. When the session is gone
@@ -206,16 +254,16 @@ func (t *turn) openTask(ctx context.Context, q store.Question) (contract.Task, b
 				return contract.Task{}, false, err
 			}
 		case errors.Is(err, contract.ErrNotFound) && q.Kind == contract.AskQuestion:
-			return contract.Task{}, false, t.expired(ctx, q)
+			return contract.Task{}, false, t.sessionLost(ctx, q)
 		default:
 			return contract.Task{}, false, t.broken(ctx, err)
 		}
 	}
 }
 
-// expired ends a run whose session was deleted while a question waited. No error is posted: the
+// sessionLost ends a run whose session was deleted while a question waited. No error is posted: the
 // answers are new messages again.
-func (t *turn) expired(ctx context.Context, q store.Question) error {
+func (t *turn) sessionLost(ctx context.Context, q store.Question) error {
 	answers, err := answersOf(q)
 	if err != nil {
 		return err
@@ -268,7 +316,7 @@ func (t *turn) deliver(ctx context.Context, q store.Question) error {
 				return err
 			}
 		case errors.Is(err, contract.ErrNotFound) && q.Kind == contract.AskQuestion:
-			return t.expired(ctx, q)
+			return t.sessionLost(ctx, q)
 		default:
 			return t.broken(ctx, err)
 		}

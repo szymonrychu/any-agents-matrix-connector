@@ -27,7 +27,7 @@ func (e *Engine) recover(ctx context.Context, wg *sync.WaitGroup) error {
 func (t *turn) work(ctx context.Context) error {
 	agent, err := contract.ParseAgentRef(t.run.Agent)
 	if err != nil {
-		return t.fail(ctx, "bad_agent")
+		return t.fail(ctx, reasonBadAgent)
 	}
 	t.agent = agent
 	if t.run.Status == "starting" {
@@ -58,9 +58,9 @@ func (t *turn) work(ctx context.Context) error {
 		case contract.TaskCompleted:
 			return t.finish(ctx, ending{status: "done"})
 		case contract.TaskCanceled:
-			return t.fail(ctx, "cancelled")
+			return t.fail(ctx, reasonCancelled)
 		case contract.TaskFailed, contract.TaskRejected:
-			return t.fail(ctx, "turn_failed")
+			return t.fail(ctx, reasonTurnFailed)
 		case contract.TaskInputRequired:
 			if err := t.ask(ctx, task.Ask); err != nil {
 				return err
