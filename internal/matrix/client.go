@@ -123,7 +123,7 @@ func (c *Client) mapError(ctx context.Context, err error) error {
 	case status == http.StatusNotFound:
 		return fmt.Errorf("%w (%s)", contract.ErrMatrixNotFound, code)
 	case status == http.StatusTooManyRequests || status >= 500:
-		return &contract.Unavailable{RetryAfter: retryafter.Parse(he.Response.Header.Get("Retry-After"), 0)}
+		return &contract.Unavailable{RetryAfter: retryafter.Parse(he.Response.Header.Get("Retry-After"), 0), RateLimited: status == http.StatusTooManyRequests}
 	}
 	msg := ""
 	if he.RespError != nil {

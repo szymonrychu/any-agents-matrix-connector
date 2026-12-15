@@ -324,3 +324,21 @@ func TestCreateRoomAndInviteAreNotRepeatedAfter5xx(t *testing.T) {
 		t.Errorf("%d requests, want 2 (one each)", n)
 	}
 }
+
+func TestUnavailable_RateLimitedOnlyFor429(t *testing.T) {
+	for _, c := range []struct {
+		status int
+		want   bool
+	}{{429, true}, {503, false}, {500, false}} {
+		cl, f := clientRig(t)
+		f.FailNext("/typing/", c.status, 0)
+		f.FailNext("/typing/", c.status, 0)
+		f.FailNext("/typing/", c.status, 0)
+		f.FailNext("/typing/", c.status, 0)
+		f.FailNext("/typing/", c.status, 0)
+		var u *contract.Unavailable
+		if err := cl.Typing(t.Context(), roomA, false); !errors.As(err, &u) || u.RateLimited != c.want {
+			t.Errorf("status %d: err = %v, want RateLimited %v", c.status, err, c.want)
+		}
+	}
+}
