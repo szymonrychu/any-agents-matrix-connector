@@ -266,7 +266,8 @@ func TestSend_SlowAnswerIsNotAnError(t *testing.T) {
 		task, err := c.Send(t.Context(), agent, session, "m-1", "hello")
 		done <- result{task, err}
 	}()
-	clk.BlockUntil(2) // the client's send timeout and the fake's hold
+	clk.BlockUntilTimer(90 * time.Second) // the client's send timeout
+	clk.BlockUntilTimer(80 * time.Second) // the fake's hold
 	clk.Advance(80 * time.Second)
 	r := <-done
 	if r.err != nil || r.task.ID == "" {
@@ -283,7 +284,8 @@ func TestSend_TimeoutIs90s(t *testing.T) {
 		_, err := c.Send(t.Context(), agent, session, "m-1", "hello")
 		done <- err
 	}()
-	clk.BlockUntil(2)
+	clk.BlockUntilTimer(90 * time.Second)
+	clk.BlockUntilTimer(100 * time.Second)
 	clk.Advance(89 * time.Second)
 	select {
 	case err := <-done:
@@ -309,7 +311,8 @@ func TestSend_RefusedAfterWaitThenSendAgain(t *testing.T) {
 		_, err := c.Send(t.Context(), agent, session, "m-1", "hello")
 		done <- err
 	}()
-	clk.BlockUntil(2)
+	clk.BlockUntilTimer(90 * time.Second)
+	clk.BlockUntilTimer(60 * time.Second)
 	clk.Advance(60 * time.Second)
 	if err := <-done; !errors.Is(err, contract.ErrNotAccepted) || errors.Is(err, contract.ErrBusy) {
 		t.Fatalf("err = %v, want ErrNotAccepted only", err)
@@ -511,7 +514,7 @@ func TestFollow_StreamLost(t *testing.T) {
 		}
 		done <- got
 	}()
-	clk.BlockUntil(1) // Follow lost its stream and waits 3 s
+	clk.BlockUntilTimer(3 * time.Second) // Follow lost its stream and waits 3 s
 	close(release)
 	waitFor(t, "the turn to end", func() bool { return srv.Turns(session)[0].State() == contract.TaskCompleted })
 	clk.Advance(3 * time.Second)
@@ -531,7 +534,7 @@ func TestFollow_SilentFiveMinutes(t *testing.T) {
 	srv.OnTurn(func(tn fakekagent.Turn) { tn.Sleep(5 * time.Minute); tn.Say("done") })
 	session := newSession(t, c)
 	task, _ := c.Send(t.Context(), agent, session, "m-1", "hello")
-	clk.BlockUntil(1) // the turn sleeps; the stream below has no timer of its own
+	clk.BlockUntilTimer(5 * time.Minute) // the turn sleeps; the stream below has no timer of its own
 	done := make(chan error, 1)
 	var got contract.Task
 	go func() {
@@ -539,7 +542,8 @@ func TestFollow_SilentFiveMinutes(t *testing.T) {
 		got, err = c.Follow(t.Context(), agent, task.SessionID, task.ID, "")
 		done <- err
 	}()
-	waitFor(t, "the stream", func() bool { return calls(srv, "SubscribeToTask") > 0 })
+	waitFor(t, "the stream", func() bool { return srv.Streams() > 0 })
+	clk.BlockUntilTimer(time.Minute) // the stream's own check; the turn's 5 min sleep is the other timer
 	for i := 0; i < 5; i++ {
 		clk.Advance(59 * time.Second)
 		select {
