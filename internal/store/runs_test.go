@@ -317,6 +317,42 @@ func TestClaimRoom_Bounded(t *testing.T) {
 	}
 }
 
+// R48: only a newest run that failed ends the turn of a session in a room.
+func TestTurnEnded(t *testing.T) {
+	ctx, db := t.Context(), storetest.New(t)
+	session := uuid.New()
+	ended := func(roomID string) string {
+		t.Helper()
+		reason, ok, err := store.TurnEnded(ctx, db, session, roomID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			return "-"
+		}
+		return reason
+	}
+	if got := ended(room); got != "-" {
+		t.Errorf("without a run: %s", got)
+	}
+	first := createRun(t, db, room, "first", &session)
+	if got := ended(room); got != "-" {
+		t.Errorf("open run: %s", got)
+	}
+	finishRun(t, db, first.ID, "failed", "question_expired")
+	if got := ended(room); got != "question_expired" {
+		t.Errorf("failed run: %s", got)
+	}
+	if got := ended(roomB); got != "-" {
+		t.Errorf("another room: %s", got)
+	}
+	second := createRun(t, db, room, "follow", &session)
+	finishRun(t, db, second.ID, "done", "")
+	if got := ended(room); got != "-" {
+		t.Errorf("a later completed run: %s", got)
+	}
+}
+
 func TestIgnoreRow(t *testing.T) {
 	ctx, db := t.Context(), storetest.New(t)
 	queued(t, db, room, "$1")

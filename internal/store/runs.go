@@ -205,3 +205,17 @@ func SetMediaOutcome(ctx context.Context, db DB, id, runID int64, reason string)
 		id, runID, status, nilIfEmpty(reason))
 	return tag.RowsAffected() == 1, err
 }
+
+// TurnEnded tells whether the newest run of the session in the room ended other than completed,
+// and how: a tool call that kagent still runs for such a turn may not send or upload for it (R48).
+// A session without a run in the room, or whose newest run is open or done, has not ended.
+func TurnEnded(ctx context.Context, db DB, session uuid.UUID, roomID string) (reason string, ended bool, err error) {
+	run, err := NewestRunForSession(ctx, db, session, roomID)
+	if err != nil || run == nil || run.Status != "failed" {
+		return "", false, err
+	}
+	if run.Reason == nil {
+		return "failed", true, nil
+	}
+	return *run.Reason, true, nil
+}

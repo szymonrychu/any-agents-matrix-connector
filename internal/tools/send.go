@@ -204,16 +204,10 @@ func (c *Chat) room(ctx context.Context, tx pgx.Tx, caller contract.Caller, name
 // admit checks the room against the rules for an agent and, for a session without a room, the
 // two conditions of starting a chat there. The caller holds the lock of the session.
 func (c *Chat) admit(ctx context.Context, tx pgx.Tx, caller contract.Caller, t *target) error {
-	run, err := store.NewestRunForSession(ctx, tx, caller.SessionID, t.roomID)
-	if err != nil {
+	if ending, ended, err := store.TurnEnded(ctx, tx, caller.SessionID, t.roomID); err != nil {
 		return err
-	}
-	if run != nil && run.Status == "failed" { // a turn that ended without completing may not post
-		reason := "failed"
-		if run.Reason != nil {
-			reason = *run.Reason
-		}
-		return refusal(codeTurnEnded, "the turn of this session ended ("+reason+"): nothing more can be sent for it")
+	} else if ended {
+		return refusal(codeTurnEnded, "the turn of this session ended ("+ending+"): nothing more can be sent for it")
 	}
 	reason, err := c.sp.AgentMaySend(ctx, tx, t.roomID)
 	if err != nil {

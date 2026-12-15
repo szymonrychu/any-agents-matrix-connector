@@ -200,7 +200,8 @@ func TestUpload_DescriptionTellsToCompare(t *testing.T) {
 }
 
 func TestUpload_AfterTurnEnded(t *testing.T) {
-	for _, reason := range []string{"timeout", "cancelled"} {
+	// R48: every end other than completed.
+	for _, reason := range []string{"timeout", "cancelled", "question_expired", "turn_failed", "pseudonym_disclosed"} {
 		t.Run(reason, func(t *testing.T) {
 			r := newRig(t)
 			s := r.session(roomA, true)
