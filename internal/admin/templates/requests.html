@@ -1,0 +1,47 @@
+{{define "content"}}
+{{with .Data}}
+<p>Agents can ask for a chat to be opened, a person to be invited or a message request to be accepted. Nothing happens until you approve it here.</p>
+{{if not (or .Waiting .Running .Finished)}}<p>No requests yet.</p>{{end}}
+
+<h2>Waiting for you</h2>
+{{if .Waiting}}
+<ul class="cards">
+{{range .Waiting}}
+<li class="card">
+<h3>{{.What}}</h3>
+<p class="meta">Asked by {{if .Agent}}{{.Agent}}{{else}}an agent{{end}}, {{.Created | when}}</p>
+{{if .Who}}<p class="meta">Person: {{.Who}}</p>{{end}}
+<p>{{.State}}</p>
+<form method="post" action="/matrix/requests/{{.ID}}/approve">
+<input type="hidden" name="seen" value="{{.Seen}}">
+{{if .Candidates}}
+<fieldset><legend>Who is meant?</legend>
+{{range .Candidates}}<label class="choice"><input type="radio" name="candidate" value="{{.Value}}" required> <strong>{{if .Name}}{{.Name}}{{else}}(no name){{end}}</strong> <span class="meta">{{if .UserID}}{{.UserID}}{{end}}{{if .FacebookID}} Facebook {{.FacebookID}}{{end}}</span></label>{{end}}
+</fieldset>
+{{end}}
+<button type="submit">Approve</button>
+</form>
+<form method="post" action="/matrix/requests/{{.ID}}/reject">
+<input type="hidden" name="seen" value="{{.Seen}}">
+<button type="submit" class="danger">Reject</button>
+</form>
+</li>
+{{end}}
+</ul>
+{{else}}<p>Nothing waits for you.</p>{{end}}
+
+{{if .Running}}
+<h2>Being carried out</h2>
+<ul class="cards">
+{{range .Running}}<li class="card"><h3>{{.What}}</h3><p class="meta">Asked by {{if .Agent}}{{.Agent}}{{else}}an agent{{end}}, {{.Created | when}}</p><p>{{.State}}</p>{{if .Note}}<p>{{.Note}}</p>{{end}}</li>{{end}}
+</ul>
+{{end}}
+
+{{if .Finished}}
+<h2>Finished</h2>
+<ul class="cards">
+{{range .Finished}}<li class="card {{.Class}}"><h3>{{.What}}</h3><p class="meta">Asked by {{if .Agent}}{{.Agent}}{{else}}an agent{{end}}, {{.Created | when}}</p><p><strong>{{.State}}</strong></p>{{if .Note}}<p>{{.Note}}</p>{{end}}{{if .Room}}<p class="meta">Chat: <a href="/matrix/rooms/{{.Room | pathseg}}">{{.RoomTitle}}</a></p>{{end}}</li>{{end}}
+</ul>
+{{end}}
+{{end}}
+{{end}}

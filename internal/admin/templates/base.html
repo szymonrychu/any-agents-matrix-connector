@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Title}} - Chat page</title>
+<link rel="stylesheet" href="/matrix/static/style.css">
+</head>
+<body>
+<header>
+<nav aria-label="Pages">
+<a href="/matrix/"{{if eq .Nav "rooms"}} aria-current="page"{{end}}>Chats</a>
+<a href="/matrix/requests"{{if eq .Nav "requests"}} aria-current="page"{{end}}>Requests</a>
+<a href="/matrix/rules"{{if eq .Nav "rules"}} aria-current="page"{{end}}>Rules</a>
+<a href="/matrix/people"{{if eq .Nav "people"}} aria-current="page"{{end}}>People</a>
+<a href="/matrix/messages"{{if eq .Nav "messages"}} aria-current="page"{{end}}>Messages</a>
+<a href="/matrix/settings"{{if eq .Nav "settings"}} aria-current="page"{{end}}>Settings</a>
+</nav>
+</header>
+<main>
+<h1>{{.Title}}</h1>
+{{with .Notice}}<p class="notice {{if .Good}}good{{else}}bad{{end}}" role="status">{{.Text}}</p>{{end}}
+{{template "content" .}}
+</main>
+<footer><p>Signed in as {{.Subject}}</p></footer>
+</body>
+</html>

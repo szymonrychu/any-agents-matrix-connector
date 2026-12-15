@@ -1,0 +1,46 @@
+{{define "content"}}
+<p>Rules decide who may talk to the agent. A blocking rule always wins over an allowing one. Allowing a chat is done on the chat's own page.</p>
+
+<section>
+<h2>Add a rule</h2>
+<form method="post" action="/matrix/rules">
+<label>The rule
+<select name="list"><option value="allow">lets in</option><option value="deny">blocks</option></select></label>
+<label>What it is about
+<select name="kind">
+<option value="user">a person (Matrix id, like @name:server)</option>
+<option value="facebook">a Facebook id (digits)</option>
+<option value="room">a chat (id, like !id:server)</option>
+<option value="alias">a chat address (like #name:server)</option>
+<option value="display_name">a display name (can only block)</option>
+</select></label>
+<label>Value <input name="value" required maxlength="255" autocomplete="off"></label>
+<label>Note for yourself <input name="note" maxlength="200" autocomplete="off"></label>
+<label>Text for the agent when this rule lets somebody in (optional; it may hold placeholders like {{"{{.Sender}}"}})
+<textarea name="preamble" rows="3"></textarea></label>
+<button type="submit">Add the rule</button>
+</form>
+</section>
+
+{{if .Data.NoRules}}<p>No rules yet.</p>{{end}}
+{{range .Data.Lists}}{{if .Rules}}
+<section>
+<h2>{{.Title}}</h2>
+<ul class="cards">
+{{range .Rules}}
+<li class="card">
+<p><strong>{{.Kind}}</strong>: {{.Value}}{{if .Room}} ({{.Room}}){{end}}</p>
+{{if .Note}}<p>Note: {{.Note}}</p>{{end}}
+<p class="meta">Rule #{{.ID}}, added {{.CreatedAt | when}}</p>
+<form method="post" action="/matrix/rules/{{.ID}}/preamble">
+<label>Text for the agent (may hold placeholders)
+<textarea name="preamble" rows="2">{{.Preamble}}</textarea></label>
+<button type="submit">Save the text</button>
+</form>
+<p class="apart"><a href="/matrix/rules/{{.ID}}/delete">Delete this rule...</a></p>
+</li>
+{{end}}
+</ul>
+</section>
+{{end}}{{end}}
+{{end}}
