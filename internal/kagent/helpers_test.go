@@ -54,11 +54,16 @@ func newSession(t *testing.T, c *kagent.Client) uuid.UUID {
 
 func waitFor(t *testing.T, what string, ok func() bool) {
 	t.Helper()
-	for i := 0; i < 5000; i++ {
+	waitForWithin(t, 5*time.Second, what, ok)
+}
+
+// waitForWithin is waitFor with its own limit, for a wait that real load can make slow.
+func waitForWithin(t *testing.T, limit time.Duration, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(limit); time.Now().Before(end); time.Sleep(time.Millisecond) {
 		if ok() {
 			return
 		}
-		time.Sleep(time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for %s", what)
 }

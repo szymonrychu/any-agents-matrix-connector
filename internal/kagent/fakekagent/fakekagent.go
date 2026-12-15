@@ -102,6 +102,7 @@ type Server struct {
 	drops    map[string]int
 	swallow  int
 	streams  int
+	dropped  int
 	holds    []time.Duration
 	refuse   int
 	seq      int
@@ -692,6 +693,14 @@ func (s *Server) Streams() int {
 	return s.streams
 }
 
+// DroppedStreams returns how many SubscribeToTask streams the client left while the task had not
+// ended: a client that could not read an event gives up its stream.
+func (s *Server) DroppedStreams() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.dropped
+}
+
 // subscribe streams the task: its current state, then a status update on every change, until it
 // ends or waits for an answer.
 func (s *Server) subscribe(w http.ResponseWriter, r *http.Request, id, params json.RawMessage, hitl bool) {
@@ -759,6 +768,9 @@ func (s *Server) subscribe(w http.ResponseWriter, r *http.Request, id, params js
 		select {
 		case <-changed:
 		case <-r.Context().Done():
+			s.mu.Lock()
+			s.dropped++
+			s.mu.Unlock()
 			return
 		case <-s.shutdown:
 			return
