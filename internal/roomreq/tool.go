@@ -54,13 +54,15 @@ const capWindow = time.Hour
 type tool struct {
 	p       *pgxpool.Pool
 	cfg     config.RoomRequests
+	sp      contract.SendPolicy
 	labeler *anonymize.Labeler
 }
 
 // NewTool returns the module that adds chat_room_request to the tool server. The agent needs
-// the permission may_request_rooms.
-func NewTool(p *pgxpool.Pool, cfg config.RoomRequests) contract.ToolModule {
-	return &tool{p: p, cfg: cfg, labeler: anonymize.NewLabeler(cfg.AnonymizeAdmins, cfg.FacebookID)}
+// the permission may_request_rooms. A session bound to a room files requests only while the send
+// policy allows it to act in that room and its turn has not ended (R48), as for a send.
+func NewTool(p *pgxpool.Pool, cfg config.RoomRequests, sp contract.SendPolicy) contract.ToolModule {
+	return &tool{p: p, cfg: cfg, sp: sp, labeler: anonymize.NewLabeler(cfg.AnonymizeAdmins, cfg.FacebookID)}
 }
 
 // Register adds the tool.
@@ -112,9 +114,34 @@ func (t *tool) request(ctx context.Context, in Input) (Output, error) {
 	case "status":
 		return t.status(ctx, c, in.ID)
 	case "open", "invite", "accept":
+		if err := t.mayAct(ctx, c); err != nil {
+			return Output{}, err
+		}
 		return t.create(ctx, c, in)
 	}
 	return Output{}, refuse("invalid_target", "action is open, invite, accept or status")
+}
+
+// mayAct refuses a session bound to a room whose turn there ended or that the send policy closes
+// to agents. A session without a room has nothing to be refused by.
+func (t *tool) mayAct(ctx context.Context, c contract.Caller) error {
+	b, err := store.ActiveBindingForSession(ctx, t.p, c.SessionID)
+	if err != nil || b == nil {
+		return err
+	}
+	if ending, ended, err := store.TurnEnded(ctx, t.p, c.SessionID, b.RoomID); err != nil {
+		return err
+	} else if ended {
+		return refuse("turn_ended", "the turn of this session ended (%s): nothing more can be requested for it", ending)
+	}
+	reason, err := t.sp.AgentMaySend(ctx, t.p, b.RoomID)
+	if err != nil {
+		return err
+	}
+	if reason != "" {
+		return refuse("room_not_allowed", "room: not allowed for agents")
+	}
+	return nil
 }
 
 func (t *tool) status(ctx context.Context, c contract.Caller, id string) (Output, error) {

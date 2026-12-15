@@ -201,21 +201,31 @@ func (c *Chat) room(ctx context.Context, tx pgx.Tx, caller contract.Caller, name
 	return t, nil
 }
 
-// admit checks the room against the rules for an agent and, for a session without a room, the
-// two conditions of starting a chat there. The caller holds the lock of the session.
-func (c *Chat) admit(ctx context.Context, tx pgx.Tx, caller contract.Caller, t *target) error {
-	if ending, ended, err := store.TurnEnded(ctx, tx, caller.SessionID, t.roomID); err != nil {
+// mayAct refuses a session whose turn in the room ended (R48) and a room that the send policy
+// closes to agents (deny rules, pause). Sends, reactions and writing notes all pass it.
+func (c *Chat) mayAct(ctx context.Context, tx pgx.Tx, caller contract.Caller, roomID string) error {
+	if ending, ended, err := store.TurnEnded(ctx, tx, caller.SessionID, roomID); err != nil {
 		return err
 	} else if ended {
 		return refusal(codeTurnEnded, "the turn of this session ended ("+ending+"): nothing more can be sent for it")
 	}
-	reason, err := c.sp.AgentMaySend(ctx, tx, t.roomID)
+	reason, err := c.sp.AgentMaySend(ctx, tx, roomID)
 	if err != nil {
 		return err
 	}
 	if reason != "" {
 		return fromPolicy(reason)
 	}
+	return nil
+}
+
+// admit checks the room against the rules for an agent and, for a session without a room, the
+// two conditions of starting a chat there. The caller holds the lock of the session.
+func (c *Chat) admit(ctx context.Context, tx pgx.Tx, caller contract.Caller, t *target) error {
+	if err := c.mayAct(ctx, tx, caller, t.roomID); err != nil {
+		return err
+	}
+	var err error
 	if t.settings, err = store.RoomSettingsFor(ctx, tx, t.roomID); err != nil {
 		return err
 	}

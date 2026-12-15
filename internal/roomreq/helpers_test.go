@@ -70,6 +70,17 @@ type rig struct {
 	cfg    config.RoomRequests
 	tool   *tool
 	worker *Worker
+	policy *fakePolicy
+}
+
+// fakePolicy refuses the rooms in deny, as a deny rule does.
+type fakePolicy struct{ deny map[string]bool }
+
+func (p *fakePolicy) AgentMaySend(_ context.Context, _ store.DB, roomID string) (string, error) {
+	if p.deny[roomID] {
+		return "denied: room", nil
+	}
+	return "", nil
 }
 
 func identity() config.Identity {
@@ -96,7 +107,8 @@ func newRig(t *testing.T) *rig {
 		t: t, p: storetest.New(t), syn: syn, br: br, m: &spyMatrix{Matrix: mc},
 		cfg: config.RoomRequests{Identity: identity(), PerHour: 10, OwnerRoom: ownerRoom, PagePublicURL: pageURL},
 	}
-	r.tool = NewTool(r.p, r.cfg).(*tool)
+	r.policy = &fakePolicy{deny: map[string]bool{}}
+	r.tool = NewTool(r.p, r.cfg, r.policy).(*tool)
 	r.worker = r.newWorker()
 	return r
 }

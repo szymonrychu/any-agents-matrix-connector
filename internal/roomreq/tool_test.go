@@ -262,6 +262,35 @@ func TestRequest_CandidatesAreHiddenInAnAnonymizedRoom(t *testing.T) {
 	}
 }
 
+// A session bound to a room files no request when the room is denied to agents or its turn ended
+// (R48); a session without a room is not held back by either.
+func TestRequest_FollowsSendRules(t *testing.T) {
+	r := newRig(t)
+	r.permit(agentName)
+	r.room("!home:example.com", "dm", "join", false)
+	session := uuid.New()
+	r.exec("INSERT INTO bindings (room_id, session_id, agent, origin, run_id) VALUES ('!home:example.com', $1, $2, 'inbound', 1)", session, agentName)
+	ask := func() error {
+		_, err := r.tool.request(caller(agentName, session), Input{Action: "open", Target: "111"})
+		return err
+	}
+	if err := ask(); err != nil {
+		t.Fatalf("allowed session: %v", err)
+	}
+	r.policy.deny["!home:example.com"] = true
+	wantCode(t, ask(), "room_not_allowed")
+	delete(r.policy.deny, "!home:example.com")
+	r.exec("INSERT INTO runs (room_id, agent, kind, status, reason, session_id, finished_at) VALUES ('!home:example.com', $1, 'first', 'failed', 'timeout', $2, now())", agentName, session)
+	wantCode(t, ask(), "turn_ended")
+	if n := r.requestCount(); n != 1 {
+		t.Errorf("%d requests stored, want only the first", n)
+	}
+	r.policy.deny["!home:example.com"] = true
+	if _, err := r.ask(Input{Action: "open", Target: "222"}); err != nil {
+		t.Errorf("a session without a room: %v", err)
+	}
+}
+
 func TestRequest_Accept(t *testing.T) {
 	r := newRig(t)
 	r.permit(agentName)

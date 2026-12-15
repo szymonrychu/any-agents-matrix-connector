@@ -145,7 +145,7 @@ func start(ctx context.Context, cfg config.Config, g *group, m *metrics.Metrics,
 	engine := turns.New(pool, kc, mx, cfg.Turns, cfg.Policy.DefaultPolicy, inbox, wake, m)
 	fs := files.New(pool, mx, cfg.Files)
 	toolHandler := tools.NewServer(kagent.NewAuthenticator(kc, cfg.Tools.Audience),
-		tools.NewChat(pool, cfg.Tools, intake, fs, wake), fs, history.NewTool(pool, cfg.History), roomreq.NewTool(pool, cfg.RoomRequests))
+		tools.NewChat(pool, cfg.Tools, intake, fs, wake), fs, history.NewTool(pool, cfg.History), roomreq.NewTool(pool, cfg.RoomRequests, intake))
 	page, err := admin.New(pool, kc, cfg.Page)
 	if err != nil {
 		return err

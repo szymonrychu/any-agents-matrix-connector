@@ -241,3 +241,27 @@ func TestNotes_Validation(t *testing.T) {
 		t.Error("an invalid call stored notes")
 	}
 }
+
+// Writing notes follows the rules of sending: a denied room and an ended turn (R48) refuse it,
+// reading stays open.
+func TestNotes_UpdateFollowsSendRules(t *testing.T) {
+	w, token := notesWorld(t)
+	session := w.auth.callers[token].SessionID
+	w.policy.deny[roomA] = true
+	refused(t, put(w, token, "requests", "x", 0), "room_not_allowed")
+	if a := w.call(token, "chat_notes_get", nil); a.IsError {
+		t.Errorf("reading refused: %+v", a)
+	}
+	w.policy.mu.Lock()
+	delete(w.policy.deny, roomA)
+	w.policy.mu.Unlock()
+	w.run(roomA, session, "failed", "timeout")
+	refused(t, put(w, token, "requests", "x", 0), "turn_ended")
+	if w.count("room_note_sections") != 0 {
+		t.Errorf("%d sections written", w.count("room_note_sections"))
+	}
+	w.run(roomA, session, "done", "")
+	if a := put(w, token, "requests", "x", 0); a.IsError {
+		t.Errorf("after a completed run: %+v", a)
+	}
+}
