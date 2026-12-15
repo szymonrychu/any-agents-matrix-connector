@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+## v0.1.1 - 2026-12-15
+
+### Fixed
+
+- `room pause --wait` also waits for pending agent posts, not only for the answers in progress.
+- Logs carry the error kind only, never the error text, at the places where it could hold message content.
+- `chat_rooms` leaves the bridge bots out of a hidden room's name, as the prompt does.
+- `chat_room_request` offers pseudonym candidates in hidden rooms and gives one refusal for unusable room ids.
+- A new run without a task yet ends the turn of the run before it, so a stale task no longer holds the room.
+- `chat_notes_update` and room requests follow the same ended-turn rule and the send policy as the other chat tools.
+- `room take-over` clears the media columns together with the body and the raw event.
+- The chart sets `terminationGracePeriodSeconds`, and the render check covers it.
+- `room import` exits 2 on invalid input.
+- The hygiene check reads a local list of forbidden words, and the tests no longer hold real names.
+
 ## v0.1.0 - 2026-12-15
 
 First working release: the connector as one service.
