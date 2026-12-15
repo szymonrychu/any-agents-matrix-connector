@@ -26,7 +26,7 @@ Metrics (besides the Go and process ones): `kmc_sync_last_success_timestamp_seco
 Image: `ghcr.io/szymonrychu/kagent-matrix-connector:<version>`.
 Chart: `oci://ghcr.io/szymonrychu/charts/kagent-matrix-connector`.
 
-    helm install connector oci://ghcr.io/szymonrychu/charts/kagent-matrix-connector --version 0.1.0 -f values.yaml
+    helm install connector oci://ghcr.io/szymonrychu/charts/kagent-matrix-connector --version 0.1.2 -f values.yaml
 
 with the required values (the chart refuses to render without them, and refuses settings it does not know):
 
