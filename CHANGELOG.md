@@ -11,6 +11,7 @@
 - Client of kagent: turns over A2A, sessions, agents and the identity lookup of tool calls over gRPC, with a fake controller for tests.
 - Prompt texts and rendering, splitting of long messages, and conversion of photos and files (JPEG, PNG, GIF, WebP, HEIC) with size limits checked before decoding and metadata removal.
 - Access rules (deny beats allow, display names only deny), mention and alias detection, paused rooms, the send policy for agents, hidden names with pseudonym checks, and the storage of rules, room settings and agent permissions.
+- Chat tools for agents (`chat_send`, `chat_react`, `chat_rooms`, `chat_notes_get`, `chat_notes_update`) on a stateless MCP server, and the outbox that posts every message once, in order per room, also after a crash or a lost answer.
 
 ## v0.0.1 - 2026-12-14
 
