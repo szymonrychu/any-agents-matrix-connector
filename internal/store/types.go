@@ -48,7 +48,6 @@ type Room struct {
 	MessageRequest bool
 	Membership     string
 	Inviter        *string
-	InviteName     *string // the inviter's claim, only while Membership is invite
 	MemberCount    int
 	DiscoveredAt   time.Time
 	JoinedAt       *time.Time
@@ -334,4 +333,10 @@ type RoomNoteSection struct {
 	Version   int
 	UpdatedAt time.Time
 	UpdatedBy *string
+}
+
+// RoomInvite is a row of room_invites: what the inviter calls a room the bot is invited to.
+type RoomInvite struct {
+	RoomID string
+	Name   string
 }

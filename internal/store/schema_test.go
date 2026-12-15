@@ -36,8 +36,9 @@ var schema = map[string][]string{
 		"room_id text", "kind text null", "name text null", "alias text null", "encrypted boolean =false",
 		"message_request boolean =false", "membership text", "inviter text null", "member_count integer =0",
 		"discovered_at timestamptz =now()", "joined_at timestamptz null", "last_event_at timestamptz null",
-		"updated_at timestamptz =now()", "invite_name text null",
+		"updated_at timestamptz =now()",
 	},
+	"room_invites": {"room_id text", "name text"},
 	"users": {
 		"user_id text", "display_name text null", "facebook_id text null", "first_seen_at timestamptz =now()",
 		"last_seen_at timestamptz =now()",
@@ -509,6 +510,7 @@ func TestTypes_MatchTables(t *testing.T) {
 	}{
 		"sync_state":         {"", row[store.SyncState]("sync_state")},
 		"rooms":              {"INSERT INTO rooms (room_id, membership) VALUES ('!r', 'join')", row[store.Room]("rooms")},
+		"room_invites":       {"INSERT INTO room_invites (room_id, name) VALUES ('!r', 'n')", row[store.RoomInvite]("room_invites")},
 		"users":              {"INSERT INTO users (user_id) VALUES ('@u')", row[store.User]("users")},
 		"room_members":       {"INSERT INTO room_members (room_id, user_id, membership) VALUES ('!r', '@u', 'join')", row[store.RoomMember]("room_members")},
 		"access_rules":       {"INSERT INTO access_rules (list, kind, value) VALUES ('deny', 'user', 'a')", row[store.AccessRule]("access_rules")},
@@ -551,8 +553,8 @@ func TestTypes_MatchTables(t *testing.T) {
 	}
 }
 
-// The upgrade from the v0.1.1 schema keeps the rows that are there.
-func TestMigrate_InviteNameOnRowsOfTheOldSchema(t *testing.T) {
+// The upgrade from the v0.1.1 schema keeps the rows that are there and leaves rooms as it was.
+func TestMigrate_InviteTableOnRowsOfTheOldSchema(t *testing.T) {
 	ctx, url := t.Context(), storetest.EmptyURL(t)
 	if err := store.Migrate(ctx, url); err != nil {
 		t.Fatal(err)
@@ -562,17 +564,22 @@ func TestMigrate_InviteNameOnRowsOfTheOldSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	exec(t, db, "ALTER TABLE rooms DROP COLUMN invite_name")
+	exec(t, db, "DROP TABLE room_invites")
 	exec(t, db, "DELETE FROM goose_db_version WHERE version_id = 2")
 	exec(t, db, "INSERT INTO rooms (room_id, name, membership, inviter) VALUES ('!a', 'Kept', 'invite', '@x:example.com'), ('!b', NULL, 'join', NULL)")
 	if err := store.Migrate(ctx, url); err != nil {
 		t.Fatal(err)
 	}
-	if got := scalar[int](t, db, "SELECT count(*) FROM rooms WHERE invite_name IS NULL"); got != 2 {
-		t.Errorf("%d rooms with no claim, want 2", got)
+	if got := scalar[int](t, db, "SELECT count(*) FROM room_invites"); got != 0 {
+		t.Errorf("%d claims, want 0", got)
 	}
 	if got := scalar[string](t, db, "SELECT name FROM rooms WHERE room_id = '!a'"); got != "Kept" {
 		t.Errorf("name = %q", got)
+	}
+	exec(t, db, "INSERT INTO room_invites (room_id, name) VALUES ('!a', 'Claim')")
+	exec(t, db, "DELETE FROM rooms WHERE room_id = '!a'")
+	if got := scalar[int](t, db, "SELECT count(*) FROM room_invites"); got != 0 {
+		t.Errorf("claim stays after its room is deleted: %d", got)
 	}
 }
 

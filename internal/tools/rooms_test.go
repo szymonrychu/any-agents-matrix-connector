@@ -150,7 +150,10 @@ func TestRooms_NeverShowTheInvitersName(t *testing.T) {
 	w := newWorld(t)
 	w.session("a")
 	open(w, roomA)
-	if _, err := w.pool.Exec(t.Context(), "UPDATE rooms SET membership = 'invite', name = NULL, invite_name = 'Claimed name' WHERE room_id = $1", roomA); err != nil {
+	if _, err := w.pool.Exec(t.Context(), "UPDATE rooms SET membership = 'invite', name = NULL WHERE room_id = $1", roomA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.pool.Exec(t.Context(), "INSERT INTO room_invites (room_id, name) VALUES ($1, 'Claimed name')", roomA); err != nil {
 		t.Fatal(err)
 	}
 	a := w.call("a", "chat_rooms", nil)

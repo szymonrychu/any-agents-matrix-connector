@@ -27,7 +27,7 @@ type RoomUpsert struct {
 	Inviter    string
 	Info       *RoomInfo
 	// InviteName is the inviter's name for the room, from the invite's stripped state. It is stored only
-	// for an invite, cleaned by CleanInviteName, and never in rooms.name.
+	// for an invite, cleaned by CleanInviteName, in room_invites and never in rooms.name.
 	InviteName string
 	At         time.Time
 }
@@ -43,9 +43,8 @@ func UpsertRoom(ctx context.Context, db DB, r RoomUpsert) error {
 	}
 	_, err := db.Exec(ctx, `
 		INSERT INTO rooms (room_id, membership, inviter, kind, name, alias, encrypted, message_request,
-		                   member_count, discovered_at, updated_at, invite_name)
-		VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, false), COALESCE($8, false), COALESCE($9, 0), $10, $10,
-		        CASE WHEN $2 = 'invite' THEN $12::text END)
+		                   member_count, discovered_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, COALESCE($7, false), COALESCE($8, false), COALESCE($9, 0), $10, $10)
 		ON CONFLICT (room_id) DO UPDATE SET
 			membership = EXCLUDED.membership,
 			inviter = COALESCE(EXCLUDED.inviter, rooms.inviter),
@@ -55,11 +54,35 @@ func UpsertRoom(ctx context.Context, db DB, r RoomUpsert) error {
 			encrypted = COALESCE($7, rooms.encrypted),
 			message_request = COALESCE($8, rooms.message_request),
 			member_count = COALESCE($9, rooms.member_count),
-			invite_name = EXCLUDED.invite_name,
 			updated_at = EXCLUDED.updated_at`,
-		r.RoomID, r.Membership, nilIfEmpty(r.Inviter), kind, name, alias, encrypted, request, members, r.At, r.Info != nil,
-		nilIfEmpty(CleanInviteName(r.InviteName)))
+		r.RoomID, r.Membership, nilIfEmpty(r.Inviter), kind, name, alias, encrypted, request, members, r.At, r.Info != nil)
+	if err != nil {
+		return err
+	}
+	return setInviteName(ctx, db, r.RoomID, r.Membership, r.InviteName)
+}
+
+// setInviteName stores the cleaned name of an invite in room_invites, and deletes the row for a join,
+// a leave and an invite without a usable name.
+func setInviteName(ctx context.Context, db DB, roomID, membership, name string) error {
+	if name = CleanInviteName(name); membership == "invite" && name != "" {
+		_, err := db.Exec(ctx, "INSERT INTO room_invites (room_id, name) VALUES ($1, $2) ON CONFLICT (room_id) DO UPDATE SET name = EXCLUDED.name", roomID, name)
+		return err
+	}
+	_, err := db.Exec(ctx, "DELETE FROM room_invites WHERE room_id = $1", roomID)
 	return err
+}
+
+// InviteNames returns the cleaned names that inviters gave rooms the bot is invited to, by room id.
+func InviteNames(ctx context.Context, db DB) (map[string]string, error) {
+	rows, err := db.Query(ctx, "SELECT room_id, name FROM room_invites")
+	if err != nil {
+		return nil, err
+	}
+	var id, name string
+	out := map[string]string{}
+	_, err = pgx.ForEachRow(rows, []any{&id, &name}, func() error { out[id] = name; return nil })
+	return out, err
 }
 
 func nilIfEmpty(s string) *string {
@@ -71,7 +94,11 @@ func nilIfEmpty(s string) *string {
 
 // SetMembership changes the bot's membership of a room.
 func SetMembership(ctx context.Context, db DB, roomID, membership string, at time.Time) error {
-	_, err := db.Exec(ctx, "UPDATE rooms SET membership = $1, invite_name = CASE WHEN $1::text = 'invite' THEN invite_name END, updated_at = $2 WHERE room_id = $3", membership, at, roomID)
+	_, err := db.Exec(ctx, "UPDATE rooms SET membership = $1, updated_at = $2 WHERE room_id = $3", membership, at, roomID)
+	if err != nil || membership == "invite" {
+		return err
+	}
+	_, err = db.Exec(ctx, "DELETE FROM room_invites WHERE room_id = $1", roomID)
 	return err
 }
 
