@@ -606,6 +606,8 @@ func TestFollow_BigEventOnStream(t *testing.T) {
 	})
 	session := newSession(t, c)
 	task, _ := c.Send(t.Context(), agent, session, "m-1", "hello")
+	// The text must be in the task before the stream starts, or the first event is a small one.
+	waitFor(t, "the text", func() bool { return len(srv.Turns(session)[0].Output()) == 9<<20 })
 	done := make(chan contract.Task, 1)
 	go func() {
 		got, err := c.Follow(t.Context(), agent, task.SessionID, task.ID, "")
@@ -614,8 +616,15 @@ func TestFollow_BigEventOnStream(t *testing.T) {
 		}
 		done <- got
 	}()
-	waitFor(t, "the stream", func() bool { return calls(srv, "SubscribeToTask") > 0 })
-	time.Sleep(200 * time.Millisecond)
+	waitFor(t, "the stream", func() bool { return srv.Streams() > 0 }) // the 9 MB event is on the wire
+	// A reader that cannot take the event gives up the stream at once, and the cancel would then be
+	// found by polling. The wait only makes a false pass unlikely; load can never fail the test.
+	for i := 0; i < 500 && srv.DroppedStreams() == 0; i++ {
+		time.Sleep(time.Millisecond)
+	}
+	if srv.DroppedStreams() > 0 {
+		t.Fatal("Follow left the stream with the 9 MB event on it")
+	}
 	if err := c.Cancel(t.Context(), agent, task.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -625,7 +634,7 @@ func TestFollow_BigEventOnStream(t *testing.T) {
 		if got.State != contract.TaskCanceled {
 			t.Fatalf("Follow = %+v", got)
 		}
-	case <-time.After(5 * time.Second):
+	case <-time.After(60 * time.Second): // far above any load; only a stream that is never read gets here
 		t.Fatal("Follow did not read the stream with a 9 MB event")
 	}
 }
