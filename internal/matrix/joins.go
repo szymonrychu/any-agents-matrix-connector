@@ -10,10 +10,16 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
-// joinInvites joins every invite the intake approves. A join that fails stays an invite and is
+// joinInvites joins every invite the intake approves and every invite to a room the bot opened
+// itself for an approved room request (as OLD, a deny rule does not stop the second kind: the
+// owner approved that chat). A join that fails stays an invite and is
 // tried again after the next sync. Only a refused token ends the call with an error.
 func (s *Syncer) joinInvites(ctx context.Context) error {
 	rooms, err := store.ListRooms(ctx, s.p)
+	if err != nil {
+		return err
+	}
+	own, err := store.JoinableRoomIDs(ctx, s.p)
 	if err != nil {
 		return err
 	}
@@ -21,9 +27,11 @@ func (s *Syncer) joinInvites(ctx context.Context) error {
 		if r.Membership != membershipInvite {
 			continue
 		}
-		ok, err := s.in.MayJoin(ctx, s.p, r)
-		if err != nil {
-			return err
+		ok := own[r.RoomID]
+		if !ok {
+			if ok, err = s.in.MayJoin(ctx, s.p, r); err != nil {
+				return err
+			}
 		}
 		if !ok {
 			continue

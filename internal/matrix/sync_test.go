@@ -742,3 +742,25 @@ func TestSync_ForeignPostCountedAfterCommit(t *testing.T) {
 		t.Errorf("foreign = %d, want 1", r.met.foreign)
 	}
 }
+
+// An invite to a room the bot opened for an approved request is joined without an allow rule;
+// a request that is rejected, failed or not yet decided does not make its room joinable.
+func TestSync_InviteToOwnRoomIsJoined(t *testing.T) {
+	for _, c := range []struct {
+		status string
+		joined bool
+	}{{"done", true}, {"working", true}, {"rejected", false}, {"failed", false}, {"confirmed", false}, {"", false}} {
+		r := newRig(t)
+		if c.status != "" {
+			if _, err := r.db.Exec(t.Context(), "INSERT INTO room_requests (action, status, target_kind, target, room_id) VALUES ('open', $1, 'facebook', '100', $2)", c.status, roomA); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r.f.AddRoom(roomA, nil, map[string]string{alice: "Alice"})
+		r.f.Invite(roomA, alice) // the invite arrives after the request
+		r.once()
+		if got := r.f.Membership(roomA, bot) == "join"; got != c.joined {
+			t.Errorf("request %q: joined = %v, want %v", c.status, got, c.joined)
+		}
+	}
+}

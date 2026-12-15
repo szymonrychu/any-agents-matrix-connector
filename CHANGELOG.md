@@ -4,6 +4,7 @@
 
 ### Added
 
+- Room requests: the tool `chat_room_request` (open, invite, accept, status) stores what an agent asks for, the owner decides (`roomreq.Decide`), and the worker carries out only decided requests through the Messenger bridge client and Matrix; the accept event goes through the outbox, and a room is never made twice.
 - Matrix client and sync loop: one /sync response is stored with its position in one transaction (a message is stored once, also across a crash), limited timelines are backfilled, own posts from another device are counted, and media goes through the authenticated endpoints.
 - `kagent-matrix-connector migrate` creates the database schema; it needs `DATABASE_URL` only.
 - Settings of all components with checks; a missing or wrong one ends the process with exit code 78.
