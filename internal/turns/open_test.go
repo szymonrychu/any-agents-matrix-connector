@@ -7,8 +7,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/szymonrychu/kagent-matrix-connector/internal/anonymize"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent/fakekagent"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/prompt"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
@@ -415,4 +420,56 @@ func TestBatch_HasAnUpperBound(t *testing.T) {
 			t.Errorf("message %.10s", s)
 		}
 	}
+}
+
+// R49: the claim decides like the sync, with the default policy. A message that only an allow rule
+// let in is refused when that rule is gone.
+func TestClaim_DeletedAllowRule(t *testing.T) {
+	r := newRig(t)
+	r.policy = "deny"
+	rule, err := store.AddRule(t.Context(), r.db, store.AccessRule{List: "allow", Kind: "user", Value: alice})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.message(roomA, "let in by the rule")
+	if _, err := store.DeleteRule(t.Context(), r.db, rule.ID); err != nil {
+		t.Fatal(err)
+	}
+	r.start()
+	r.untilStates(roomA, "let in by the rule: ignored not_allowed")
+	r.pass(10 * time.Second)
+	if n := len(r.runs(roomA)); n != 0 {
+		t.Errorf("%d runs", n)
+	}
+}
+
+// R49: a deny rule by display name decides on the name the sync knows now (users), not the one
+// stored with the message, and the claim and the sync come to the same decision.
+func TestClaim_DisplayNameRuleLikeTheSync(t *testing.T) {
+	r := newRig(t)
+	r.message(roomA, "before the new name") // stored as from "Alice A"
+	r.exec("UPDATE users SET display_name = 'Mallory' WHERE user_id = $1", alice)
+	if _, err := store.AddRule(t.Context(), r.db, store.AccessRule{List: "deny", Kind: "display_name", Value: "Mallory"}); err != nil {
+		t.Fatal(err)
+	}
+	intake := policy.NewIntake(config.Policy{
+		Identity: r.cfg.Identity, RoomPolicy: config.RoomPolicy{DefaultPolicy: r.policy, GroupTrigger: "all"},
+		MaxQueuedPerRoom: 20, MediaMentionWindow: time.Minute,
+	})
+	var verdict contract.Verdict
+	err := store.InTx(t.Context(), r.db, func(tx pgx.Tx) error {
+		room, err := store.RoomByID(t.Context(), tx, roomA)
+		if err == nil {
+			verdict, err = intake.Decide(t.Context(), tx, room, store.Message{EventID: "$sync", RoomID: roomA, Sender: alice, Body: "now", At: t0})
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verdict.Status != "ignored" || verdict.Reason != "denied: display_name" {
+		t.Fatalf("the sync decides %+v", verdict)
+	}
+	r.start()
+	r.untilStates(roomA, "before the new name: ignored "+verdict.Reason)
 }

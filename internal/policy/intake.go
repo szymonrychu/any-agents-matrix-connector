@@ -54,11 +54,31 @@ var (
 func NewIntake(cfg config.Policy) *Intake { return &Intake{cfg: cfg, now: time.Now} }
 
 func (i *Intake) subject(room store.Room, sender, senderName string) Subject {
+	return subjectOf(i.cfg.Identity, room, sender, senderName)
+}
+
+func subjectOf(id config.Identity, room store.Room, sender, senderName string) Subject {
 	s := Subject{RoomID: room.RoomID, RoomKind: deref(room.Kind), RoomAlias: deref(room.Alias), Encrypted: room.Encrypted}
 	if sender != "" {
-		s.SenderID, s.SenderName, s.SenderFacebookID = sender, senderName, i.cfg.FacebookID(sender)
+		s.SenderID, s.SenderName, s.SenderFacebookID = sender, senderName, id.FacebookID(sender)
 	}
 	return s
+}
+
+// Access decides by the access rules whether a message of sender gets into the room: the room,
+// the sender with the display name stored in users now, the rules and the default policy. The sync
+// decides with it when a message comes, and the turn engine again when it takes the message.
+func Access(ctx context.Context, db store.DB, id config.Identity, defaultPolicy string, room store.Room, sender string) (Decision, error) {
+	rules, err := rulesOf(ctx, db)
+	if err != nil {
+		return Decision{}, err
+	}
+	var name string
+	err = db.QueryRow(ctx, "SELECT COALESCE(display_name, '') FROM users WHERE user_id = $1", sender).Scan(&name)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return Decision{}, err
+	}
+	return Evaluate(subjectOf(id, room, sender, name), rules, defaultPolicy), nil
 }
 
 func deref(s *string) string {
@@ -86,22 +106,16 @@ func ignored(reason string, id int64, mentioned bool) contract.Verdict {
 // media of the window before it. On an error the verdict is ignored and nobody gets in.
 func (i *Intake) Decide(ctx context.Context, tx pgx.Tx, room store.Room, m contract.Message) (contract.Verdict, error) {
 	fail := func(err error) (contract.Verdict, error) { return ignored(ReasonError, 0, false), err }
-	rules, err := rulesOf(ctx, tx)
-	if err != nil {
-		return fail(err)
-	}
 	settings, err := store.RoomSettingsFor(ctx, tx, room.RoomID)
 	if err != nil {
 		return fail(err)
 	}
-	var name string
-	err = tx.QueryRow(ctx, "SELECT COALESCE(display_name, '') FROM users WHERE user_id = $1", m.Sender).Scan(&name)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	d, err := Access(ctx, tx, i.cfg.Identity, i.cfg.DefaultPolicy, room, m.Sender)
+	if err != nil {
 		return fail(err)
 	}
 	mentioned := MentionsSelf(m, i.cfg.SelfIDs(), settings.AgentAliases)
 
-	d := Evaluate(i.subject(room, m.Sender, name), rules, i.cfg.DefaultPolicy)
 	switch {
 	case !d.Allowed:
 		return ignored(d.Reason, d.RuleID, mentioned), nil

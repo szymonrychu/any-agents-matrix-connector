@@ -283,6 +283,7 @@ type rig struct {
 	tm            *turnMetrics
 	log           *syncBuffer
 	cfg           config.Turns
+	policy        string // the default policy of the access rules
 	inbox, outbox contract.Wake
 	noOutbox      bool // the questions stay unposted
 	noTime        bool // until does not move the clock
@@ -303,7 +304,7 @@ func newRig(t *testing.T) *rig {
 	t.Cleanup(func() { _ = k.Close() })
 	r := &rig{
 		t: t, db: storetest.New(t), srv: srv, clk: clk, k: &probe{Kagent: k}, m: &fakeMatrix{typing: map[string]bool{}},
-		tm: &turnMetrics{}, log: &syncBuffer{}, inbox: contract.NewWake(), outbox: contract.NewWake(),
+		tm: &turnMetrics{}, log: &syncBuffer{}, inbox: contract.NewWake(), outbox: contract.NewWake(), policy: "allow",
 		cfg: config.Turns{
 			Identity:        config.Identity{UserID: bot, PuppetPattern: regexp.MustCompile(`^@facebook_(?P<id>[0-9]+):`)},
 			InboundLimits:   config.InboundLimits{InboundMaxBytes: 1000, InboundImageMaxEdge: 2576, InboundImageMaxPixels: 16000000, InboundAttachMaxBytes: 1000},
@@ -322,7 +323,7 @@ func newRig(t *testing.T) *rig {
 func (r *rig) start() {
 	r.t.Helper()
 	r.stop()
-	e := New(r.db, r.k, r.m, r.cfg, r.inbox, r.outbox, r.tm)
+	e := New(r.db, r.k, r.m, r.cfg, r.policy, r.inbox, r.outbox, r.tm)
 	e.clk = testClock{r.clk}
 	e.log = slog.New(slog.NewTextHandler(r.log, nil))
 	ctx, cancel := context.WithCancel(context.Background())

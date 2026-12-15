@@ -208,8 +208,12 @@ func (c *Chat) admit(ctx context.Context, tx pgx.Tx, caller contract.Caller, t *
 	if err != nil {
 		return err
 	}
-	if run != nil && run.Reason != nil && (*run.Reason == "timeout" || *run.Reason == "cancelled") && run.Status != "starting" && run.Status != "running" && run.Status != "waiting" {
-		return refusal(codeTurnEnded, "the turn of this session ended ("+*run.Reason+"): nothing more can be sent for it")
+	if run != nil && run.Status == "failed" { // a turn that ended without completing may not post
+		reason := "failed"
+		if run.Reason != nil {
+			reason = *run.Reason
+		}
+		return refusal(codeTurnEnded, "the turn of this session ended ("+reason+"): nothing more can be sent for it")
 	}
 	reason, err := c.sp.AgentMaySend(ctx, tx, t.roomID)
 	if err != nil {

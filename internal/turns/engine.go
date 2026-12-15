@@ -52,6 +52,7 @@ type Engine struct {
 	k             contract.Kagent
 	m             contract.Matrix
 	cfg           config.Turns
+	defaultPolicy string // MATRIX_DEFAULT_POLICY, for the access rules at claim
 	inbox, outbox contract.Wake
 	tm            contract.TurnMetrics
 	labels        *anonymize.Labeler
@@ -63,11 +64,13 @@ type Engine struct {
 	rooms map[string]contract.Wake // the rooms with a goroutine, and how to wake it
 }
 
-// New makes the engine. inbox rings when the sync stored messages; the engine rings outbox when it
-// has queued a post. It uses m for typing notices and read receipts only.
-func New(p *pgxpool.Pool, k contract.Kagent, m contract.Matrix, cfg config.Turns, inbox, outbox contract.Wake, tm contract.TurnMetrics) *Engine {
+// New makes the engine. defaultPolicy is MATRIX_DEFAULT_POLICY (config.Policy.DefaultPolicy): a
+// message is judged by the access rules again when a run takes it, as the sync judged it. inbox
+// rings when the sync stored messages; the engine rings outbox when it has queued a post. It uses
+// m for typing notices and read receipts only.
+func New(p *pgxpool.Pool, k contract.Kagent, m contract.Matrix, cfg config.Turns, defaultPolicy string, inbox, outbox contract.Wake, tm contract.TurnMetrics) *Engine {
 	return &Engine{
-		p: p, k: k, m: m, cfg: cfg, inbox: inbox, outbox: outbox, tm: tm,
+		p: p, k: k, m: m, cfg: cfg, defaultPolicy: defaultPolicy, inbox: inbox, outbox: outbox, tm: tm,
 		labels: anonymize.NewLabeler(cfg.AnonymizeAdmins, cfg.FacebookID),
 		clk:    realClock{}, log: slog.Default(),
 		ended: contract.NewWake(), rooms: map[string]contract.Wake{},

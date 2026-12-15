@@ -167,32 +167,24 @@ func (e *Engine) openLocked(ctx context.Context, tx pgx.Tx, roomID string, b *st
 	return true, nil
 }
 
-// recheck judges the new messages of a room by the access rules once more: a rule added after a
-// message was stored wins. A message that was stored as new was let in, so only a refusal can
-// change; the default is not needed for that. It returns how many messages are left.
+// recheck judges the new messages of a room by the access rules once more, exactly as the sync
+// does: a rule added or removed after a message was stored wins. It returns how many are left.
 func (e *Engine) recheck(ctx context.Context, tx pgx.Tx, roomID string) (int, error) {
 	rows, err := store.NewRows(ctx, tx, roomID)
 	if err != nil || len(rows) == 0 {
 		return 0, err
 	}
-	stored, err := store.Rules(ctx, tx)
-	if err != nil {
-		return 0, err
-	}
-	rules := make([]policy.Rule, len(stored))
-	for i, r := range stored {
-		rules[i] = policy.Rule{ID: r.ID, List: r.List, Kind: r.Kind, Value: r.Value}
-	}
 	room, err := store.RoomByID(ctx, tx, roomID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return 0, err
 	}
+	room.RoomID = roomID
 	left := 0
 	for _, r := range rows {
-		d := policy.Evaluate(policy.Subject{
-			RoomID: roomID, RoomKind: deref(room.Kind), RoomAlias: deref(room.Alias), Encrypted: room.Encrypted,
-			SenderID: r.Sender, SenderName: deref(r.SenderName), SenderFacebookID: e.cfg.FacebookID(r.Sender),
-		}, rules, "allow")
+		d, err := policy.Access(ctx, tx, e.cfg.Identity, e.defaultPolicy, room, r.Sender)
+		if err != nil {
+			return 0, err
+		}
 		if d.Allowed {
 			left++
 			continue
