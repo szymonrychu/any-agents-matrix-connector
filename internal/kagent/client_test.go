@@ -607,7 +607,7 @@ func TestFollow_BigEventOnStream(t *testing.T) {
 	session := newSession(t, c)
 	task, _ := c.Send(t.Context(), agent, session, "m-1", "hello")
 	// The text must be in the task before the stream starts, or the first event is a small one.
-	waitFor(t, "the text", func() bool { return len(srv.Turns(session)[0].Output()) == 9<<20 })
+	waitForWithin(t, time.Minute, "the text", func() bool { return len(srv.Turns(session)[0].Output()) == 9<<20 })
 	done := make(chan contract.Task, 1)
 	go func() {
 		got, err := c.Follow(t.Context(), agent, task.SessionID, task.ID, "")
@@ -616,7 +616,7 @@ func TestFollow_BigEventOnStream(t *testing.T) {
 		}
 		done <- got
 	}()
-	waitFor(t, "the stream", func() bool { return srv.Streams() > 0 }) // the 9 MB event is on the wire
+	waitForWithin(t, time.Minute, "the stream", func() bool { return srv.Streams() > 0 }) // the 9 MB event is on the wire
 	// A reader that cannot take the event gives up the stream at once, and the cancel would then be
 	// found by polling. The wait only makes a false pass unlikely; load can never fail the test.
 	for i := 0; i < 500 && srv.DroppedStreams() == 0; i++ {
