@@ -175,7 +175,9 @@ func TestRetention_LogsErrorKindOnly(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	cancel()
-	<-done
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 	got := buf.String()
 	if !strings.Contains(got, "sqlstate 42P01") || strings.Contains(got, "attachment_fetches") {
 		t.Errorf("log = %q, want the SQLSTATE and not the text of the error", got)
