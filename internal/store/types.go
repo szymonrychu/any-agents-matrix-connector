@@ -334,3 +334,9 @@ type RoomNoteSection struct {
 	UpdatedAt time.Time
 	UpdatedBy *string
 }
+
+// RoomInvite is a row of room_invites: what the inviter calls a room the bot is invited to.
+type RoomInvite struct {
+	RoomID string
+	Name   string
+}

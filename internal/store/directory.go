@@ -3,7 +3,10 @@ package store
 import (
 	"context"
 	"slices"
+	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -23,6 +26,9 @@ type RoomUpsert struct {
 	Membership string
 	Inviter    string
 	Info       *RoomInfo
+	// InviteName is the inviter's name for the room, from the invite's stripped state. It is stored only
+	// for an invite, cleaned by CleanInviteName, in room_invites and never in rooms.name.
+	InviteName string
 	At         time.Time
 }
 
@@ -50,7 +56,33 @@ func UpsertRoom(ctx context.Context, db DB, r RoomUpsert) error {
 			member_count = COALESCE($9, rooms.member_count),
 			updated_at = EXCLUDED.updated_at`,
 		r.RoomID, r.Membership, nilIfEmpty(r.Inviter), kind, name, alias, encrypted, request, members, r.At, r.Info != nil)
+	if err != nil {
+		return err
+	}
+	return setInviteName(ctx, db, r.RoomID, r.Membership, r.InviteName)
+}
+
+// setInviteName stores the cleaned name of an invite in room_invites, and deletes the row for a join,
+// a leave and an invite without a usable name.
+func setInviteName(ctx context.Context, db DB, roomID, membership, name string) error {
+	if name = CleanInviteName(name); membership == "invite" && name != "" {
+		_, err := db.Exec(ctx, "INSERT INTO room_invites (room_id, name) VALUES ($1, $2) ON CONFLICT (room_id) DO UPDATE SET name = EXCLUDED.name", roomID, name)
+		return err
+	}
+	_, err := db.Exec(ctx, "DELETE FROM room_invites WHERE room_id = $1", roomID)
 	return err
+}
+
+// InviteNames returns the cleaned names that inviters gave rooms the bot is invited to, by room id.
+func InviteNames(ctx context.Context, db DB) (map[string]string, error) {
+	rows, err := db.Query(ctx, "SELECT room_id, name FROM room_invites")
+	if err != nil {
+		return nil, err
+	}
+	var id, name string
+	out := map[string]string{}
+	_, err = pgx.ForEachRow(rows, []any{&id, &name}, func() error { out[id] = name; return nil })
+	return out, err
 }
 
 func nilIfEmpty(s string) *string {
@@ -63,6 +95,10 @@ func nilIfEmpty(s string) *string {
 // SetMembership changes the bot's membership of a room.
 func SetMembership(ctx context.Context, db DB, roomID, membership string, at time.Time) error {
 	_, err := db.Exec(ctx, "UPDATE rooms SET membership = $1, updated_at = $2 WHERE room_id = $3", membership, at, roomID)
+	if err != nil || membership == "invite" {
+		return err
+	}
+	_, err = db.Exec(ctx, "DELETE FROM room_invites WHERE room_id = $1", roomID)
 	return err
 }
 
@@ -202,4 +238,29 @@ func escapeLike(q string) string {
 		out = append(out, c)
 	}
 	return string(out)
+}
+
+// maxInviteName is the longest invite name that is stored, in characters.
+const maxInviteName = 100
+
+// CleanInviteName makes the name that an inviter chose fit to store and to show: invalid UTF-8, NUL,
+// control and bidirectional formatting characters are dropped, white space is collapsed, and the
+// result is cut to maxInviteName characters. Empty means no name.
+func CleanInviteName(s string) string {
+	s = strings.ToValidUTF8(s, "")
+	var b strings.Builder
+	for _, r := range s {
+		switch {
+		case unicode.IsSpace(r):
+			b.WriteByte(' ')
+		case unicode.IsControl(r), unicode.Is(unicode.Cf, r), r == utf8.RuneError: // RuneError: the sync already turned NUL and bad bytes into it
+		default:
+			b.WriteRune(r)
+		}
+	}
+	out := []rune(strings.Join(strings.Fields(b.String()), " "))
+	if len(out) > maxInviteName {
+		out = out[:maxInviteName]
+	}
+	return strings.TrimSpace(string(out))
 }

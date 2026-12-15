@@ -63,6 +63,106 @@ func TestSync_InviteThenJoinClassifiesDM(t *testing.T) {
 	}
 }
 
+func inviteNames(t *testing.T, r *rig) (name, claim *string, membership string) {
+	t.Helper()
+	room, err := store.RoomByID(t.Context(), r.db, roomA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := r.query("SELECT name FROM room_invites WHERE room_id = $1", roomA); len(got) == 1 {
+		claim = &got[0]
+	}
+	return room.Name, claim, room.Membership
+}
+
+// The inviter's name goes to room_invites, never to rooms.name, which tools and the prompt read.
+func TestSync_InviteStoresInviterNameApart(t *testing.T) {
+	r := newRig(t)
+	r.f.AddRoom(roomA, []fakesynapse.Event{fakesynapse.State("m.room.name", "", alice, map[string]any{"name": "Team"})},
+		map[string]string{alice: "Alice"})
+	r.f.Invite(roomA, alice)
+	r.once()
+	name, invite, m := inviteNames(t, r)
+	if m != "invite" || name != nil || invite == nil || *invite != "Team" {
+		t.Fatalf("name %v room_invites %v membership %s", name, invite, m)
+	}
+	// after the join the name comes from the room's state and the claim is gone
+	r.f.SetState(roomA, "m.room.name", "", map[string]any{"name": "Team renamed"})
+	r.in.join[roomA] = true
+	r.once()
+	r.once()
+	name, invite, m = inviteNames(t, r)
+	if m != "join" || name == nil || *name != "Team renamed" || invite != nil {
+		t.Errorf("name %v room_invites %v membership %s", name, invite, m)
+	}
+}
+
+func TestSync_InviteNameIsCleaned(t *testing.T) {
+	long := strings.Repeat("x", 300)
+	for _, c := range []struct{ in, want string }{
+		{"Te\u0000am\n\tchat\x1b[31m \u202etxt\u2066 end", "Team chat[31m txt end"},
+		{long, strings.Repeat("x", 100)},
+		{"\u0000\u202e", ""},
+	} {
+		r := newRig(t)
+		r.f.AddRoom(roomA, []fakesynapse.Event{fakesynapse.State("m.room.name", "", alice, map[string]any{"name": c.in})},
+			map[string]string{alice: "Alice"})
+		r.f.Invite(roomA, alice)
+		r.once()
+		name, invite, m := inviteNames(t, r)
+		if m != "invite" || name != nil {
+			t.Fatalf("%q: the invite is not stored: name %v membership %q", c.in, name, m)
+		}
+		if got := deref(invite); got != c.want {
+			t.Errorf("%q: room_invites = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+func TestSync_InviteWithoutUsableNameDeletesTheClaim(t *testing.T) {
+	r := newRig(t)
+	r.f.AddRoom(roomA, []fakesynapse.Event{fakesynapse.State("m.room.name", "", alice, map[string]any{"name": "First"})},
+		map[string]string{alice: "Alice"})
+	r.f.Invite(roomA, alice)
+	r.once()
+	r.f.SetState(roomA, "m.room.name", "", map[string]any{"name": "\u0000\u202e"})
+	r.f.Invite(roomA, alice)
+	r.once()
+	if _, claim, m := inviteNames(t, r); m != "invite" || claim != nil {
+		t.Errorf("claim %v membership %s, want none", claim, m)
+	}
+}
+
+func TestSync_InviteNameClearedOnLeaveAndReinviteTakesNoNameFromTheInviter(t *testing.T) {
+	r := newRig(t)
+	r.f.AddRoom(roomA, []fakesynapse.Event{fakesynapse.State("m.room.name", "", alice, map[string]any{"name": "First"})},
+		map[string]string{alice: "Alice"})
+	r.f.Invite(roomA, alice)
+	r.once()
+	r.f.SetMember(roomA, bot, "leave", "")
+	r.once()
+	name, invite, m := inviteNames(t, r)
+	if m != "leave" || name != nil || invite != nil {
+		t.Fatalf("after leave: name %v room_invites %v membership %s", name, invite, m)
+	}
+	r.f.SetState(roomA, "m.room.name", "", map[string]any{"name": "Second"})
+	r.f.Invite(roomA, alice)
+	r.once()
+	name, invite, m = inviteNames(t, r)
+	if m != "invite" || name != nil || deref(invite) != "Second" {
+		t.Fatalf("after re-invite: name %v room_invites %v membership %s", name, invite, m)
+	}
+	// a room whose own name is known keeps it when an invite comes again
+	if _, err := r.db.Exec(t.Context(), "UPDATE rooms SET name = 'Known' WHERE room_id = $1", roomA); err != nil {
+		t.Fatal(err)
+	}
+	r.f.Invite(roomA, alice)
+	r.once()
+	if name, _, _ = inviteNames(t, r); name == nil || *name != "Known" {
+		t.Errorf("name = %v, want Known kept", name)
+	}
+}
+
 func TestSync_UnapprovedInviteStaysPendingAndJoinIsRetried(t *testing.T) {
 	r := newRig(t)
 	r.f.AddRoom(roomA, nil, map[string]string{alice: "Alice"})

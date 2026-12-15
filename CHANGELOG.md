@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- A room the bot is only invited to shows the inviter's name for it on the page, as their claim beside the room id and the inviter. The name is cleaned (no control or bidirectional characters, at most 100 characters), kept in its own table `room_invites` (migration 0002, which leaves `rooms` alone so v0.1.1 still reads it after a rollback) and cleared on join and leave; `rooms.name`, the tools and the CLI never see it.
+- `docs/runbook.md` calls the binary as `/kagent-matrix-connector`, the path in the image.
+
 ## v0.1.1 - 2026-12-15
 
 ### Fixed

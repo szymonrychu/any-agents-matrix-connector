@@ -136,6 +136,7 @@ type roomRow struct {
 	Waiting         []waitingPerson
 	Invited         bool
 	Inviter         string
+	InviteName      string // the inviter's claim, only for a room that is still an invite
 	MessageRequest  bool
 	Queued          int
 	NeedsYou        bool
@@ -173,6 +174,11 @@ func (s *Server) handleRooms(w http.ResponseWriter, r *http.Request) {
 		s.failed(w, r, "queued", err)
 		return
 	}
+	invites, err := store.InviteNames(ctx, s.p)
+	if err != nil {
+		s.failed(w, r, "invites", err)
+		return
+	}
 	var page roomsPage
 	settingRows, err := s.p.Query(ctx, "SELECT * FROM room_settings")
 	if err != nil {
@@ -193,7 +199,7 @@ func (s *Server) handleRooms(w http.ResponseWriter, r *http.Request) {
 		row := roomRow{
 			ID: room.RoomID, Title: roomTitle(room), Kind: kindWord(deref(room.Kind)), Encrypted: room.Encrypted, Members: room.MemberCount,
 			Last: room.LastEventAt, Access: accessOf(policy.Evaluate(roomSubject(room), rules, s.cfg.DefaultPolicy)), Agent: agent,
-			Waiting: waiting[room.RoomID], Invited: room.Membership == "invite", Inviter: safe(deref(room.Inviter)),
+			Waiting: waiting[room.RoomID], Invited: room.Membership == "invite", Inviter: safe(deref(room.Inviter)), InviteName: inviteClaim(room, invites),
 			MessageRequest: room.MessageRequest, Queued: queued[room.RoomID],
 		}
 		row.NeedsYou = len(row.Waiting) > 0 || row.Invited || (row.MessageRequest && row.Access.Class != "ok")
@@ -338,10 +344,15 @@ func (s *Server) handleRoom(w http.ResponseWriter, r *http.Request) {
 	if effective != "" {
 		page.AgentStatus = agents.status(effective)
 	}
+	invites, err := store.InviteNames(ctx, s.p)
+	if err != nil {
+		s.failed(w, r, "invites", err)
+		return
+	}
 	page.roomRow = roomRow{
 		ID: id, Title: roomTitle(room), Kind: kindWord(deref(room.Kind)), Encrypted: room.Encrypted, Members: room.MemberCount, Last: room.LastEventAt,
 		Access: accessOf(policy.Evaluate(roomSubject(room), rules, s.cfg.DefaultPolicy)), Agent: effective,
-		Waiting: waiting[id], Invited: room.Membership == "invite", Inviter: safe(deref(room.Inviter)), MessageRequest: room.MessageRequest,
+		Waiting: waiting[id], Invited: room.Membership == "invite", Inviter: safe(deref(room.Inviter)), InviteName: inviteClaim(room, invites), MessageRequest: room.MessageRequest,
 	}
 	page.Never = refusedRoom(room)
 	page.CanAllow = !page.Never && page.Access.Class != "ok"
@@ -818,4 +829,12 @@ func (s *Server) handlePeople(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	s.render(w, r, http.StatusOK, "people", "people", "People", page)
+}
+
+// inviteClaim is what the inviter calls a room the bot is invited to; it is shown only as their claim.
+func inviteClaim(r store.Room, invites map[string]string) string {
+	if r.Membership != "invite" {
+		return ""
+	}
+	return safe(invites[r.RoomID])
 }

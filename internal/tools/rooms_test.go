@@ -1,6 +1,7 @@
 package tools_test
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -142,5 +143,21 @@ func TestRooms_Order(t *testing.T) {
 	w2.room("!a:example.com", "dm", "Alpha", store.RoomSettingsPatch{AgentsMayInitiate: on(true)})
 	if got := roomIDs(w2.call("a", "chat_rooms", nil)); !slices.Equal(got, []string{"!a:example.com", "!y:example.com", "!x:example.com"}) {
 		t.Errorf("rooms = %v", got)
+	}
+}
+
+func TestRooms_NeverShowTheInvitersName(t *testing.T) {
+	w := newWorld(t)
+	w.session("a")
+	open(w, roomA)
+	if _, err := w.pool.Exec(t.Context(), "UPDATE rooms SET membership = 'invite', name = NULL WHERE room_id = $1", roomA); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.pool.Exec(t.Context(), "INSERT INTO room_invites (room_id, name) VALUES ($1, 'Claimed name')", roomA); err != nil {
+		t.Fatal(err)
+	}
+	a := w.call("a", "chat_rooms", nil)
+	if strings.Contains(a.Text, "Claimed name") || strings.Contains(fmt.Sprint(a.Data), "Claimed name") {
+		t.Errorf("answer shows the claim: %+v", a)
 	}
 }

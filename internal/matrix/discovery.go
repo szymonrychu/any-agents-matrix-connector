@@ -39,7 +39,7 @@ func classify(state []rawEvent, selfIDs, bridgeBots []string) store.RoomInfo {
 		case typeEncryption:
 			info.Encrypted = true
 		case typeName:
-			info.Name, _ = str(e.Content, "name")
+			info.Name = nameOf(e)
 		case typeAlias:
 			info.Alias, _ = str(e.Content, "alias")
 		case typeMember:
@@ -78,6 +78,22 @@ func classify(state []rawEvent, selfIDs, bridgeBots []string) store.RoomInfo {
 	}
 	info.MemberCount = len(members)
 	return info
+}
+
+func nameOf(e rawEvent) string {
+	name, _ := str(e.Content, "name")
+	return name
+}
+
+// roomName is the name that the m.room.name event among the events sets, empty without one.
+func roomName(events []rawEvent) string {
+	name := ""
+	for _, e := range events {
+		if e.Type == typeName {
+			name = nameOf(e)
+		}
+	}
+	return name
 }
 
 // memberships reads every membership event of the events, the later one winning.

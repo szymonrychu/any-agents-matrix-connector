@@ -12,7 +12,7 @@ Commands for the operator. Placeholders:
 
 The room commands run in the pod, which has every setting of `serve`:
 
-    kc() { kubectl -n <ns> exec -i deploy/<deploy> -c kagent-matrix-connector -- kagent-matrix-connector "$@"; }
+    kc() { kubectl -n <ns> exec -i deploy/<deploy> -c kagent-matrix-connector -- /kagent-matrix-connector "$@"; }
     kc room list
 
 Exit codes: 0 done, 1 failed, 2 wrong command line or unknown room or event (nothing changed), 78 wrong settings.
