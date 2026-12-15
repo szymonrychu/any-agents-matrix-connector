@@ -201,6 +201,27 @@ func TestPause_WithheldBodiesHaveNoRaw(t *testing.T) {
 	}
 }
 
+// A row whose text the take-over withholds loses the address of its file as well, as when the
+// row is stored under a deny rule.
+func TestTakeOver_WithheldRowLosesMedia(t *testing.T) {
+	d := newDB(t)
+	ctx := t.Context()
+	marker := d.msg(roomA, alice, "marker", "handled", "")
+	e := d.msg(roomA, bob, "photo", "ignored", "paused")
+	d.exec(`UPDATE inbound SET media_kind = 'image', media_url = 'mxc://example.com/abc', media_mime = 'image/png', media_size = 5,
+		media_name = 'a.png', media_w = 2, media_h = 3 WHERE event_id = $1`, e)
+	if _, err := store.AddRule(ctx, d.p, store.AccessRule{List: "deny", Kind: "user", Value: bob}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := roomops.TakeOver(ctx, d.p, policyConfig(), roomA, marker); err != nil {
+		t.Fatal(err)
+	}
+	if n := scalar[int](t, d.p, `SELECT count(*) FROM inbound WHERE event_id = $1 AND body IS NULL AND raw IS NULL AND media_kind IS NULL
+		AND media_url IS NULL AND media_mime IS NULL AND media_size IS NULL AND media_name IS NULL AND media_w IS NULL AND media_h IS NULL`, e); n != 1 {
+		t.Error("the withheld row keeps a media column")
+	}
+}
+
 // --wait has a bound of its own: a question nobody answers keeps its run open up to 24 hours.
 func TestPause_WaitIsBounded(t *testing.T) {
 	d := newDB(t)
