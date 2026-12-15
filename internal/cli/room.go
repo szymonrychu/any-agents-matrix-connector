@@ -120,10 +120,10 @@ replaced by those of the file, and the agent of the room is --agent.`,
 			dec := json.NewDecoder(cmd.InOrStdin())
 			dec.DisallowUnknownFields()
 			if err := dec.Decode(&t); err != nil {
-				return fmt.Errorf("import: stdin: %w", err)
+				return &UsageError{Err: fmt.Errorf("import: stdin: %w", err)}
 			}
 			if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
-				return errors.New("import: stdin holds more than one JSON value")
+				return &UsageError{Err: errors.New("import: stdin holds more than one JSON value")}
 			}
 			db, err := openDB(cmd.Context())
 			if err != nil {

@@ -40,7 +40,8 @@ Both connectors use one account and see all rooms. First silence the old one, th
    The shape: `{"settings": {"trigger": null, "agent_aliases": [], "anonymize_names": false,
    "agents_may_initiate": false, "agents_may_send_files": false}, "notes": [{"section": "preferences",
    "body": "...", "version": 1}]}`. Sections: `preferences`, `requests`, `work-in-progress`,
-   `provided-information`, `repeatable-workflows`. The import replaces all notes of the room.
+   `provided-information`, `repeatable-workflows`. The import replaces all notes of the room. A file that is not valid JSON or fails the check (unknown field,
+   section, trigger or version) exits 2 and changes nothing.
 6. Take the room over after that message:
 
        kc room take-over --room <room> --after-event <event>

@@ -183,6 +183,11 @@
         "key"
       ]
     },
+    "terminationGracePeriodSeconds": {
+      "description": "Time the pod gets to stop; env.MATRIX_SHUTDOWN_GRACE_SECONDS must be below it (the template refuses otherwise).",
+      "type": "integer",
+      "minimum": 1
+    },
     "resources": {
       "type": "object"
     },

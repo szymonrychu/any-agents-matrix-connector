@@ -296,10 +296,12 @@ func TestTransfer_RoundTrip(t *testing.T) {
 		"section": `{"settings": {"agent_aliases": []}, "notes": [{"section": "diary", "body": "x", "version": 1}]}`,
 		"trigger": `{"settings": {"trigger": "always", "agent_aliases": []}, "notes": []}`,
 		"field":   `{"settings": {"agent_aliases": [], "preset": 1}, "notes": []}`,
+		"json":    `{"settings": `,
+		"two":     `{"settings": {"agent_aliases": []}, "notes": []} {}`,
 	} {
 		before := scalar[string](t, d.p, "SELECT json_build_array((SELECT json_agg(s) FROM room_settings s), (SELECT json_agg(n ORDER BY section) FROM room_note_sections n))::text")
-		if out, code := runCLI(t, url, bad, "room", "import", "--room", roomA, "--agent", "kagent/chat"); code == 0 {
-			t.Errorf("import of a bad %s = 0: %s", name, out)
+		if out, code := runCLI(t, url, bad, "room", "import", "--room", roomA, "--agent", "kagent/chat"); code != 2 {
+			t.Errorf("import of a bad %s = %d, want 2: %s", name, code, out)
 		}
 		after := scalar[string](t, d.p, "SELECT json_build_array((SELECT json_agg(s) FROM room_settings s), (SELECT json_agg(n ORDER BY section) FROM room_note_sections n))::text")
 		if before != after {
