@@ -15,6 +15,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -42,7 +43,7 @@ func TestRequest_NeedsPermission(t *testing.T) {
 	if r.requestCount() != 0 || len(r.outbound()) != 0 {
 		t.Errorf("stored: %d requests, %d outbound rows", r.requestCount(), len(r.outbound()))
 	}
-	if err := store.SetAgentPermission(t.Context(), r.p, agentName, false); err != nil {
+	if err := r.sets.SetAgentRight(t.Context(), agentName, false); err != nil {
 		t.Fatal(err)
 	}
 	_, err = r.ask(Input{Action: "open", Target: "111"})
@@ -73,7 +74,7 @@ func TestRequest_NoticeInOwnerRoom(t *testing.T) {
 
 func TestRequest_NoNoticeWithoutOwnerRoom(t *testing.T) {
 	r := newRig(t)
-	r.tool.cfg.OwnerRoom = ""
+	r.sets.Update(func(d *settings.Data) { d.Connector.OwnerRoom = "" })
 	r.permit(agentName)
 	r.mustAsk(Input{Action: "open", Target: "111"})
 	if n := len(r.outbound()); n != 0 {
@@ -161,7 +162,7 @@ func TestRequest_InvalidTargets(t *testing.T) {
 
 func TestRequest_RateLimit(t *testing.T) {
 	r := newRig(t)
-	r.tool.cfg.PerHour = 1
+	r.sets.Update(func(d *settings.Data) { d.Connector.Limits.Agent.RoomRequestsPerHour = 1 })
 	r.permit(agentName)
 	_, err := r.ask(Input{Action: "open", Target: "https://facebook.com/vanity"})
 	wantCode(t, err, "invalid_target")
@@ -240,7 +241,9 @@ func TestRequest_CandidatesAreHiddenInAnAnonymizedRoom(t *testing.T) {
 	r.permit(agentName)
 	r.exec("INSERT INTO users (user_id, display_name, facebook_id) VALUES ('@facebook_111:example.com', 'Alice A', '111'), ('@facebook_333:example.com', 'Alice A', '333')")
 	r.room("!home:example.com", "dm", "join", false)
-	r.exec("INSERT INTO room_settings (room_id, anonymize_names) VALUES ('!home:example.com', true)")
+	if err := r.sets.PatchRoom(t.Context(), "!home:example.com", store.RoomSettingsPatch{AnonymizeNames: store.Put(true)}, nil); err != nil {
+		t.Fatal(err)
+	}
 	session := uuid.New()
 	r.exec("INSERT INTO bindings (room_id, session_id, agent, origin, run_id) VALUES ('!home:example.com', $1, $2, 'inbound', 1)", session, agentName)
 	out, err := r.tool.request(caller(agentName, session), Input{Action: "open", Target: "Alice A"})
@@ -339,7 +342,9 @@ func TestStatus(t *testing.T) {
 		_, err = r.tool.request(ctx, Input{Action: "status", ID: bad})
 		wantCode(t, err, "not_found")
 	}
-	r.exec("UPDATE agent_permissions SET may_request_rooms = false")
+	if err := r.sets.SetAgentRight(t.Context(), agentName, false); err != nil {
+		t.Fatal(err)
+	}
 	_, err = r.tool.request(ctx, Input{Action: "status", ID: out.ID})
 	wantCode(t, err, "not_permitted")
 }

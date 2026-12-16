@@ -17,6 +17,7 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/crash"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -47,6 +48,7 @@ type Worker struct {
 	b         *bridge.Client
 	m         contract.Matrix
 	cfg       config.RoomRequests
+	src       settings.Source
 	log       *slog.Logger
 	recovered bool
 	now       func() time.Time
@@ -54,8 +56,8 @@ type Worker struct {
 }
 
 // NewWorker makes the worker. A nil or unconfigured bridge fails the requests that need it.
-func NewWorker(p *pgxpool.Pool, b *bridge.Client, m contract.Matrix, cfg config.RoomRequests) *Worker {
-	return &Worker{p: p, b: b, m: m, cfg: cfg, log: slog.Default().With("part", "roomreq"), now: time.Now, notBefore: map[int64]time.Time{}}
+func NewWorker(p *pgxpool.Pool, b *bridge.Client, m contract.Matrix, cfg config.RoomRequests, src settings.Source) *Worker {
+	return &Worker{p: p, b: b, m: m, cfg: cfg, src: src, log: slog.Default().With("part", "roomreq"), now: time.Now, notBefore: map[int64]time.Time{}}
 }
 
 // Run works until the context ends, every 3 s. A refused Matrix token ends it with the error.
@@ -184,6 +186,10 @@ func (w *Worker) settleName(ctx context.Context, row store.RoomRequest, found []
 	if len(matches) == 0 {
 		matches = found
 	}
+	snap, err := w.src.Current(ctx)
+	if err != nil {
+		return err
+	}
 	return store.InTx(ctx, w.p, func(tx pgx.Tx) error {
 		var ok bool
 		var err error
@@ -213,7 +219,7 @@ func (w *Worker) settleName(ctx context.Context, row store.RoomRequest, found []
 			return err
 		}
 		w.log.Info("room request resolved", "request", row.ID, "matches", len(matches))
-		return notifyOwner(ctx, tx, w.cfg, *updated)
+		return notifyOwner(ctx, tx, snap.Connector().OwnerRoom, w.cfg.PagePublicURL, *updated)
 	})
 }
 

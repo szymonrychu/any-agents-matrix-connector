@@ -117,6 +117,12 @@ var schema = map[string][]string{
 		"inserted integer =0", "not_before timestamptz null", "created_at timestamptz =now()",
 		"updated_at timestamptz =now()", "done_at timestamptz null",
 	},
+	"access_rule_ids": {"id bigint", "object_uid text", "created_at timestamptz =now()"},
+	"alerts": {
+		"id bigint =serial", "idem_key text", "body_digest text", "link text", "outbound_id bigint null",
+		"created_at timestamptz =now()",
+	},
+	"config_migration": {"id smallint", "migrated_at timestamptz =now()", "version text"},
 	"room_requests": {
 		"id bigint =serial", "action text", "target_kind text null", "target text null", "display_name text null",
 		"room_id text null", "candidates jsonb null", "session_id uuid null", "agent text null", "status text",
@@ -167,14 +173,14 @@ func TestMigrate_TwiceIsNoop(t *testing.T) {
 	defer db.Close()
 	exec(t, db, "UPDATE settings SET default_agent = 'kagent/chat'")
 	versions := func() int { return scalar[int](t, db, "SELECT count(*) FROM goose_db_version WHERE version_id > 0") }
-	if got := versions(); got != 2 {
-		t.Fatalf("%d migrations applied, want 2", got)
+	if got := versions(); got != 5 {
+		t.Fatalf("%d migrations applied, want 5", got)
 	}
 	if err := store.Migrate(ctx, url); err != nil {
 		t.Fatal(err)
 	}
-	if got := versions(); got != 2 {
-		t.Errorf("%d migrations after the second run, want 2", got)
+	if got := versions(); got != 5 {
+		t.Errorf("%d migrations after the second run, want 5", got)
 	}
 	if got := scalar[string](t, db, "SELECT default_agent FROM settings"); got != "kagent/chat" {
 		t.Errorf("default_agent = %q after the second run", got)
@@ -287,6 +293,10 @@ func TestSchema_Indexes(t *testing.T) {
 	for _, want := range []string{
 		"users (facebook_id)",
 		"UNIQUE access_rules (list, kind, value)",
+		"UNIQUE access_rule_ids (object_uid)",
+		"UNIQUE alerts (idem_key)",
+		"UNIQUE alerts (outbound_id)",
+		"alerts (created_at)",
 		"UNIQUE inbound (event_id)",
 		"inbound (room_id, id) WHERE (status = 'new'::text)",
 		"inbound (room_id, id)",
@@ -528,6 +538,9 @@ func TestTypes_MatchTables(t *testing.T) {
 		"downloads":          {"INSERT INTO downloads (token_sha256, session_id, room_id, name, mime, size, sha256, expires_at) VALUES ('\\x01', gen_random_uuid(), '!r', 'a', 'b', 1, 'ab', now())", row[store.Download]("downloads")},
 		"attachment_fetches": {"INSERT INTO attachment_fetches (room_id, inbound_id, session_id) VALUES ('!r', 1, gen_random_uuid())", row[store.AttachmentFetch]("attachment_fetches")},
 		"history_crawls":     {"INSERT INTO history_crawls (room_id, status) VALUES ('!r', 'queued')", row[store.HistoryCrawl]("history_crawls")},
+		"access_rule_ids":    {"INSERT INTO access_rule_ids (object_uid) VALUES ('uid')", row[store.AccessRuleID]("access_rule_ids")},
+		"alerts":             {"INSERT INTO alerts (idem_key, body_digest, link) VALUES ('key-00000001', 'd', 'https://agents.example.com/a')", row[store.AlertRow]("alerts")},
+		"config_migration":   {"INSERT INTO config_migration (id, version) VALUES (1, 'v')", row[store.ConfigMigration]("config_migration")},
 		"room_requests":      {"INSERT INTO room_requests (action, status) VALUES ('open', 'resolving')", row[store.RoomRequest]("room_requests")},
 		"room_note_sections": {"INSERT INTO room_note_sections (room_id, section, body, version) VALUES ('!r', 'requests', 'b', 1)", row[store.RoomNoteSection]("room_note_sections")},
 	}
@@ -564,8 +577,8 @@ func TestMigrate_InviteTableOnRowsOfTheOldSchema(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	exec(t, db, "DROP TABLE room_invites")
-	exec(t, db, "DELETE FROM goose_db_version WHERE version_id = 2")
+	exec(t, db, "DROP TABLE alerts, room_invites, access_rule_ids, config_migration")
+	exec(t, db, "DELETE FROM goose_db_version WHERE version_id IN (2, 3, 4, 5)")
 	exec(t, db, "INSERT INTO rooms (room_id, name, membership, inviter) VALUES ('!a', 'Kept', 'invite', '@x:example.com'), ('!b', NULL, 'join', NULL)")
 	if err := store.Migrate(ctx, url); err != nil {
 		t.Fatal(err)

@@ -33,6 +33,21 @@ func OpenRuns(ctx context.Context, db DB) ([]Run, error) {
 	return pgx.CollectRows(rows, pgx.RowToStructByName[Run])
 }
 
+// LastEndedRuns returns the newest run that ended in each room.
+func LastEndedRuns(ctx context.Context, db DB) (map[string]Run, error) {
+	rows, err := db.Query(ctx, `SELECT DISTINCT ON (room_id) * FROM runs WHERE status IN ('done', 'failed') AND finished_at IS NOT NULL
+		ORDER BY room_id, finished_at DESC, id DESC`)
+	if err != nil {
+		return nil, err
+	}
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByName[Run])
+	out := make(map[string]Run, len(list))
+	for _, r := range list {
+		out[r.RoomID] = r
+	}
+	return out, err
+}
+
 // RunOfTask returns the run that a kagent task belongs to, nil without one.
 func RunOfTask(ctx context.Context, db DB, taskID string) (*Run, error) {
 	return maybe[Run](ctx, db, "SELECT * FROM runs WHERE task_id = $1 ORDER BY id DESC LIMIT 1", taskID)

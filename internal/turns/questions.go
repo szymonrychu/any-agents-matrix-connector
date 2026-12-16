@@ -41,16 +41,17 @@ func (t *turn) ask(ctx context.Context, ask *contract.Ask) error {
 	if ask == nil || (ask.Kind != contract.AskQuestion && ask.Kind != contract.AskApproval) {
 		return t.refuseAsk(ctx, reasonUnknownAsk)
 	}
-	rs, err := store.RoomSettingsFor(ctx, t.p, t.run.RoomID)
+	snap, err := t.src.Current(ctx)
 	if err != nil {
 		return err
 	}
+	chunkChars := snap.Limits().Turns.ReplyChunkChars
 	for i, q := range ask.Questions {
 		text := prompt.Question(q, i+1, len(ask.Questions))
-		if rs.AnonymizeNames && len(anonymize.Disclosed(text)) > 0 {
+		if snap.Room(t.run.RoomID).AnonymizeNames && len(anonymize.Disclosed(text)) > 0 {
 			return t.refuseAsk(ctx, anonymize.Refusal)
 		}
-		if len(chunks.Split(text, t.cfg.ReplyChunkChars)) == 0 {
+		if len(chunks.Split(text, chunkChars)) == 0 {
 			return t.refuseAsk(ctx, reasonEmptyQuestion)
 		}
 	}
@@ -67,7 +68,7 @@ func (t *turn) ask(ctx context.Context, ask *contract.Ask) error {
 		if err := store.SetRunWaiting(ctx, tx, t.run.ID, t.clk.Now()); err != nil {
 			return err
 		}
-		return t.post(ctx, tx, q.ID, ask, 0)
+		return t.post(ctx, tx, chunkChars, q.ID, ask, 0)
 	})
 	if err != nil {
 		return err
@@ -92,11 +93,11 @@ func (t *turn) refuseAsk(ctx context.Context, reason string) error {
 }
 
 // post queues question n of an ask.
-func (t *turn) post(ctx context.Context, tx pgx.Tx, questionID int64, ask *contract.Ask, n int) error {
+func (t *turn) post(ctx context.Context, tx pgx.Tx, chunkChars int, questionID int64, ask *contract.Ask, n int) error {
 	text := prompt.Question(ask.Questions[n], n+1, len(ask.Questions))
 	_, err := store.AddOutbound(ctx, tx, store.NewOutbound{
 		RoomID: t.run.RoomID, Kind: "question", RunID: t.run.ID, QuestionID: questionID, QuestionIndex: n,
-		Chunks: chunks.Split(text, t.cfg.ReplyChunkChars),
+		Chunks: chunks.Split(text, chunkChars),
 	})
 	return err
 }
@@ -146,13 +147,13 @@ func (t *turn) answerNext(ctx context.Context, q store.Question, ask *contract.A
 			}
 			return nil, t.resume(ctx, q, "closed", messageIDs(answers))
 		}
-		rs, err := store.RoomSettingsFor(ctx, t.p, t.run.RoomID)
+		snap, err := t.src.Current(ctx)
 		if err != nil {
 			return nil, err
 		}
 		answer, err := json.Marshal(given{
 			Message: row.ID,
-			Answer:  prompt.ParseAnswer(ask.Questions[q.NextIndex], policy.StripMention(deref(row.Body), t.cfg.SelfIDs(), rs.AgentAliases)),
+			Answer:  prompt.ParseAnswer(ask.Questions[q.NextIndex], policy.StripMention(deref(row.Body), t.id.SelfIDs(), snap.Room(t.run.RoomID).AgentAliases)),
 		})
 		if err != nil {
 			return nil, err
@@ -162,7 +163,7 @@ func (t *turn) answerNext(ctx context.Context, q store.Question, ask *contract.A
 			if taken, err = store.TakeAnswer(ctx, tx, q.ID, t.run.ID, row.ID, answer); err != nil || !taken || !more {
 				return err
 			}
-			return t.post(ctx, tx, q.ID, ask, q.NextIndex+1)
+			return t.post(ctx, tx, snap.Limits().Turns.ReplyChunkChars, q.ID, ask, q.NextIndex+1)
 		})
 		if err != nil {
 			return nil, err

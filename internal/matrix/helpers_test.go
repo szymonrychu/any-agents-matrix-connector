@@ -15,6 +15,8 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 )
@@ -31,7 +33,7 @@ func testConfig(f *fakesynapse.Server) config.Matrix {
 	return config.Matrix{
 		Identity:      config.Identity{UserID: bot, BridgeBots: []string{bridge}},
 		HomeserverURL: f.URL, AccessToken: config.Secret(f.Token), DeviceID: f.DeviceID,
-		SyncTimeout: time.Second, MaxInboundChars: 100, BackfillMaxEvents: 500,
+		SyncTimeout: time.Second, BackfillMaxEvents: 500,
 	}
 }
 
@@ -66,7 +68,7 @@ func newIntake(allow ...string) *fakeIntake {
 	return in
 }
 
-func (i *fakeIntake) Decide(_ context.Context, _ pgx.Tx, room store.Room, m contract.Message) (contract.Verdict, error) {
+func (i *fakeIntake) Decide(_ context.Context, _ pgx.Tx, _ *settings.Snapshot, room store.Room, m contract.Message) (contract.Verdict, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	i.seen = append(i.seen, m)
@@ -86,7 +88,7 @@ func (i *fakeIntake) Decide(_ context.Context, _ pgx.Tx, room store.Room, m cont
 }
 
 // AgentMaySend: the bot works in the allowed rooms that are not paused.
-func (i *fakeIntake) AgentMaySend(_ context.Context, _ store.DB, roomID string) (string, error) {
+func (i *fakeIntake) AgentMaySend(_ context.Context, _ store.DB, _ *settings.Snapshot, roomID string) (string, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	if !i.allow[roomID] || i.paused[roomID] {
@@ -95,7 +97,7 @@ func (i *fakeIntake) AgentMaySend(_ context.Context, _ store.DB, roomID string) 
 	return "", nil
 }
 
-func (i *fakeIntake) MayJoin(_ context.Context, _ store.DB, room store.Room) (bool, error) {
+func (i *fakeIntake) MayJoin(_ context.Context, _ store.DB, _ *settings.Snapshot, room store.Room) (bool, error) {
 	i.mu.Lock()
 	defer i.mu.Unlock()
 	return i.join[room.RoomID], nil
@@ -120,6 +122,7 @@ type rig struct {
 	t   *testing.T
 	f   *fakesynapse.Server
 	db  *pgxpool.Pool
+	cfg *settings.Tables
 	in  *fakeIntake
 	met *metrics
 	w   contract.Wake
@@ -143,9 +146,11 @@ func newRig(t *testing.T, allow ...string) *rig {
 	t.Helper()
 	f := fakesynapse.New(t)
 	db := storetest.New(t)
-	r := &rig{t: t, f: f, db: db, in: newIntake(allow...), met: &metrics{}, w: contract.NewWake()}
+	values := settings.DefaultValues()
+	values.Limits.Turns.MaxInboundChars = 100
+	r := &rig{t: t, f: f, db: db, cfg: settingstest.Tables(t, db, values), in: newIntake(allow...), met: &metrics{}, w: contract.NewWake()}
 	c := newClient(t, f)
-	r.s = NewSyncer(c, db, r.in, r.w, r.met)
+	r.s = NewSyncer(c, db, r.cfg, r.in, r.w, r.met)
 	lb := &lockedBuilder{}
 	r.s.log = slog.New(slog.NewTextHandler(lb, nil))
 	r.log = &lb.b

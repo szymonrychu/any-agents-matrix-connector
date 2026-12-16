@@ -25,6 +25,8 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/tools"
@@ -69,6 +71,8 @@ type rig struct {
 	clock *clock
 	logs  *logs
 	cfg   config.Files
+	vals  settings.Values
+	sets  *settings.Tables
 	http  *httptest.Server
 }
 
@@ -93,33 +97,38 @@ func (b bearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func defaultConfig() config.Files {
-	return config.Files{
-		Identity: config.Identity{UserID: botID},
-		InboundLimits: config.InboundLimits{
-			InboundMaxBytes: 26214400, InboundImageMaxEdge: 2576, InboundImageMaxPixels: 16000000, InboundAttachMaxBytes: 6291456,
-		},
-		PublicURL: public, InlineMaxBytes: 5242880, FilesPerSend: 4, ImageMaxBytes: 8000000, FileMaxBytes: 25000000,
-		RoomFileBytesPerHour: 209715200, AttachmentRequestsPer10Mins: 10,
-	}
+	return config.Files{Identity: config.Identity{UserID: botID}, PublicURL: public, InlineMaxBytes: 5242880}
 }
 
-func newRig(t *testing.T, edit ...func(*config.Files)) *rig {
+func defaultValues() settings.Values {
+	v := settings.DefaultValues()
+	v.Limits.InboundMedia = settings.InboundMediaLimits{MaxBytes: 26214400, ImageMaxEdge: 2576, ImageMaxPixels: 16000000, AttachMaxBytes: 6291456}
+	v.Limits.Agent.FilesPerSend, v.Limits.Agent.ImageMaxBytes, v.Limits.Agent.FileMaxBytes = 4, 8000000, 25000000
+	v.Limits.Agent.RoomFileBytesPerHour, v.Limits.Agent.AttachmentRequestsPer10Minutes = 209715200, 10
+	return v
+}
+
+// tune changes the settings of a rig: the file settings of the service and the values of the
+// connector.
+type tune func(*config.Files, *settings.Values)
+
+func newRig(t *testing.T, edit ...tune) *rig {
 	t.Helper()
-	cfg := defaultConfig()
+	cfg, vals := defaultConfig(), defaultValues()
 	for _, e := range edit {
-		e(&cfg)
+		e(&cfg, &vals)
 	}
 	hs := fakesynapse.New(t)
 	hs.UserID = botID
-	mcfg := config.Matrix{Identity: cfg.Identity, HomeserverURL: hs.URL, AccessToken: config.Secret(hs.Token), DeviceID: hs.DeviceID, SyncTimeout: time.Second, MaxInboundChars: 100, BackfillMaxEvents: 500}
+	mcfg := config.Matrix{Identity: cfg.Identity, HomeserverURL: hs.URL, AccessToken: config.Secret(hs.Token), DeviceID: hs.DeviceID, SyncTimeout: time.Second, BackfillMaxEvents: 500}
 	mx, err := matrix.New(mcfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	mx.SetBackoff(time.Millisecond)
 	db := storetest.New(t)
-	r := &rig{t: t, db: db, hs: hs, clock: &clock{at: t0}, logs: &logs{}, cfg: cfg}
-	r.f = New(db, mx, cfg)
+	r := &rig{t: t, db: db, hs: hs, clock: &clock{at: t0}, logs: &logs{}, cfg: cfg, vals: vals, sets: settingstest.Tables(t, db, vals)}
+	r.f = New(db, mx, cfg, r.sets)
 	r.f.now = r.clock.now
 	r.f.log = slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	r.http = httptest.NewServer(tools.NewServer(fakeAuth{}, r.f))
@@ -148,8 +157,16 @@ func (r *rig) session(roomID string, mayFiles bool) uuid.UUID {
 	r.t.Helper()
 	id := uuid.New()
 	r.exec("INSERT INTO bindings (room_id, session_id, agent, origin, send_id) VALUES ($1, $2, 'kagent/chat', 'agent', 1)", roomID, id)
-	r.exec("INSERT INTO room_settings (room_id, agents_may_send_files) VALUES ($1, $2) ON CONFLICT (room_id) DO UPDATE SET agents_may_send_files = $2", roomID, mayFiles)
+	r.patch(roomID, store.RoomSettingsPatch{AgentsMaySendFiles: store.Put(mayFiles)})
 	return id
+}
+
+// patch changes the settings of a room.
+func (r *rig) patch(roomID string, p store.RoomSettingsPatch) {
+	r.t.Helper()
+	if err := r.sets.PatchRoom(r.t.Context(), roomID, p, nil); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 // agent connects an MCP client of the session to the tool server, the way an agent reaches it.
@@ -345,9 +362,13 @@ func claim(t *testing.T, r *rig, session uuid.UUID, roomID string, sendID int64,
 		parsed = append(parsed, uuid.MustParse(s))
 	}
 	var out []store.SendFile
-	err := pgx.BeginFunc(t.Context(), r.db, func(tx pgx.Tx) error {
+	snap, err := r.sets.Current(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = pgx.BeginFunc(t.Context(), r.db, func(tx pgx.Tx) error {
 		var err error
-		out, err = r.f.Claim(t.Context(), tx, contract.Caller{SessionID: session}, roomID, sendID, parsed)
+		out, err = r.f.Claim(t.Context(), tx, snap, contract.Caller{SessionID: session}, roomID, sendID, parsed)
 		return err
 	})
 	return out, err

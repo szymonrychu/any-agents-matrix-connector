@@ -15,7 +15,7 @@ func TestSettings_DefaultAgent(t *testing.T) {
 	if got := noticeKey(t, w.post("/matrix/settings", "default_agent", agent1)); got != "saved" {
 		t.Fatalf("notice = %q", got)
 	}
-	if n := w.count("SELECT count(*) FROM settings WHERE default_agent = $1", agent1); n != 1 {
+	if w.snap().Connector().DefaultAgent != agent1 {
 		t.Error("default agent not stored")
 	}
 	for _, bad := range []string{"ns/nothere", "nonsense", "a/b/c"} {
@@ -23,11 +23,11 @@ func TestSettings_DefaultAgent(t *testing.T) {
 			t.Errorf("%q was saved", bad)
 		}
 	}
-	if n := w.count("SELECT count(*) FROM settings WHERE default_agent = $1", agent1); n != 1 {
+	if w.snap().Connector().DefaultAgent != agent1 {
 		t.Error("a refused save changed the default agent")
 	}
 	w.post("/matrix/settings", "default_agent", "")
-	if n := w.count("SELECT count(*) FROM settings WHERE default_agent IS NULL"); n != 1 {
+	if w.snap().Connector().DefaultAgent != "" {
 		t.Error("default agent not cleared")
 	}
 }
@@ -38,13 +38,12 @@ func TestSettings_Preamble(t *testing.T) {
 	if got := noticeKey(t, w.post("/matrix/settings", "preamble", "Global {{ .RoomID }}")); got != "preamble_saved" {
 		t.Fatalf("notice = %q", got)
 	}
-	var pre string
-	if err := w.pool.QueryRow(t.Context(), "SELECT preamble FROM settings").Scan(&pre); err != nil || pre != "Global {{ .RoomID }}" {
-		t.Fatalf("stored = %q, %v", pre, err)
+	if pre := w.snap().Connector().Preamble; pre != "Global {{ .RoomID }}" {
+		t.Fatalf("stored = %q", pre)
 	}
 	// A save that names only the agent keeps the preamble (and the other way round).
 	w.post("/matrix/settings", "default_agent", agent1)
-	if n := w.count("SELECT count(*) FROM settings WHERE preamble = 'Global {{ .RoomID }}'"); n != 1 {
+	if w.snap().Connector().Preamble != "Global {{ .RoomID }}" {
 		t.Error("the preamble changed with the agent")
 	}
 	if got := noticeKey(t, w.post("/matrix/settings", "preamble", "{{ .nope }}")); got != "rule_bad_template" {
@@ -53,11 +52,11 @@ func TestSettings_Preamble(t *testing.T) {
 	if got := noticeKey(t, w.post("/matrix/settings", "preamble", "{{ if }}")); got != "rule_bad_template" {
 		t.Errorf("broken template: %q", got)
 	}
-	if n := w.count("SELECT count(*) FROM settings WHERE preamble = 'Global {{ .RoomID }}'"); n != 1 {
+	if w.snap().Connector().Preamble != "Global {{ .RoomID }}" {
 		t.Error("a bad template was stored")
 	}
 	w.post("/matrix/settings", "preamble", "")
-	if n := w.count("SELECT count(*) FROM settings WHERE preamble IS NULL"); n != 1 {
+	if w.snap().Connector().Preamble != "" {
 		t.Error("preamble not reset")
 	}
 	_ = prompt.DefaultPreamble
@@ -69,14 +68,14 @@ func TestSettings_AgentPermission(t *testing.T) {
 	if got := noticeKey(t, rec); got != "permission_on" {
 		t.Fatalf("notice = %q", got)
 	}
-	if n := w.count("SELECT count(*) FROM agent_permissions WHERE agent = 'ns/helper' AND may_request_rooms"); n != 1 {
+	if may, set := w.snap().AgentRights()["ns/helper"]; !set || !may {
 		t.Fatal("permission not stored")
 	}
 	contains(t, w.get("/matrix/settings").Body.String(), "may ask for chats")
 	if got := noticeKey(t, w.post("/matrix/agents/ns/helper/permission", "allow", "off")); got != "permission_off" {
 		t.Errorf("notice = %q", got)
 	}
-	if n := w.count("SELECT count(*) FROM agent_permissions WHERE agent = 'ns/helper' AND NOT may_request_rooms"); n != 1 {
+	if may, set := w.snap().AgentRights()["ns/helper"]; !set || may {
 		t.Error("permission not withdrawn")
 	}
 	// An agent that does not exist cannot get the right; a malformed name or value changes nothing.
@@ -86,11 +85,11 @@ func TestSettings_AgentPermission(t *testing.T) {
 			t.Errorf("%v: %q", c, got)
 		}
 	}
-	if n := w.count("SELECT count(*) FROM agent_permissions"); n != 1 {
+	if n := len(w.snap().AgentRights()); n != 1 {
 		t.Errorf("rows = %d", n)
 	}
 	// Taking the right away from an agent that is gone works; with kagent down nobody gets it.
-	w.exec("INSERT INTO agent_permissions (agent, may_request_rooms) VALUES ('ns/gone', true)")
+	w.setRight("ns/gone", true)
 	if got := noticeKey(t, w.post("/matrix/agents/ns/gone/permission", "allow", "off")); got != "permission_off" {
 		t.Errorf("gone agent: %q", got)
 	}

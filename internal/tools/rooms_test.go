@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -111,7 +110,9 @@ func TestRooms_HiddenNamesShowPseudonyms(t *testing.T) {
 
 // The prompt leaves the bridge bots out of the name of a hidden room, and the tool does the same.
 func TestRooms_HiddenNameLeavesBridgeBotsOut(t *testing.T) {
-	w := newWorld(t, func(c *config.Tools) { c.BridgeBots = []string{"@bridgebot:example.com"} })
+	cfg := testTools()
+	cfg.BridgeBots = []string{"@bridgebot:example.com"}
+	w := newWorldWith(t, cfg)
 	w.session("a")
 	w.room(roomA, "dm", "Jane Example", store.RoomSettingsPatch{AgentsMayInitiate: on(true), AnonymizeNames: on(true)})
 	if err := store.UpsertMembers(t.Context(), w.pool, roomA, map[string]store.MemberState{

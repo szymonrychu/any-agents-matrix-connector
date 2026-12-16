@@ -1,0 +1,34 @@
+# The least rights the connector needs, in the namespace of the release only: its three kinds, their
+# status, and events. No Secret, no kagent kind, no ClusterRole.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "kagent-matrix-connector.fullname" . }}
+  labels:
+    {{- include "kagent-matrix-connector.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [matrix.szymonrychu.github.io]
+    resources: [matrixconnectors, matrixrooms, matrixaccessrules]
+    verbs: [get, list, watch, create, update, patch, delete]
+  - apiGroups: [matrix.szymonrychu.github.io]
+    resources: [matrixconnectors/status, matrixrooms/status, matrixaccessrules/status]
+    verbs: [get, update, patch]
+  # The recorder writes events.k8s.io events, not core ones.
+  - apiGroups: [events.k8s.io]
+    resources: [events]
+    verbs: [create, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "kagent-matrix-connector.fullname" . }}
+  labels:
+    {{- include "kagent-matrix-connector.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "kagent-matrix-connector.fullname" . }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "kagent-matrix-connector.fullname" . }}
+    namespace: {{ .Release.Namespace }}

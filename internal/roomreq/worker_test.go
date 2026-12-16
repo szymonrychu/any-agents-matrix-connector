@@ -125,7 +125,7 @@ func TestResolve_BridgeRefusalFails(t *testing.T) {
 
 func TestWithoutBridge_Fails(t *testing.T) {
 	r := newRig(t)
-	off := NewWorker(r.p, bridge.New(config.Bridge{UserID: bot, AccessToken: "x"}), r.m, r.cfg)
+	off := NewWorker(r.p, bridge.New(config.Bridge{UserID: bot, AccessToken: "x"}), r.m, r.cfg, r.sets)
 	a := r.add(resolving("Jane"))
 	b := r.add(facebook("100"))
 	if err := off.tick(t.Context()); err != nil {

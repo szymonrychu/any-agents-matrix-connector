@@ -22,6 +22,7 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/crash"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -37,6 +38,7 @@ const (
 type Chat struct {
 	p       *pgxpool.Pool
 	cfg     config.Tools
+	src     settings.Source
 	sp      contract.SendPolicy
 	files   contract.FileClaims
 	wake    contract.Wake
@@ -45,8 +47,8 @@ type Chat struct {
 }
 
 // NewChat returns the module. wake is the one the outbox listens to: it is rung when a send is stored.
-func NewChat(p *pgxpool.Pool, cfg config.Tools, sp contract.SendPolicy, files contract.FileClaims, outbox contract.Wake) contract.ToolModule {
-	return &Chat{p: p, cfg: cfg, sp: sp, files: files, wake: outbox,
+func NewChat(p *pgxpool.Pool, cfg config.Tools, src settings.Source, sp contract.SendPolicy, files contract.FileClaims, outbox contract.Wake) contract.ToolModule {
+	return &Chat{p: p, cfg: cfg, src: src, sp: sp, files: files, wake: outbox,
 		labeler: anonymize.NewLabeler(cfg.AnonymizeAdmins, cfg.FacebookID), log: slog.Default()}
 }
 
@@ -178,7 +180,8 @@ func resolve(ctx context.Context, db store.DB, c contract.Caller, field, ref str
 // target is the room of a send with what decides it.
 type target struct {
 	roomID   string
-	bound    bool // the session is bound to the room already
+	bound    bool               // the session is bound to the room already
+	snap     *settings.Snapshot // the one snapshot of the decision, taken under the lock of the session
 	settings store.RoomSettings
 }
 
@@ -189,7 +192,11 @@ func (c *Chat) room(ctx context.Context, tx pgx.Tx, caller contract.Caller, name
 	if err != nil {
 		return target{}, err
 	}
-	t := target{roomID: named, bound: b != nil}
+	snap, err := c.src.Current(ctx)
+	if err != nil {
+		return target{}, err
+	}
+	t := target{roomID: named, bound: b != nil, snap: snap}
 	switch {
 	case b != nil && named != "" && named != b.RoomID:
 		return target{}, refusal(codeRoomBound, "room: this session is bound to another room")
@@ -198,18 +205,19 @@ func (c *Chat) room(ctx context.Context, tx pgx.Tx, caller contract.Caller, name
 	case named == "":
 		return target{}, refusal(codeRoomUnbound, "room_id: this session is bound to no room, name one")
 	}
+	t.settings = snap.Room(t.roomID)
 	return t, nil
 }
 
 // mayAct refuses a session whose turn in the room ended (R48) and a room that the send policy
 // closes to agents (deny rules, pause). Sends, reactions and writing notes all pass it.
-func (c *Chat) mayAct(ctx context.Context, tx pgx.Tx, caller contract.Caller, roomID string) error {
+func (c *Chat) mayAct(ctx context.Context, tx pgx.Tx, snap *settings.Snapshot, caller contract.Caller, roomID string) error {
 	if ending, ended, err := store.TurnEnded(ctx, tx, caller.SessionID, roomID); err != nil {
 		return err
 	} else if ended {
 		return refusal(codeTurnEnded, "the turn of this session ended ("+ending+"): nothing more can be sent for it")
 	}
-	reason, err := c.sp.AgentMaySend(ctx, tx, roomID)
+	reason, err := c.sp.AgentMaySend(ctx, tx, snap, roomID)
 	if err != nil {
 		return err
 	}
@@ -222,11 +230,7 @@ func (c *Chat) mayAct(ctx context.Context, tx pgx.Tx, caller contract.Caller, ro
 // admit checks the room against the rules for an agent and, for a session without a room, the
 // two conditions of starting a chat there. The caller holds the lock of the session.
 func (c *Chat) admit(ctx context.Context, tx pgx.Tx, caller contract.Caller, t *target) error {
-	if err := c.mayAct(ctx, tx, caller, t.roomID); err != nil {
-		return err
-	}
-	var err error
-	if t.settings, err = store.RoomSettingsFor(ctx, tx, t.roomID); err != nil {
+	if err := c.mayAct(ctx, tx, t.snap, caller, t.roomID); err != nil {
 		return err
 	}
 	if t.bound {
@@ -248,7 +252,8 @@ func (c *Chat) admit(ctx context.Context, tx pgx.Tx, caller contract.Caller, t *
 }
 
 // limits refuses a send over the rate limit of the session or the hourly cap of the room.
-func (c *Chat) limits(ctx context.Context, tx pgx.Tx, caller contract.Caller, roomID string, newChunks int) error {
+func (c *Chat) limits(ctx context.Context, tx pgx.Tx, snap *settings.Snapshot, caller contract.Caller, roomID string, newChunks int) error {
+	limits := snap.Limits()
 	if err := store.LockRoom(ctx, tx, roomID); err != nil { // two sessions cannot pass the room cap together
 		return err
 	}
@@ -256,8 +261,8 @@ func (c *Chat) limits(ctx context.Context, tx pgx.Tx, caller contract.Caller, ro
 	if err != nil {
 		return err
 	}
-	if recent >= c.cfg.RatePerMinute {
-		return refusal(codeRateLimited, "at most "+strconv.Itoa(c.cfg.RatePerMinute)+" sends per session in 60 s")
+	if recent >= limits.Agent.SendsPerMinute {
+		return refusal(codeRateLimited, "at most "+strconv.Itoa(limits.Agent.SendsPerMinute)+" sends per session in 60 s")
 	}
 	sizes, err := store.RoomSendSizes(ctx, tx, roomID, roomSeconds)
 	if err != nil {
@@ -265,21 +270,21 @@ func (c *Chat) limits(ctx context.Context, tx pgx.Tx, caller contract.Caller, ro
 	}
 	used := newChunks
 	for _, s := range sizes {
-		used += c.chunkCount(s.Kind, deref(s.Text), s.Files)
+		used += chunkCount(limits.Turns.ReplyChunkChars, s.Kind, deref(s.Text), s.Files)
 	}
-	if used > c.cfg.RoomChunksPerHour {
-		return refusal(codeRoomChunkLimit, "room: at most "+strconv.Itoa(c.cfg.RoomChunksPerHour)+" chunks per hour to one room")
+	if used > limits.Agent.RoomChunksPerHour {
+		return refusal(codeRoomChunkLimit, "room: at most "+strconv.Itoa(limits.Agent.RoomChunksPerHour)+" chunks per hour to one room")
 	}
 	return nil
 }
 
 // chunkCount is the number of Matrix events one send puts into its room: a reaction is one, a
 // message one per chunk of text plus one per file, and at least one.
-func (c *Chat) chunkCount(kind, text string, files int) int {
+func chunkCount(chunkChars int, kind, text string, files int) int {
 	if kind == "reaction" {
 		return 1
 	}
-	return max(1, len(chunks.Split(text, c.cfg.ReplyChunkChars))+files)
+	return max(1, len(chunks.Split(text, chunkChars))+files)
 }
 
 func deref(s *string) string {
@@ -399,8 +404,8 @@ func (c *Chat) storeSend(ctx context.Context, tx pgx.Tx, caller contract.Caller,
 	if dup != nil {
 		return sendOut{}, c.duplicate(caller, dup)
 	}
-	pieces := chunks.Split(text, c.cfg.ReplyChunkChars)
-	if err := c.limits(ctx, tx, caller, t.roomID, max(1, len(pieces)+len(in.FileIDs))); err != nil {
+	pieces := chunks.Split(text, t.snap.Limits().Turns.ReplyChunkChars)
+	if err := c.limits(ctx, tx, t.snap, caller, t.roomID, max(1, len(pieces)+len(in.FileIDs))); err != nil {
 		return sendOut{}, err
 	}
 	id, err := store.InsertSend(ctx, tx, s)
@@ -456,7 +461,7 @@ func (c *Chat) claim(ctx context.Context, tx pgx.Tx, caller contract.Caller, t t
 		}
 		uploads[n] = id
 	}
-	files, err := c.files.Claim(ctx, tx, caller, t.roomID, sendID, uploads)
+	files, err := c.files.Claim(ctx, tx, t.snap, caller, t.roomID, sendID, uploads)
 	if err != nil {
 		return nil, err
 	}

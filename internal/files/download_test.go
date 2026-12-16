@@ -11,6 +11,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 )
 
 func uuidNew() uuid.UUID { return uuid.New() }
@@ -26,7 +27,7 @@ func bigAddress(t *testing.T, r *rig, cs *mcp.ClientSession, data []byte) string
 	return url
 }
 
-func smallInline(c *config.Files) { c.InlineMaxBytes = 100 }
+func smallInline(c *config.Files, _ *settings.Values) { c.InlineMaxBytes = 100 }
 
 func TestDownload_OnceAndExpires(t *testing.T) {
 	r := newRig(t, smallInline)

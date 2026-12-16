@@ -35,6 +35,51 @@ databaseUrl:
   secretName: ""
   key: url
 
+# The MatrixConnector object (the chart renders it with the name of the release). Its spec is
+# copied as given and the chart adds no default, because every field that helm writes belongs to git
+# and cannot be changed on the page. Fields: see the CRD (kubectl explain matrixconnectors.spec).
+# connector:
+#   spec:
+#     defaultPolicy: Deny
+#     turns:
+#       runTimeout: 30m
+#     agents:
+#       - {namespace: kagent, name: assistant, runTimeout: 4h, mayRequestRooms: true}
+connector:
+  spec: {}
+
+# The JSON API for any-agents, on port 8082 and inside the cluster only. Off by default. When on,
+# set env.API_CALLERS (comma separated ServiceAccount subjects, system:serviceaccount:<ns>:<name>) and
+# env.API_ALERT_LINK_PREFIX; env.API_PERSON_CLIENTS is required too; env.API_ALERTS_PER_HOUR is optional.
+# API_ADDR is fixed by the chart.
+api:
+  enabled: false
+
+# CiliumNetworkPolicies, off by default. When on, the pod can reach the API server (toEntities
+# kube-apiserver) and nothing else unless you say so: a policy that selects the pod makes deny the
+# default of its direction. So both lists below are required and must name everything the pod needs:
+#   egress.extra:  database, the Matrix homeserver, kagent, the OIDC issuers, DNS, ...
+#   ingress.extra: callers of the tools (8080), the page (8081, the gateway) and metrics (9090)
+# Port 8082 (api.enabled) is open to the pods that match ingress.api only. Rules are Cilium rules, e.g.
+# egress:
+#   extra:
+#     - toEndpoints:
+#         - matchLabels: {"k8s:io.kubernetes.pod.namespace": kube-system, "k8s:k8s-app": kube-dns}
+#       toPorts: [{ports: [{port: "53", protocol: ANY}], rules: {dns: [{matchPattern: "*"}]}}]
+#     - toFQDNs: [{matchName: matrix.example.com}]
+#       toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+# ingress:
+#   api: {namespace: console, podLabels: {app.kubernetes.io/name: any-agents}}
+networkPolicy:
+  enabled: false
+  egress:
+    extra: []
+  ingress:
+    api:
+      namespace: ""
+      podLabels: {}
+    extra: []
+
 # Time the pod gets to stop. MATRIX_SHUTDOWN_GRACE_SECONDS (default 20) must be
 # below it: the chart refuses to render otherwise.
 terminationGracePeriodSeconds: 30

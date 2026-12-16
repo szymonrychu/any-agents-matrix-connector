@@ -18,6 +18,7 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 )
@@ -68,6 +69,7 @@ type rig struct {
 	br     *fakebridge.Bridge
 	m      *spyMatrix
 	cfg    config.RoomRequests
+	sets   *settings.Memory
 	tool   *tool
 	worker *Worker
 	policy *fakePolicy
@@ -76,7 +78,7 @@ type rig struct {
 // fakePolicy refuses the rooms in deny, as a deny rule does.
 type fakePolicy struct{ deny map[string]bool }
 
-func (p *fakePolicy) AgentMaySend(_ context.Context, _ store.DB, roomID string) (string, error) {
+func (p *fakePolicy) AgentMaySend(_ context.Context, _ store.DB, _ *settings.Snapshot, roomID string) (string, error) {
 	if p.deny[roomID] {
 		return "denied: room", nil
 	}
@@ -105,17 +107,18 @@ func newRig(t *testing.T) *rig {
 	br := fakebridge.New(t, bot, syn.Token)
 	r := &rig{
 		t: t, p: storetest.New(t), syn: syn, br: br, m: &spyMatrix{Matrix: mc},
-		cfg: config.RoomRequests{Identity: identity(), PerHour: 10, OwnerRoom: ownerRoom, PagePublicURL: pageURL},
+		cfg:  config.RoomRequests{Identity: identity(), PagePublicURL: pageURL},
+		sets: settings.NewMemory(settings.Values{OwnerRoom: ownerRoom, Limits: settings.Limits{Agent: settings.AgentLimits{RoomRequestsPerHour: 10}}}),
 	}
 	r.policy = &fakePolicy{deny: map[string]bool{}}
-	r.tool = NewTool(r.p, r.cfg, r.policy).(*tool)
+	r.tool = NewTool(r.p, r.cfg, r.sets, r.policy).(*tool)
 	r.worker = r.newWorker()
 	return r
 }
 
 func (r *rig) newWorker() *Worker {
 	b := bridge.New(config.Bridge{ProvisioningURL: r.br.URL, UserID: bot, AccessToken: config.Secret(r.syn.Token)})
-	return NewWorker(r.p, b, r.m, r.cfg)
+	return NewWorker(r.p, b, r.m, r.cfg, r.sets)
 }
 
 func (r *rig) exec(sql string, args ...any) {
@@ -132,7 +135,7 @@ func (r *rig) room(id, kind, membership string, messageRequest bool) {
 
 func (r *rig) permit(agent string) {
 	r.t.Helper()
-	if err := store.SetAgentPermission(r.t.Context(), r.p, agent, true); err != nil {
+	if err := r.sets.SetAgentRight(r.t.Context(), agent, true); err != nil {
 		r.t.Fatal(err)
 	}
 }

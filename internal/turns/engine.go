@@ -19,6 +19,7 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/anonymize"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -50,8 +51,8 @@ type Engine struct {
 	p             *pgxpool.Pool
 	k             contract.Kagent
 	m             contract.Matrix
-	cfg           config.Turns
-	defaultPolicy string // MATRIX_DEFAULT_POLICY, for the access rules at claim
+	id            config.Identity
+	src           settings.Source
 	inbox, outbox contract.Wake
 	tm            contract.TurnMetrics
 	labels        *anonymize.Labeler
@@ -63,14 +64,14 @@ type Engine struct {
 	rooms map[string]contract.Wake // the rooms with a goroutine, and how to wake it
 }
 
-// New makes the engine. defaultPolicy is MATRIX_DEFAULT_POLICY (config.Policy.DefaultPolicy): a
-// message is judged by the access rules again when a run takes it, as the sync judged it. inbox
-// rings when the sync stored messages; the engine rings outbox when it has queued a post. It uses
-// m for typing notices and read receipts only.
-func New(p *pgxpool.Pool, k contract.Kagent, m contract.Matrix, cfg config.Turns, defaultPolicy string, inbox, outbox contract.Wake, tm contract.TurnMetrics) *Engine {
+// New makes the engine. It reads the limits, the rules, the settings of the rooms and the default
+// agent from src at each decision: a message is judged by the access rules again when a run takes
+// it, as the sync judged it. inbox rings when the sync stored messages; the engine rings outbox
+// when it has queued a post. It uses m for typing notices and read receipts only.
+func New(p *pgxpool.Pool, k contract.Kagent, m contract.Matrix, id config.Identity, src settings.Source, inbox, outbox contract.Wake, tm contract.TurnMetrics) *Engine {
 	return &Engine{
-		p: p, k: k, m: m, cfg: cfg, defaultPolicy: defaultPolicy, inbox: inbox, outbox: outbox, tm: tm,
-		labels: anonymize.NewLabeler(cfg.AnonymizeAdmins, cfg.FacebookID),
+		p: p, k: k, m: m, id: id, src: src, inbox: inbox, outbox: outbox, tm: tm,
+		labels: anonymize.NewLabeler(id.AnonymizeAdmins, id.FacebookID),
 		clk:    realClock{}, log: slog.Default(),
 		ended: contract.NewWake(), rooms: map[string]contract.Wake{},
 	}
@@ -159,10 +160,14 @@ func (e *Engine) wakeRooms() {
 func (e *Engine) room(ctx context.Context, roomID string, wake contract.Wake) (again bool) {
 	run, err := store.OpenRun(ctx, e.p, roomID)
 	if err == nil && run != nil {
-		t := &turn{Engine: e, run: *run, wake: wake, log: e.log.With(slog.Int64("run", run.ID), slog.String("room", roomID))}
-		t.typing = &typing{e: e, roomID: roomID, log: t.log}
-		defer t.typing.stop()
-		err = t.work(ctx)
+		var snap *settings.Snapshot
+		if snap, err = e.src.Current(ctx); err == nil {
+			t := &turn{Engine: e, run: *run, wake: wake, limit: snap.RunTimeout(roomID, run.Agent),
+				log: e.log.With(slog.Int64("run", run.ID), slog.String("room", roomID))}
+			t.typing = &typing{e: e, roomID: roomID, log: t.log}
+			defer t.typing.stop()
+			err = t.work(ctx)
+		}
 	}
 	switch {
 	case ctx.Err() != nil:

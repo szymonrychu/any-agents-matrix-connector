@@ -14,6 +14,7 @@ import (
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/prompt"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -66,12 +67,16 @@ func (c *Chat) notesGet(ctx context.Context, _ *mcp.CallToolRequest, in notesGet
 	if err != nil {
 		return nil, notesOut{}, err
 	}
+	snap, err := c.src.Current(ctx)
+	if err != nil {
+		return nil, notesOut{}, err
+	}
 	rows, err := store.NoteSections(ctx, c.p, room)
 	if err != nil {
 		return nil, notesOut{}, err
 	}
 	c.log.Info("notes read", slog.String("session", caller.SessionID.String()), slog.String("section", in.Section))
-	return nil, c.notes(room, rows, in.Section), nil
+	return nil, c.notes(snap.Limits(), room, rows, in.Section), nil
 }
 
 func (c *Chat) notesUpdate(ctx context.Context, _ *mcp.CallToolRequest, in notesUpdateIn) (*mcp.CallToolResult, notesOut, error) {
@@ -90,16 +95,21 @@ func (c *Chat) notesUpdate(ctx context.Context, _ *mcp.CallToolRequest, in notes
 		if caller, room, err = contract.OwnRoom(ctx, tx); err != nil {
 			return err
 		}
-		if err = c.mayAct(ctx, tx, caller, room); err != nil {
+		snap, err := c.src.Current(ctx)
+		if err != nil {
 			return err
 		}
+		if err = c.mayAct(ctx, tx, snap, caller, room); err != nil {
+			return err
+		}
+		limits := snap.Limits()
 		written, err = store.PutNoteSection(ctx, tx, room, in.Section, in.Body, in.ExpectedVersion, caller.Agent.String(),
-			c.cfg.NotesSectionMaxChars, c.cfg.NotesMaxChars)
+			limits.Notes.SectionMaxChars, limits.Notes.MaxChars)
 		if err != nil {
 			return err
 		}
 		rows, err := store.NoteSections(ctx, tx, room)
-		out = c.notes(room, rows, "")
+		out = c.notes(limits, room, rows, "")
 		return err
 	})
 	var tooBig *store.SectionTooLargeError
@@ -124,18 +134,18 @@ func (c *Chat) notesUpdate(ctx context.Context, _ *mcp.CallToolRequest, in notes
 
 // notes renders the sections of a room. A section that was never written is empty with version 0.
 // only narrows the sections and the body to one section; the totals stay those of the room.
-func (c *Chat) notes(room string, rows []store.RoomNoteSection, only string) notesOut {
+func (c *Chat) notes(limits settings.Limits, room string, rows []store.RoomNoteSection, only string) notesOut {
 	stored := map[string]store.RoomNoteSection{}
 	total := 0
 	for _, r := range rows {
 		stored[r.Section] = r
 		total += utf8.RuneCountInString(r.Body)
 	}
-	rule := c.cfg.MemoryRule
+	rule := limits.Turns.MemoryRule
 	if rule == "" {
 		rule = prompt.MemoryRule
 	}
-	out := notesOut{RoomID: room, Chars: total, MaxChars: c.cfg.NotesMaxChars, SectionMaxChars: c.cfg.NotesSectionMaxChars,
+	out := notesOut{RoomID: room, Chars: total, MaxChars: limits.Notes.MaxChars, SectionMaxChars: limits.Notes.SectionMaxChars,
 		Sections: []sectionOut{}, Rule: rule}
 	var parts []string
 	for _, spec := range prompt.NoteSections {

@@ -87,7 +87,7 @@ func TestNotes_WholeAndBySection(t *testing.T) {
 }
 
 func TestNotes_RuleOverride(t *testing.T) {
-	w, token := notesWorld(t, func(c *configTools) { c.MemoryRule = "R" })
+	w, token := notesWorld(t, func(c *configTools) { c.Limits.Turns.MemoryRule = "R" })
 	if got := str(w.call(token, "chat_notes_get", nil).Data, "rule"); got != "R" {
 		t.Errorf("rule = %q", got)
 	}
@@ -151,7 +151,7 @@ func TestNotes_UpdateBumpsOnlyThatSection(t *testing.T) {
 }
 
 func TestNotes_Caps(t *testing.T) {
-	small := func(c *configTools) { c.NotesMaxChars, c.NotesSectionMaxChars = 150, 100 }
+	small := func(c *configTools) { c.Limits.Notes.MaxChars, c.Limits.Notes.SectionMaxChars = 150, 100 }
 	for _, c := range []struct{ body, code, message string }{
 		{strings.Repeat("x", 101), "section_too_large", "section requests: at most 100 characters, got 101"},
 		{strings.Repeat("x", 100), "notes_too_large", "all sections: at most 150 characters, got 190"},
@@ -172,7 +172,7 @@ func TestNotes_Caps(t *testing.T) {
 }
 
 func TestNotes_CapCountsCodePoints(t *testing.T) {
-	w, token := notesWorld(t, func(c *configTools) { c.NotesMaxChars, c.NotesSectionMaxChars = 150, 100 })
+	w, token := notesWorld(t, func(c *configTools) { c.Limits.Notes.MaxChars, c.Limits.Notes.SectionMaxChars = 150, 100 })
 	got := put(w, token, "requests", strings.Repeat("\U0001f600", 100), 0)
 	if got.IsError || got.Data["chars"] != 100.0 {
 		t.Errorf("answer = %+v", got)
@@ -200,7 +200,7 @@ func TestNotes_StaleVersionConflicts(t *testing.T) {
 }
 
 func TestNotes_ConcurrentUpdatesRespectTheTotalCap(t *testing.T) {
-	w, token := notesWorld(t, func(c *configTools) { c.NotesMaxChars, c.NotesSectionMaxChars = 150, 100 })
+	w, token := notesWorld(t, func(c *configTools) { c.Limits.Notes.MaxChars, c.Limits.Notes.SectionMaxChars = 150, 100 })
 	var wg sync.WaitGroup
 	results := make([]answer, 2)
 	for n, section := range []string{"preferences", "requests"} {

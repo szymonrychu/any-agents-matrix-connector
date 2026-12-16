@@ -288,7 +288,7 @@ func TestSync_MessageAndPositionInOneTx(t *testing.T) {
 		t.Fatalf("message stored without the commit: %v", got)
 	}
 	// A new process takes the same response again and stores it once.
-	r.s = NewSyncer(r.s.c, r.db, r.in, r.w, r.met)
+	r.s = NewSyncer(r.s.c, r.db, r.cfg, r.in, r.w, r.met)
 	r.once()
 	r.once()
 	if got := r.bodies(); !slices.Equal(got, []string{"once"}) {
@@ -376,7 +376,7 @@ func TestSync_LostFilterIsRecreatedAndStaleReplaced(t *testing.T) {
 	r.start(roomA)
 	// A new process finds its filter gone (a new server) and makes another one.
 	r.f.FailNext("/filter/", 404, 0)
-	r.s = NewSyncer(r.s.c, r.db, r.in, r.w, r.met)
+	r.s = NewSyncer(r.s.c, r.db, r.cfg, r.in, r.w, r.met)
 	r.once()
 	if n := len(r.f.Filters()); n != 2 {
 		t.Errorf("filters = %d, want 2", n)
@@ -384,13 +384,13 @@ func TestSync_LostFilterIsRecreatedAndStaleReplaced(t *testing.T) {
 	// A stored filter that differs from ours is replaced.
 	exec(t, r, "UPDATE sync_state SET filter_id = '0'")
 	r.f.FailNext("/never/", 500, 0)
-	r.s = NewSyncer(r.s.c, r.db, r.in, r.w, r.met)
+	r.s = NewSyncer(r.s.c, r.db, r.cfg, r.in, r.w, r.met)
 	r.once()
 	if n := len(r.f.Filters()); n != 2 {
 		t.Errorf("the current filter was replaced: %d filters", n)
 	}
 	exec(t, r, "UPDATE sync_state SET filter_id = '1'")
-	r.s = NewSyncer(r.s.c, r.db, r.in, r.w, r.met)
+	r.s = NewSyncer(r.s.c, r.db, r.cfg, r.in, r.w, r.met)
 	r.once()
 	if n := len(r.f.Filters()); n != 2 {
 		t.Errorf("filters = %d", n)
@@ -550,7 +550,7 @@ func TestSync_MediaStoredAndAnonymized(t *testing.T) {
 	r.start(roomA)
 	r.f.AddRoom(roomB, nil, map[string]string{bot: "Bot", alice: "Alice"})
 	r.once()
-	exec(t, r, "INSERT INTO room_settings (room_id, anonymize_names) VALUES ('"+roomB+"', true)")
+	patchRoom(t, r, roomB, store.RoomSettingsPatch{AnonymizeNames: store.Put(true)})
 	img := map[string]any{"msgtype": "m.image", "body": "IMG.jpg", "url": "mxc://example.com/i",
 		"info": map[string]any{"mimetype": "image/jpeg", "size": 12, "w": 3, "h": 4}}
 	r.f.Post(roomA, alice, img)
@@ -653,21 +653,15 @@ func TestSync_DecideRunsOncePerEvent(t *testing.T) {
 // TestSync_RealIntake runs the sync loop with the real policy.Intake instead of the fake.
 func TestSync_RealIntake(t *testing.T) {
 	r := newRig(t)
-	cfg := policy.NewIntake(config.Policy{
-		Identity:           r.s.cfg.Identity,
-		RoomPolicy:         config.RoomPolicy{DefaultPolicy: "deny", GroupTrigger: "mention"},
-		MaxQueuedPerRoom:   20,
-		MediaMentionWindow: 120 * time.Second,
-	})
-	r.s.in = cfg
+	r.s.in = policy.NewIntake(r.s.cfg.Identity)
 	r.f.AddRoom(roomA, nil, map[string]string{bot: "Bot", alice: "Alice", "@mallory:example.com": "Mallory"})
 	r.f.AddRoom(roomB, nil, map[string]string{bot: "Bot", alice: "Alice"})
 	r.once()
 	rule(t, r, "allow", "room", roomA)
 	rule(t, r, "allow", "room", roomB)
 	rule(t, r, "deny", "user", "@mallory:example.com")
-	exec(t, r, "INSERT INTO room_settings (room_id, trigger) VALUES ('"+roomA+"', 'all')")
-	exec(t, r, "INSERT INTO room_settings (room_id, paused, trigger) VALUES ('"+roomB+"', true, 'all')")
+	patchRoom(t, r, roomA, store.RoomSettingsPatch{Trigger: store.Put("all")})
+	patchRoom(t, r, roomB, store.RoomSettingsPatch{Paused: store.Put(true), Trigger: store.Put("all")})
 	r.f.Post(roomA, alice, text("hello"))
 	r.f.Post(roomA, "@mallory:example.com", text("secret"))
 	r.f.Post(roomB, alice, text("while paused"))
@@ -686,12 +680,7 @@ func TestSync_RealIntake(t *testing.T) {
 // TestSync_RealIntakePromotesPictureOnce: a picture before a mention joins it, once.
 func TestSync_RealIntakePromotesPictureOnce(t *testing.T) {
 	r := newRig(t)
-	r.s.in = policy.NewIntake(config.Policy{
-		Identity:           r.s.cfg.Identity,
-		RoomPolicy:         config.RoomPolicy{DefaultPolicy: "deny", GroupTrigger: "mention"},
-		MaxQueuedPerRoom:   20,
-		MediaMentionWindow: 120 * time.Second,
-	})
+	r.s.in = policy.NewIntake(r.s.cfg.Identity)
 	r.f.AddRoom(roomA, []fakesynapse.Event{fakesynapse.State("m.bridge", "x", bridge, map[string]any{"com.beeper.room_type.v2": "group"})},
 		map[string]string{bot: "Bot", alice: "Alice", "@carol:example.com": "Carol"})
 	r.once()
@@ -715,23 +704,25 @@ func rule(t *testing.T, r *rig, list, kind, value string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.AddRule(t.Context(), r.db, store.AccessRule{List: v.List, Kind: v.Kind, Value: v.Value}); err != nil {
+	if _, err := r.cfg.AddRule(t.Context(), store.AccessRule{List: v.List, Kind: v.Kind, Value: v.Value}); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func realPolicy(r *rig, mod ...func(*config.Policy)) {
-	cfg := config.Policy{
-		Identity:           r.s.cfg.Identity,
-		RoomPolicy:         config.RoomPolicy{DefaultPolicy: "deny", GroupTrigger: "mention"},
-		MaxQueuedPerRoom:   20,
-		MediaMentionWindow: 120 * time.Second,
+func patchRoom(t *testing.T, r *rig, room string, p store.RoomSettingsPatch) {
+	t.Helper()
+	if err := r.cfg.PatchRoom(t.Context(), room, p, nil); err != nil {
+		t.Fatal(err)
 	}
-	cfg.PuppetPattern = regexp.MustCompile(`^@facebook_(?P<id>[0-9]+):`)
+}
+
+func realPolicy(r *rig, mod ...func(*config.Identity)) {
+	id := r.s.cfg.Identity
+	id.PuppetPattern = regexp.MustCompile(`^@facebook_(?P<id>[0-9]+):`)
 	for _, m := range mod {
-		m(&cfg)
+		m(&id)
 	}
-	r.s.in = policy.NewIntake(cfg)
+	r.s.in = policy.NewIntake(id)
 }
 
 // TestSync_ForeignPostInRoomAllowedThroughAPerson: R31, the room is allowed by a user rule or a

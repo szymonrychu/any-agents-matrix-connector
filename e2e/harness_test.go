@@ -26,8 +26,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/crdtest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent/fakekagent"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/kube"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 )
@@ -49,7 +52,7 @@ func TestMain(m *testing.M) {
 		_ = os.RemoveAll(dir)
 		os.Exit(1)
 	}
-	code := m.Run()
+	code := crdtest.Stop(m.Run())
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
 }
@@ -62,12 +65,16 @@ const (
 	wait = 90 * time.Second
 )
 
+const connectorName = "kagent-matrix-connector"
+
 var agent = contract.AgentRef{Namespace: "kagent", Name: "chat"}
 
 // rig is one connector deployment: a database, both fakes and the settings of the binary.
 type rig struct {
 	t     *testing.T
 	pool  *pgxpool.Pool
+	sets  *kube.Store
+	cl    *crdtest.Cluster
 	hs    *fakesynapse.Server
 	fk    *fakekagent.Server
 	env   map[string]string
@@ -114,7 +121,14 @@ func freePort(t *testing.T) int {
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	r := &rig{t: t, pool: storetest.New(t), hs: fakesynapse.New(t), fk: fakekagent.New(t)}
+	pool := storetest.New(t)
+	cl := crdtest.New(t)
+	sets, err := kube.Open(t.Context(), kube.Options{Config: cl.Config, Namespace: cl.Namespace, Instance: connectorName, Pool: pool, Values: settings.DefaultValues()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(sets.Close)
+	r := &rig{t: t, pool: pool, sets: sets, cl: cl, hs: fakesynapse.New(t), fk: fakekagent.New(t)}
 	r.fk.AddAgent(agent, "chat agent", true)
 	tools, page, mtr := freePort(t), freePort(t), freePort(t)
 	r.tools = fmt.Sprintf("http://127.0.0.1:%d", tools)
@@ -140,16 +154,14 @@ func newRig(t *testing.T) *rig {
 		"PAGE_PUBLIC_URL":               "https://kagent.example.com/matrix/",
 		"PAGE_OIDC_ISSUER":              "https://sso.example.com/realms/test",
 		"METRICS_ADDR":                  fmt.Sprintf("127.0.0.1:%d", mtr),
+		"KUBECONFIG":                    cl.Kubeconfig(t),
+		"POD_NAMESPACE":                 cl.Namespace,
+		"CONNECTOR_NAME":                connectorName,
 	}
-	r.exec(`UPDATE settings SET default_agent = $1`, agent.String())
+	if err := r.sets.PatchConnector(context.Background(), settings.ConnectorPatch{DefaultAgent: store.Put(agent.String())}); err != nil {
+		t.Fatal(err)
+	}
 	return r
-}
-
-func (r *rig) exec(sql string, args ...any) {
-	r.t.Helper()
-	if _, err := r.pool.Exec(context.Background(), sql, args...); err != nil {
-		r.t.Fatalf("%s: %v", sql, err)
-	}
 }
 
 func scalar[T any](t *testing.T, db store.DB, sql string, args ...any) T {
@@ -351,7 +363,7 @@ func (r *rig) dm(roomID, person, name string) {
 // allow adds the allow rule of a room.
 func (r *rig) allow(roomID string) {
 	r.t.Helper()
-	if _, err := store.AddRule(context.Background(), r.pool, store.AccessRule{List: "allow", Kind: "room", Value: roomID}); err != nil {
+	if _, err := r.sets.AddRule(context.Background(), store.AccessRule{List: "allow", Kind: "room", Value: roomID}); err != nil {
 		r.t.Fatal(err)
 	}
 }

@@ -15,7 +15,7 @@ import (
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/webp"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 )
 
 // Limits are the size limits of the files that move through the connector.
@@ -29,14 +29,14 @@ type Limits struct {
 }
 
 // LimitsFrom takes the limits from the settings.
-func LimitsFrom(f config.Files) Limits {
+func LimitsFrom(l settings.Limits) Limits {
 	return Limits{
-		InboundMaxBytes:       f.InboundMaxBytes,
-		InboundImageMaxEdge:   f.InboundImageMaxEdge,
-		InboundImageMaxPixels: f.InboundImageMaxPixels,
-		InboundAttachMaxBytes: f.InboundAttachMaxBytes,
-		ImageMaxBytes:         f.ImageMaxBytes,
-		FileMaxBytes:          f.FileMaxBytes,
+		InboundMaxBytes:       l.InboundMedia.MaxBytes,
+		InboundImageMaxEdge:   l.InboundMedia.ImageMaxEdge,
+		InboundImageMaxPixels: l.InboundMedia.ImageMaxPixels,
+		InboundAttachMaxBytes: l.InboundMedia.AttachMaxBytes,
+		ImageMaxBytes:         l.Agent.ImageMaxBytes,
+		FileMaxBytes:          l.Agent.FileMaxBytes,
 	}
 }
 

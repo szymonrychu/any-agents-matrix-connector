@@ -23,7 +23,7 @@ func TestE2E_Isolation(t *testing.T) {
 	r.dm(roomB, bob, "Bob")
 	for room := range words {
 		r.allow(room)
-		if _, err := store.SetRoomSettings(t.Context(), r.pool, room, store.RoomSettingsPatch{AgentsMaySendFiles: store.Put(true)}); err != nil {
+		if err := r.sets.PatchRoom(t.Context(), room, store.RoomSettingsPatch{AgentsMaySendFiles: store.Put(true)}, nil); err != nil {
 			t.Fatal(err)
 		}
 	}

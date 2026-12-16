@@ -43,7 +43,7 @@ func TestPreview_ErrorsAreShown(t *testing.T) {
 func TestPreview_ChangesNothing(t *testing.T) {
 	w := newWorld(t)
 	w.post("/matrix/preview", "template", "x")
-	if n := w.count("SELECT count(*) FROM settings WHERE preamble IS NOT NULL"); n != 0 {
+	if w.snap().Connector().Preamble != "" {
 		t.Error("preview stored a preamble")
 	}
 }

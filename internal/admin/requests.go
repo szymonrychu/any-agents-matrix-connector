@@ -1,38 +1,18 @@
 package admin
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/roomreq"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/roomactions"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
 const requestsHome = prefix + "/requests"
-
-// candidate is a person the bridge found for a name, as the worker stored it.
-type candidate struct {
-	UserID      *string `json:"user_id"`
-	DisplayName string  `json:"display_name"`
-	FacebookID  *string `json:"facebook_id"`
-}
-
-// value is what the form carries for the person: the Facebook id when there is one, else the
-// Matrix id, in the order roomreq.Decide uses to pick the person.
-func (c candidate) value() string {
-	if id := deref(c.FacebookID); id != "" {
-		return id
-	}
-	return deref(c.UserID)
-}
 
 type candidateView struct{ Value, Name, UserID, FacebookID string }
 
@@ -56,20 +36,7 @@ type requestsPage struct {
 	Waiting, Running, Finished []requestRow
 }
 
-// requestToken says what the owner was shown of a request. The decision carries it, and a request
-// that looks different by then is not decided.
-func requestToken(r store.RoomRequest) string {
-	return requestHash(r.Status, r.Action, deref(r.TargetKind), deref(r.Target), deref(r.DisplayName), deref(r.RoomID), deref(r.Agent), string(r.Candidates))
-}
-
-// requestHash is a short fingerprint of what a form showed.
-func requestHash(parts ...string) string {
-	h := sha256.New()
-	for _, part := range parts {
-		_, _ = fmt.Fprintf(h, "%d:%s|", len(part), part)
-	}
-	return hex.EncodeToString(h.Sum(nil))[:24]
-}
+func requestToken(r store.RoomRequest) string { return roomactions.RequestToken(r) }
 
 func personOf(r store.RoomRequest) string {
 	if n := deref(r.DisplayName); n != "" {
@@ -110,12 +77,9 @@ func (s *Server) describe(r store.RoomRequest, titles map[string]string) request
 		row.State, row.Class, row.Waiting = "Waiting for you", "wait", true
 	case store.RequestCandidates:
 		row.State, row.Class, row.Waiting = "Waiting for you: several people match, pick the right one", "wait", true
-		var cands []candidate
-		if json.Unmarshal(r.Candidates, &cands) == nil {
-			for _, c := range cands {
-				if c.value() != "" {
-					row.Candidates = append(row.Candidates, candidateView{Value: c.value(), Name: safe(c.DisplayName), UserID: safe(deref(c.UserID)), FacebookID: safe(deref(c.FacebookID))})
-				}
+		for _, c := range roomactions.ParseCandidates(r.Candidates) {
+			if c.Value() != "" {
+				row.Candidates = append(row.Candidates, candidateView{Value: c.Value(), Name: safe(c.DisplayName), UserID: safe(deref(c.UserID)), FacebookID: safe(deref(c.FacebookID))})
 			}
 		}
 	case store.RequestResolving:
@@ -204,45 +168,19 @@ func (s *Server) handleRequestDecide(approve bool) http.HandlerFunc {
 		if !s.form(w, r) {
 			return
 		}
-		ctx := r.Context()
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		if err != nil || id < 1 {
 			back(w, r, requestsHome, "req_gone")
 			return
 		}
-		row, err := store.RoomRequestByID(ctx, s.p, id)
+		_, err = s.actions.Decide(r.Context(), roomactions.Decision{ID: id, Approve: approve, Seen: r.PostForm.Get("seen"),
+			Pick: r.PostForm.Get("candidate"), By: subjectOf(r)})
 		switch {
-		case err != nil:
-			s.failed(w, r, "request", err)
-			return
-		case row == nil:
+		case errors.Is(err, roomactions.ErrGone):
 			back(w, r, requestsHome, "req_gone")
-			return
-		case row.Status != store.RequestPending && row.Status != store.RequestCandidates:
+		case errors.Is(err, roomactions.ErrDecided):
 			back(w, r, requestsHome, "req_faster")
-			return
-		case r.PostForm.Get("seen") != requestToken(*row):
-			back(w, r, requestsHome, "req_changed")
-			return
-		}
-		var pick *int
-		if approve && row.Status == store.RequestCandidates {
-			var cands []candidate
-			want := r.PostForm.Get("candidate")
-			_ = json.Unmarshal(row.Candidates, &cands)
-			i := slices.IndexFunc(cands, func(c candidate) bool { return want != "" && c.value() == want })
-			if i < 0 {
-				back(w, r, requestsHome, "req_changed")
-				return
-			}
-			pick = &i
-		}
-		switch err := roomreq.Decide(ctx, s.p, id, approve, pick, subjectOf(r)); {
-		case errors.Is(err, roomreq.ErrNotWaiting):
-			back(w, r, requestsHome, "req_faster")
-		case errors.Is(err, roomreq.ErrNotFound):
-			back(w, r, requestsHome, "req_gone")
-		case errors.Is(err, roomreq.ErrBadCandidate):
+		case errors.Is(err, roomactions.ErrChanged):
 			back(w, r, requestsHome, "req_changed")
 		case err != nil:
 			s.failed(w, r, "decide", err)

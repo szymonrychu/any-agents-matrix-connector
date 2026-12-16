@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
@@ -23,25 +22,16 @@ func roomPath(id string, rest ...string) string {
 
 func (w *world) settingsRow(room string) (agent, trigger *string, initiate, files, anon, paused bool, aliases []string, ok bool) {
 	w.t.Helper()
-	rows, err := w.pool.Query(w.t.Context(), "SELECT agent, trigger, agents_may_initiate, agents_may_send_files, anonymize_names, paused, agent_aliases FROM room_settings WHERE room_id = $1", room)
-	if err != nil {
-		w.t.Fatal(err)
-	}
-	defer rows.Close()
-	if !rows.Next() {
-		return
-	}
-	if err := rows.Scan(&agent, &trigger, &initiate, &files, &anon, &paused, &aliases); err != nil {
-		w.t.Fatal(err)
-	}
-	return agent, trigger, initiate, files, anon, paused, aliases, true
+	snap := w.snap()
+	rs := snap.Room(room)
+	return rs.Agent, rs.Trigger, rs.AgentsMayInitiate, rs.AgentsMaySendFiles, rs.AnonymizeNames, rs.Paused, rs.AgentAliases, snap.RoomVersion(room) != "0"
 }
 
 func TestRoomList(t *testing.T) {
 	w := newWorld(t)
 	w.addRoom(dm, "dm", "Alice chat", alice, "Alice", bot, "Bot")
 	w.addRoom(group, "group", "Team", alice, "Alice", bob, "Bob", "@c:example.com", "Carol")
-	w.exec("INSERT INTO access_rules (list, kind, value) VALUES ('allow', 'room', $1)", dm)
+	w.addRule("allow", "room", dm)
 	w.exec("INSERT INTO rooms (room_id, name, membership, inviter, message_request) VALUES ('!req:example.com', 'Stranger', 'join', '@facebookbot:example.com', true)")
 	w.addInbound(group, bob, "Bob", "let me in", "ignored", "not_allowed")
 	w.addInbound(group, bob, "Bob", "please", "ignored", "not_allowed")
@@ -55,7 +45,7 @@ func TestRoomList(t *testing.T) {
 func TestRoomPage(t *testing.T) {
 	w := newWorld(t)
 	w.addRoom(group, "group", "Team", alice, "Alice", bob, "Bob")
-	w.exec("INSERT INTO access_rules (list, kind, value) VALUES ('deny', 'user', $1)", bob)
+	w.addRule("deny", "user", bob)
 	w.addInbound(group, bob, "Bob", "denied text", "ignored", "denied: user")
 	w.addInbound(group, alice, "Alice", "visible text", "handled", "")
 	body := w.get(roomPath(group)).Body.String()
@@ -69,12 +59,12 @@ func TestRoomPage(t *testing.T) {
 func TestRoomAgent_NotReady(t *testing.T) {
 	w := newWorld(t)
 	w.addRoom(dm, "dm", "Chat", alice, "Alice")
-	w.exec("INSERT INTO room_settings (room_id, agent) VALUES ($1, 'ns/gone')", dm)
+	w.patchRoom(dm, store.RoomSettingsPatch{Agent: store.Put("ns/gone")})
 
 	body := w.get(roomPath(dm)).Body.String()
 	contains(t, body, "ns/gone", "does not exist")
 
-	w.exec("UPDATE room_settings SET agent = 'ns/sleeper' WHERE room_id = $1", dm)
+	w.patchRoom(dm, store.RoomSettingsPatch{Agent: store.Put("ns/sleeper")})
 	contains(t, w.get(roomPath(dm)).Body.String(), "ns/sleeper", "not ready")
 
 	// A missing agent is refused and nothing changes.
@@ -104,7 +94,7 @@ func TestRoomAgent_NotReady(t *testing.T) {
 func TestKagentDown_PageWorks(t *testing.T) {
 	w := newWorld(t)
 	w.addRoom(dm, "dm", "Chat", alice, "Alice")
-	w.exec("INSERT INTO room_settings (room_id, agent) VALUES ($1, 'ns/helper')", dm)
+	w.patchRoom(dm, store.RoomSettingsPatch{Agent: store.Put("ns/helper")})
 	w.fk.Close()
 
 	for _, p := range []string{"/matrix/", roomPath(dm), "/matrix/settings", "/matrix/rules", "/matrix/messages", "/matrix/people", "/matrix/requests"} {
@@ -180,7 +170,7 @@ func TestRoomSettings(t *testing.T) {
 	if rec := w.post(roomPath("!nope:example.com", "settings"), "v", "0", "paused", "on"); noticeKey(t, rec) != "room_gone" && rec.Code != http.StatusNotFound {
 		t.Errorf("unknown room: %d %q", rec.Code, rec.Header().Get("Location"))
 	}
-	if n := w.count("SELECT count(*) FROM room_settings WHERE room_id = '!nope:example.com'"); n != 0 {
+	if _, _, _, _, _, _, _, ok := w.settingsRow("!nope:example.com"); ok {
 		t.Error("settings were stored for an unknown room")
 	}
 }
@@ -190,9 +180,7 @@ func TestRoomSettings_StaleFormRefused(t *testing.T) {
 	w.addRoom(group, "group", "Team", alice, "Alice")
 	old := versionOf(t, w.get(roomPath(group)).Body.String())
 	// Somebody else pauses the room after this form was drawn.
-	if _, err := store.SetRoomSettings(t.Context(), w.pool, group, store.RoomSettingsPatch{Paused: store.Put(true)}); err != nil {
-		t.Fatal(err)
-	}
+	w.patchRoom(group, store.RoomSettingsPatch{Paused: store.Put(true)})
 	rec := w.post(roomPath(group, "settings"), "v", old, "paused", "off", "agents_may_initiate", "on")
 	if got := noticeKey(t, rec); got != "stale" {
 		t.Errorf("notice = %q, want stale", got)
@@ -269,17 +257,17 @@ func TestNewConversation_RefusedWhileRunOpen(t *testing.T) {
 func TestAllow_WaitingSender(t *testing.T) {
 	w := newWorld(t)
 	w.addRoom(dm, "dm", "Alice chat", alice, "Alice", bot, "Bot")
-	cfg := config.Policy{Identity: w.cfg.Identity, RoomPolicy: w.cfg.RoomPolicy, MaxQueuedPerRoom: 20}
-	intake := policy.NewIntake(cfg)
+	intake := policy.NewIntake(w.cfg.Identity)
 	decide := func(n int) contract.Verdict {
 		var v contract.Verdict
 		room, err := store.RoomByID(t.Context(), w.pool, dm)
 		if err != nil {
 			t.Fatal(err)
 		}
+		snap := w.snap()
 		err = store.InTx(t.Context(), w.pool, func(tx pgxTx) error {
 			var err error
-			v, err = intake.Decide(t.Context(), tx, room, contract.Message{EventID: "$m" + url.QueryEscape(string(rune('a'+n))), RoomID: dm, Sender: alice, Body: "hello"})
+			v, err = intake.Decide(t.Context(), tx, snap, room, contract.Message{EventID: "$m" + url.QueryEscape(string(rune('a'+n))), RoomID: dm, Sender: alice, Body: "hello"})
 			return err
 		})
 		if err != nil {
@@ -297,7 +285,7 @@ func TestAllow_WaitingSender(t *testing.T) {
 	if got := noticeKey(t, rec); got != "allowed" {
 		t.Fatalf("notice = %q", got)
 	}
-	if n := w.count("SELECT count(*) FROM access_rules WHERE list = 'allow' AND kind = 'room' AND value = $1", dm); n != 1 {
+	if n := w.countRules("allow", "room", dm); n != 1 {
 		t.Errorf("room rules = %d, want 1", n)
 	}
 	if a, _, _, _, _, _, _, _ := w.settingsRow(dm); a == nil || *a != agent1 {
@@ -308,7 +296,7 @@ func TestAllow_WaitingSender(t *testing.T) {
 	}
 	// Again: nothing is added twice.
 	w.post(roomPath(dm, "allow"), "agent", agent1)
-	if n := w.count("SELECT count(*) FROM access_rules"); n != 1 {
+	if n := len(w.rules()); n != 1 {
 		t.Errorf("rules = %d after a second click", n)
 	}
 	if n := w.count("SELECT count(*) FROM room_requests"); n != 0 {
@@ -325,15 +313,15 @@ func TestAllow_NeedsAnAgent(t *testing.T) {
 			t.Errorf("%v: allowed", kv)
 		}
 	}
-	if n := w.count("SELECT count(*) FROM access_rules"); n != 0 {
+	if n := len(w.rules()); n != 0 {
 		t.Errorf("rules = %d, want none", n)
 	}
 	// With a default agent the room needs none of its own.
-	w.exec("UPDATE settings SET default_agent = $1", agent1)
+	w.setDefaultAgent(agent1)
 	if got := noticeKey(t, w.post(roomPath(dm, "allow"))); got != "allowed" {
 		t.Errorf("with a default agent: %q", got)
 	}
-	if n := w.count("SELECT count(*) FROM access_rules"); n != 1 {
+	if n := len(w.rules()); n != 1 {
 		t.Errorf("rules = %d, want 1", n)
 	}
 }
@@ -368,7 +356,7 @@ func TestAllow_UnknownRoom(t *testing.T) {
 	if noticeKey(t, rec) != "room_gone" && rec.Code != http.StatusNotFound {
 		t.Errorf("unknown room: %d", rec.Code)
 	}
-	if n := w.count("SELECT count(*) FROM access_rules"); n != 0 {
+	if n := len(w.rules()); n != 0 {
 		t.Error("a rule was added for an unknown room")
 	}
 }
@@ -380,7 +368,7 @@ func TestAllow_RoomVersion12ID(t *testing.T) {
 	if got := noticeKey(t, w.post(roomPath(id, "allow"), "agent", agent1)); got != "allowed" {
 		t.Errorf("notice = %q", got)
 	}
-	if n := w.count("SELECT count(*) FROM access_rules WHERE value = $1", id); n != 1 {
+	if n := w.countRules("", "", id); n != 1 {
 		t.Errorf("rules = %d", n)
 	}
 }
@@ -388,7 +376,8 @@ func TestAllow_RoomVersion12ID(t *testing.T) {
 func TestPeople(t *testing.T) {
 	w := newWorld(t)
 	w.addRoom(group, "group", "Team", alice, "Alice A", bob, "Bob B")
-	w.exec("INSERT INTO access_rules (list, kind, value) VALUES ('allow', 'user', $1), ('deny', 'user', $2)", alice, bob)
+	w.addRule("allow", "user", alice)
+	w.addRule("deny", "user", bob)
 	body := w.get("/matrix/people").Body.String()
 	contains(t, body, "Alice A", "Bob B", "Team", "allowed", "blocked")
 	body = w.get("/matrix/people?q=bob").Body.String()

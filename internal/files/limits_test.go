@@ -19,6 +19,7 @@ import (
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/media"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 )
 
 // uploadsInParallel asks for n addresses at once and counts the answers by code.
@@ -102,13 +103,19 @@ func TestUpload_RoomCountIsCapped(t *testing.T) {
 
 func TestUpload_BytesAreCapped(t *testing.T) {
 	// A session: FilesPerSend * FileMaxBytes together.
-	r := newRig(t, func(c *config.Files) { c.FileMaxBytes = 1000; c.FilesPerSend = 2 })
+	r := newRig(t, func(_ *config.Files, v *settings.Values) {
+		v.Limits.Agent.FileMaxBytes = 1000
+		v.Limits.Agent.FilesPerSend = 2
+	})
 	cs := r.agent(r.session(roomA, true))
 	if got := uploadsInParallel(t, cs, 5, 1000); got["ok"] != 2 || got["room_file_bytes_limit"] != 3 {
 		t.Errorf("5 parallel calls of 1000 bytes = %v, want 2 ok and 3 room_file_bytes_limit", got)
 	}
 	// A room: the budget of the hour covers what waits and what was sent.
-	r = newRig(t, func(c *config.Files) { c.RoomFileBytesPerHour = 100; c.FilesPerSend = 8 })
+	r = newRig(t, func(_ *config.Files, v *settings.Values) {
+		v.Limits.Agent.RoomFileBytesPerHour = 100
+		v.Limits.Agent.FilesPerSend = 8
+	})
 	s := r.session(roomA, true)
 	cs = r.agent(s)
 	if got := uploadsInParallel(t, cs, 6, 30); got["ok"] != 3 || got["room_file_bytes_limit"] != 3 {
@@ -120,7 +127,7 @@ func TestUpload_BytesAreCapped(t *testing.T) {
 
 // Stored bytes count once: waiting as an upload, then as a send.
 func TestUpload_StoredBytesAreNotCountedTwice(t *testing.T) {
-	r := newRig(t, func(c *config.Files) { c.RoomFileBytesPerHour = 100 })
+	r := newRig(t, func(_ *config.Files, v *settings.Values) { v.Limits.Agent.RoomFileBytesPerHour = 100 })
 	s := r.session(roomA, true)
 	cs := r.agent(s)
 	id, url := r.upload(cs, "a.txt", 60)

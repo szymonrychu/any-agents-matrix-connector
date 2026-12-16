@@ -264,7 +264,7 @@ func TestE2E_GroupDenyAndMention(t *testing.T) {
 		fakesynapse.State("m.room.name", "", alice, map[string]any{"name": "Friends"}),
 	}, map[string]string{r.hs.UserID: "Bot", bridge: "bridge", alice: "Alice", bob: "Bob", carol: "Carol"})
 	r.allow(roomA)
-	if _, err := store.AddRule(t.Context(), r.pool, store.AccessRule{List: "deny", Kind: "user", Value: bob}); err != nil {
+	if _, err := r.sets.AddRule(t.Context(), store.AccessRule{List: "deny", Kind: "user", Value: bob}); err != nil {
 		t.Fatal(err)
 	}
 	r.waitReady(r.serve(nil))
@@ -417,7 +417,7 @@ func (r *rig) flagged(roomID, person, name string) {
 	r.t.Helper()
 	r.dm(roomID, person, name)
 	r.allow(roomID)
-	if _, err := store.SetRoomSettings(r.t.Context(), r.pool, roomID, store.RoomSettingsPatch{AgentsMayInitiate: store.Put(true)}); err != nil {
+	if err := r.sets.PatchRoom(r.t.Context(), roomID, store.RoomSettingsPatch{AgentsMayInitiate: store.Put(true)}, nil); err != nil {
 		r.t.Fatal(err)
 	}
 }
@@ -567,7 +567,7 @@ func TestE2E_SendReplyAndReaction(t *testing.T) {
 func TestE2E_Refusals(t *testing.T) {
 	r := newRig(t)
 	r.flagged(roomA, bob, "Bob") // denied below
-	if _, err := store.AddRule(t.Context(), r.pool, store.AccessRule{List: "deny", Kind: "user", Value: bob}); err != nil {
+	if _, err := r.sets.AddRule(t.Context(), store.AccessRule{List: "deny", Kind: "user", Value: bob}); err != nil {
 		t.Fatal(err)
 	}
 	r.dm(roomB, alice, "Alice") // allowed, agents may not start a chat

@@ -14,6 +14,7 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/media"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/prompt"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -91,18 +92,17 @@ func (e *Engine) openLocked(ctx context.Context, tx pgx.Tx, roomID string, b *st
 	if open, err := store.OpenRun(ctx, tx, roomID); err != nil || open != nil {
 		return false, err
 	}
-	rs, err := store.RoomSettingsFor(ctx, tx, roomID)
+	// The snapshot is taken under the locks, so that a decision of this transaction sees the
+	// settings as they are when it opens the run, and it is the one snapshot of the decision.
+	snap, err := e.src.Current(ctx)
 	if err != nil {
 		return false, err
 	}
-	s, err := store.GetSettings(ctx, tx)
-	if err != nil {
-		return false, err
-	}
+	rs := snap.Room(roomID)
 	if rs.Paused { // stored a moment before the pause
 		return false, e.ignore(ctx, tx, roomID, policy.ReasonPaused)
 	}
-	agent, assigned := store.EffectiveAgent(rs, s)
+	agent, assigned := snap.EffectiveAgent(roomID)
 	if _, err := contract.ParseAgentRef(agent); err != nil {
 		assigned = false
 	}
@@ -133,11 +133,11 @@ func (e *Engine) openLocked(ctx context.Context, tx pgx.Tx, roomID string, b *st
 		if !assigned {
 			return false, e.ignore(ctx, tx, roomID, reasonNoAgent)
 		}
-		if n, err := store.CountFirstRuns(ctx, tx); err != nil || n >= e.cfg.MaxNewSessions {
+		if n, err := store.CountFirstRuns(ctx, tx); err != nil || n >= snap.Limits().Turns.MaxNewSessions {
 			return false, err
 		}
 	}
-	if left, err := e.recheck(ctx, tx, roomID); err != nil || left == 0 {
+	if left, err := e.recheck(ctx, tx, snap, roomID); err != nil || left == 0 {
 		return false, err
 	}
 	created, err := store.CreateRun(ctx, tx, run)
@@ -156,7 +156,7 @@ func (e *Engine) openLocked(ctx context.Context, tx pgx.Tx, roomID string, b *st
 			return false, errors.Join(err, errNotNow)
 		}
 	}
-	text, err := e.render(ctx, tx, created, rows, rs, s)
+	text, err := e.render(ctx, tx, snap, created, rows)
 	if err != nil {
 		return false, err
 	}
@@ -169,7 +169,7 @@ func (e *Engine) openLocked(ctx context.Context, tx pgx.Tx, roomID string, b *st
 
 // recheck judges the new messages of a room by the access rules once more, exactly as the sync
 // does: a rule added or removed after a message was stored wins. It returns how many are left.
-func (e *Engine) recheck(ctx context.Context, tx pgx.Tx, roomID string) (int, error) {
+func (e *Engine) recheck(ctx context.Context, tx pgx.Tx, snap *settings.Snapshot, roomID string) (int, error) {
 	rows, err := store.NewRows(ctx, tx, roomID)
 	if err != nil || len(rows) == 0 {
 		return 0, err
@@ -181,7 +181,7 @@ func (e *Engine) recheck(ctx context.Context, tx pgx.Tx, roomID string) (int, er
 	room.RoomID = roomID
 	left := 0
 	for _, r := range rows {
-		d, err := policy.Access(ctx, tx, e.cfg.Identity, e.defaultPolicy, room, r.Sender)
+		d, err := policy.Access(ctx, tx, snap, e.id, room, r.Sender)
 		if err != nil {
 			return 0, err
 		}
@@ -212,7 +212,8 @@ func (e *Engine) ignore(ctx context.Context, tx pgx.Tx, roomID, reason string) e
 // render builds the prompt of a run. The first one that a session gets in the room has the
 // preamble and the notes of the room. In a room with hidden names every sender and the room are
 // pseudonyms, and no Facebook id and no file name shows; the messages stay as they were written.
-func (e *Engine) render(ctx context.Context, tx pgx.Tx, run store.Run, rows []store.Inbound, rs store.RoomSettings, s store.Settings) (string, error) {
+func (e *Engine) render(ctx context.Context, tx pgx.Tx, snap *settings.Snapshot, run store.Run, rows []store.Inbound) (string, error) {
+	rs := snap.Room(run.RoomID)
 	room, err := store.RoomByID(ctx, tx, run.RoomID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
@@ -233,7 +234,7 @@ func (e *Engine) render(ctx context.Context, tx pgx.Tx, run store.Run, rows []st
 		for i, v := range views {
 			members[i] = store.RoomMember{RoomID: run.RoomID, UserID: v.UserID, Membership: v.Membership, DisplayName: v.DisplayName}
 		}
-		name = e.labels.Room(name, kind, members, append(e.cfg.SelfIDs(), e.cfg.BridgeBots...))
+		name = e.labels.Room(name, kind, members, append(e.id.SelfIDs(), e.id.BridgeBots...))
 		label = e.labels.Sender
 	}
 	in := prompt.Input{RoomName: name, RoomKind: kind, RoomID: run.RoomID, First: true, HideMediaNames: rs.AnonymizeNames}
@@ -245,24 +246,24 @@ func (e *Engine) render(ctx context.Context, tx pgx.Tx, run store.Run, rows []st
 		in.First = !known
 	}
 	for _, r := range rows {
-		facebookID := e.cfg.FacebookID(r.Sender)
-		m := prompt.Message{ID: r.ID, From: label(r), Body: deref(r.Body), Admin: policy.IsAdmin(r.Sender, facebookID, e.cfg.AnonymizeAdmins)}
+		facebookID := e.id.FacebookID(r.Sender)
+		m := prompt.Message{ID: r.ID, From: label(r), Body: deref(r.Body), Admin: policy.IsAdmin(r.Sender, facebookID, e.id.AnonymizeAdmins)}
 		if !rs.AnonymizeNames {
 			m.FacebookID = facebookID
 		}
 		if r.OriginTS != nil {
 			m.At = r.OriginTS.UTC()
 		}
-		if m.Attachment, err = e.attachment(ctx, tx, run.ID, r); err != nil {
+		if m.Attachment, err = e.attachment(ctx, tx, snap.Limits().InboundMedia, run.ID, r); err != nil {
 			return "", err
 		}
 		in.Messages = append(in.Messages, m)
 	}
 	if in.First {
-		if in.Preamble, err = e.preamble(ctx, tx, run, rows, name, label(rows[0]), s); err != nil {
+		if in.Preamble, err = e.preamble(ctx, run, snap, rows, name, label(rows[0])); err != nil {
 			return "", err
 		}
-		if in.Memory, err = e.memory(ctx, tx, run.RoomID); err != nil {
+		if in.Memory, err = e.memory(ctx, tx, snap, run.RoomID); err != nil {
 			return "", err
 		}
 	}
@@ -271,7 +272,7 @@ func (e *Engine) render(ctx context.Context, tx pgx.Tx, run store.Run, rows []st
 
 // attachment judges the file of a message from its event alone, and notes the outcome on the
 // message. The agent fetches what it wants to see.
-func (e *Engine) attachment(ctx context.Context, tx pgx.Tx, runID int64, r store.Inbound) (*prompt.Attachment, error) {
+func (e *Engine) attachment(ctx context.Context, tx pgx.Tx, limits settings.InboundMediaLimits, runID int64, r store.Inbound) (*prompt.Attachment, error) {
 	if r.MediaKind == nil {
 		return nil, nil
 	}
@@ -279,13 +280,13 @@ func (e *Engine) attachment(ctx context.Context, tx pgx.Tx, runID int64, r store
 	if r.MediaSize != nil {
 		a.Size = *r.MediaSize
 	}
-	_, server, _ := strings.Cut(e.cfg.UserID, ":")
+	_, server, _ := strings.Cut(e.id.UserID, ":")
 	if _, _, own := media.ParseMXC(deref(r.MediaURL), server); !own {
 		a.Reason = reasonForeignMedia
 	} else {
 		a.Reason = media.InboundReason(a.Mime, a.Size, media.Limits{
-			InboundMaxBytes: e.cfg.InboundMaxBytes, InboundImageMaxEdge: e.cfg.InboundImageMaxEdge,
-			InboundImageMaxPixels: e.cfg.InboundImageMaxPixels, InboundAttachMaxBytes: e.cfg.InboundAttachMaxBytes,
+			InboundMaxBytes: limits.MaxBytes, InboundImageMaxEdge: limits.ImageMaxEdge,
+			InboundImageMaxPixels: limits.ImageMaxPixels, InboundAttachMaxBytes: limits.AttachMaxBytes,
 		})
 	}
 	a.Available = a.Reason == ""
@@ -295,24 +296,20 @@ func (e *Engine) attachment(ctx context.Context, tx pgx.Tx, runID int64, r store
 
 // preamble renders the preamble of the rule that let the first message in, else the global one,
 // else the default. A stored template that does not render never stops a chat.
-func (e *Engine) preamble(ctx context.Context, tx pgx.Tx, run store.Run, rows []store.Inbound, roomName, sender string, s store.Settings) (string, error) {
+func (e *Engine) preamble(_ context.Context, run store.Run, snap *settings.Snapshot, rows []store.Inbound, roomName, sender string) (string, error) {
 	var rule store.AccessRule
 	for _, r := range rows {
 		if r.RuleID == nil {
 			continue
 		}
-		rules, err := store.Rules(ctx, tx)
-		if err != nil {
-			return "", err
-		}
-		for _, candidate := range rules {
+		for _, candidate := range snap.Rules() {
 			if candidate.ID == *r.RuleID {
 				rule = candidate
 			}
 		}
 		break
 	}
-	text, broken := prompt.ResolvePreamble(prompt.NewVars(roomName, run.RoomID, sender, deref(rule.Note), e.clk.Now().UTC()), deref(rule.Preamble), deref(s.Preamble))
+	text, broken := prompt.ResolvePreamble(prompt.NewVars(roomName, run.RoomID, sender, deref(rule.Note), e.clk.Now().UTC()), deref(rule.Preamble), snap.Connector().Preamble)
 	if broken > 0 {
 		e.log.Warn("preamble does not render", slog.Int64("run", run.ID), slog.String("room", run.RoomID), slog.Int("broken", broken))
 	}
@@ -320,7 +317,7 @@ func (e *Engine) preamble(ctx context.Context, tx pgx.Tx, run store.Run, rows []
 }
 
 // memory is the block of the room's notes for a first prompt.
-func (e *Engine) memory(ctx context.Context, tx pgx.Tx, roomID string) (string, error) {
+func (e *Engine) memory(ctx context.Context, tx pgx.Tx, snap *settings.Snapshot, roomID string) (string, error) {
 	stored, err := store.NoteSections(ctx, tx, roomID)
 	if err != nil {
 		return "", err
@@ -329,7 +326,7 @@ func (e *Engine) memory(ctx context.Context, tx pgx.Tx, roomID string) (string, 
 	for i, s := range stored {
 		sections[i] = prompt.Section{Key: s.Section, Body: s.Body}
 	}
-	rule := e.cfg.MemoryRule
+	rule := snap.Limits().Turns.MemoryRule
 	if rule == "" {
 		rule = prompt.MemoryRule
 	}

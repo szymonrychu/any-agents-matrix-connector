@@ -84,6 +84,23 @@ type AccessRule struct {
 	CreatedAt time.Time
 }
 
+// AlertRow is a row of alerts.
+type AlertRow struct {
+	ID         int64
+	IdemKey    string
+	BodyDigest string
+	Link       string
+	OutboundID *int64
+	CreatedAt  time.Time
+}
+
+// AccessRuleID is a row of access_rule_ids: the number of the rule that the cluster object ObjectUID holds.
+type AccessRuleID struct {
+	ID        int64
+	ObjectUID string
+	CreatedAt time.Time
+}
+
 // RoomSettings is a row of room_settings. A nil Agent means Settings.DefaultAgent.
 type RoomSettings struct {
 	RoomID             string

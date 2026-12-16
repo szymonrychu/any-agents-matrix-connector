@@ -329,7 +329,7 @@ func (s *Server) actorJWT(session uuid.UUID, validFor time.Duration, audiences [
 		s.t.Fatalf("fakekagent: claims: %v", err)
 	}
 	enc := base64.RawURLEncoding
-	return enc.EncodeToString([]byte(`{"alg":"none","typ":"JWT"}`)) + "." + enc.EncodeToString(claims) + ".fake-signature"
+	return enc.EncodeToString([]byte(`{"alg":"ES256","typ":"JWT"}`)) + "." + enc.EncodeToString(claims) + ".fake-signature"
 }
 
 func (s *Server) takeDrop(method string) bool {

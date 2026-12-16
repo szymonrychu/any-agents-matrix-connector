@@ -7,8 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent/fakekagent"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
 // Port of the timeout case of test_failure_and_timeout_notice.
@@ -200,7 +204,7 @@ func TestTurnFails_OneErrorSentence(t *testing.T) {
 // Port of test_completed_turn_posts_nothing with its leaked texts, and of the same in a room with hidden names.
 func TestFinalTextIsNeverPosted(t *testing.T) {
 	r := newRig(t)
-	r.exec("INSERT INTO room_settings (room_id, anonymize_names) VALUES ($1, true)", roomB)
+	r.patch(roomB, store.RoomSettingsPatch{AnonymizeNames: store.Put(true)})
 	finals := []string{
 		"The Polish summary is already in the room, and most of the map is finished",
 		"\U0001f64f", "You approved proposal P-60", "\U0001f44d", "", "I told admin-abcdefabcdef.",
@@ -290,5 +294,104 @@ func TestLog_HasNoText(t *testing.T) {
 		if strings.Contains(r.log.String(), word) {
 			t.Errorf("the log has %q:\n%s", word, r.log)
 		}
+	}
+}
+
+// memorySource makes the engine of the rig read an in-memory source, which can hold the time limits
+// of a room and of an agent that the tables cannot.
+func (r *rig) memorySource(change func(*settings.Data)) *settings.Memory {
+	r.t.Helper()
+	m := settings.NewMemory(r.values)
+	m.Update(func(d *settings.Data) {
+		d.Connector.DefaultAgent = chat.String()
+		d.Connector.Limits.Turns.RunTimeout = 30 * time.Minute
+		change(d)
+	})
+	r.src = m
+	return m
+}
+
+// The time limit of a turn is the one of its room, else the one of its agent, else the one of the
+// connector, and it is stored as the deadline of the run when kagent takes the message.
+func TestTimeout_RoomBeatsAgentBeatsConnector(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(*settings.Data)
+		want   time.Duration
+	}{
+		"connector": {func(*settings.Data) {}, 30 * time.Minute},
+		"agent": {func(d *settings.Data) {
+			d.AgentRunTimeouts = map[string]time.Duration{chat.String(): 10 * time.Minute}
+		}, 10 * time.Minute},
+		"room": {func(d *settings.Data) {
+			d.AgentRunTimeouts = map[string]time.Duration{chat.String(): 10 * time.Minute}
+			d.RoomRunTimeouts = map[string]time.Duration{roomA: 5 * time.Minute}
+		}, 5 * time.Minute},
+		"room of another chat": {func(d *settings.Data) {
+			d.AgentRunTimeouts = map[string]time.Duration{chat.String(): 10 * time.Minute}
+			d.RoomRunTimeouts = map[string]time.Duration{roomB: 5 * time.Minute}
+		}, 10 * time.Minute},
+		"another agent": {func(d *settings.Data) {
+			d.AgentRunTimeouts = map[string]time.Duration{"agents/other": 10 * time.Minute}
+		}, 30 * time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.memorySource(c.change)
+			r.srv.OnTurn(func(turn fakekagent.Turn) { turn.Hang() })
+			r.message(roomA, "endless")
+			r.start()
+			run := r.untilStatus(roomA, "running")
+			if got := run.DeadlineAt.Sub(*run.AcceptedAt); got != c.want {
+				t.Errorf("the turn may take %s, want %s", got, c.want)
+			}
+		})
+	}
+}
+
+// What a turn may take is fixed when it starts: a change of the limits while it runs does not move
+// its deadline, and the turn is not cut short by the new value.
+func TestTimeout_ChangeDuringATurnKeepsItsDeadline(t *testing.T) {
+	r := newRig(t)
+	m := r.memorySource(func(d *settings.Data) {})
+	r.srv.OnTurn(func(turn fakekagent.Turn) { turn.Hang() })
+	r.message(roomA, "endless")
+	r.start()
+	run := r.untilStatus(roomA, "running")
+	m.Update(func(d *settings.Data) {
+		d.RoomRunTimeouts = map[string]time.Duration{roomA: time.Minute}
+		d.Connector.Limits.Turns.RunTimeout = time.Minute
+	})
+	r.pass(5 * time.Minute)
+	now := r.runs(roomA)[0]
+	if now.Status != "running" || !now.DeadlineAt.Equal(*run.DeadlineAt) {
+		t.Errorf("run after the change = %s, deadline %v, want running with %v", now.Status, now.DeadlineAt, run.DeadlineAt)
+	}
+	if n := r.calls("CancelTask"); n != 0 {
+		t.Errorf("%d cancels: the new limit cut the turn short", n)
+	}
+	// A restart goes on with the stored deadline, not with the new limit.
+	r.stop()
+	r.start()
+	r.pass(time.Minute)
+	if again := r.runs(roomA)[0]; again.Status != "running" || !again.DeadlineAt.Equal(*run.DeadlineAt) {
+		t.Errorf("run after the restart = %s, deadline %v, want running with %v", again.Status, again.DeadlineAt, run.DeadlineAt)
+	}
+}
+
+// Before kagent took the message nothing is stored, so after a restart the limit is resolved again
+// from the settings: the room's limit counts for a message that is never taken.
+func TestTimeout_NeverAcceptedUsesTheLimitOfTheRoom(t *testing.T) {
+	r := newRig(t)
+	r.memorySource(func(d *settings.Data) {
+		d.RoomRunTimeouts = map[string]time.Duration{roomA: time.Minute}
+	})
+	r.k.hook(func() {
+		r.k.send = func(uuid.UUID, string) error { return contract.ErrNotAccepted }
+	})
+	r.message(roomA, "never taken")
+	r.start()
+	run := r.untilEnded(roomA, 1)[0]
+	if d := run.FinishedAt.Sub(run.StartedAt); run.Status != "failed" || *run.Reason != "timeout" || d < time.Minute || d > 2*time.Minute {
+		t.Errorf("run = %+v after %s, want a timeout after the one minute of the room, not the 30 of the connector", run, d)
 	}
 }

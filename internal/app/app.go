@@ -2,7 +2,8 @@
 //
 // One process does the work (R41). The metrics port answers at once; then the process opens the
 // database, takes a session-level advisory lock on a connection of its own (waiting, and not
-// ready, while another process holds it), checks that the access token belongs to the configured
+// ready, while another process holds it), waits for the first snapshot of the settings objects
+// in the cluster (not ready, and nothing is answered, until it has one), checks that the access token belongs to the configured
 // user and device, and only then starts the turn engine (which goes on with every open run
 // first), the outbox, the workers, the tool and page ports, and last the sync. A lost lock
 // connection ends the process.
@@ -22,8 +23,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/events"
 
+	"github.com/szymonrychu/kagent-matrix-connector/api/v1alpha1"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/admin"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/api"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/bridge"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
@@ -36,13 +42,18 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/outbox"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/roomreq"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/configmove"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/kube"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/status"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/tools"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/turns"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/version"
 )
 
 // LockID is the key of the advisory lock that the working process holds.
-const LockID int64 = 0x6b6d63_0001 // "kmc", 1
+const LockID = store.WorkerLockID
 
 const (
 	// lockCheckEvery is how often the lock connection is checked.
@@ -121,6 +132,38 @@ func start(ctx context.Context, cfg config.Config, g *group, m *metrics.Metrics,
 	}
 	g.onEnd(func() { _ = lock.Close(context.Background()) })
 	g.loop(ctx, "lock", func(ctx context.Context) error { return watchLock(ctx, lock) })
+	if err := configmove.CheckMoved(ctx, url); err != nil {
+		if errors.Is(err, configmove.ErrNotMoved) {
+			return &config.Error{Problems: map[string]string{"database": err.Error()}}
+		}
+		return fmt.Errorf("move check: %w", err)
+	}
+
+	// Nothing is answered without a snapshot: there is no fallback and no default that lets people in.
+	first := make(chan struct{})
+	var once sync.Once
+	var rec atomic.Pointer[status.Reconciler]
+	cfgStore, err := openSettings(ctx, cfg, pool, func() {
+		once.Do(func() { close(first) })
+		if r := rec.Load(); r != nil {
+			r.Kick()
+		}
+	})
+	if err != nil {
+		return err
+	}
+	g.onEnd(cfgStore.Close)
+	g.loop(ctx, "settings cache", func(ctx context.Context) error {
+		select {
+		case <-cfgStore.Failed():
+			return errors.New("the cache of the settings objects ended")
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	if err := waitSnapshot(ctx, first, log); err != nil {
+		return err
+	}
 
 	mx, err := matrix.New(cfg.Matrix)
 	if err != nil {
@@ -135,25 +178,25 @@ func start(ctx context.Context, cfg config.Config, g *group, m *metrics.Metrics,
 		return err
 	}
 	g.onEnd(func() { _ = kc.Close() })
-	intake := policy.NewIntake(cfg.Policy)
+	intake := policy.NewIntake(cfg.Policy.Identity)
 	inbox, wake := contract.NewWake(), contract.NewWake()
-	ob, err := outbox.New(pool, mx, intake, wake, m, cfg.Matrix.UserID)
+	ob, err := outbox.New(pool, mx, cfgStore, intake, wake, m, cfg.Matrix.UserID)
 	if err != nil {
 		return err
 	}
 	m.WatchUnclear(ob.Unclear)
-	engine := turns.New(pool, kc, mx, cfg.Turns, cfg.Policy.DefaultPolicy, inbox, wake, m)
-	fs := files.New(pool, mx, cfg.Files)
+	engine := turns.New(pool, kc, mx, cfg.Turns.Identity, cfgStore, inbox, wake, m)
+	fs := files.New(pool, mx, cfg.Files, cfgStore)
 	toolHandler := tools.NewServer(kagent.NewAuthenticator(kc, cfg.Tools.Audience),
-		tools.NewChat(pool, cfg.Tools, intake, fs, wake), fs, history.NewTool(pool, cfg.History), roomreq.NewTool(pool, cfg.RoomRequests, intake))
-	page, err := admin.New(pool, kc, cfg.Page)
+		tools.NewChat(pool, cfg.Tools, cfgStore, intake, fs, wake), fs, history.NewTool(pool, cfg.History.Identity, cfgStore), roomreq.NewTool(pool, cfg.RoomRequests, cfgStore, intake))
+	page, err := admin.New(pool, cfgStore, kc, cfg.Page)
 	if err != nil {
 		return err
 	}
 	br := bridge.New(cfg.Bridge)
-	worker := roomreq.NewWorker(pool, br, mx, cfg.RoomRequests)
-	crawler := history.NewCrawler(pool, mx, cfg.History)
-	syncer := matrix.NewSyncer(mx, pool, intake, inbox, m)
+	worker := roomreq.NewWorker(pool, br, mx, cfg.RoomRequests, cfgStore)
+	crawler := history.NewCrawler(pool, mx, cfg.History.Identity, cfgStore)
+	syncer := matrix.NewSyncer(mx, pool, cfgStore, intake, inbox, m)
 	m.WatchSkipped(syncer.Skipped)
 
 	if err := g.serve(ctx, "tools", cfg.Tools.Addr, &http.Server{Handler: toolHandler, ReadHeaderTimeout: headerTimeout,
@@ -164,20 +207,90 @@ func start(ctx context.Context, cfg config.Config, g *group, m *metrics.Metrics,
 		ReadTimeout: pageIOTimeout, WriteTimeout: pageIOTimeout, IdleTimeout: idleTimeout}, cfg.ShutdownGrace); err != nil {
 		return err
 	}
+	if len(cfg.API.Callers) > 0 {
+		apiHandler, err := api.New(api.Deps{Pool: pool, Settings: cfgStore, Kagent: kc, Config: cfg.API, Page: cfg.Page})
+		if err != nil {
+			return err
+		}
+		if err := g.serve(ctx, "api", cfg.API.Addr, &http.Server{Handler: apiHandler, ReadHeaderTimeout: headerTimeout, MaxHeaderBytes: 32 << 10,
+			ReadTimeout: pageIOTimeout, WriteTimeout: pageIOTimeout, IdleTimeout: idleTimeout}, cfg.ShutdownGrace); err != nil {
+			return err
+		}
+	}
 	// The engine goes on with the runs a stopped process left open before the sync brings news.
 	g.loop(ctx, "turns", engine.Run)
 	g.loop(ctx, "outbox", ob.Run)
 	g.loop(ctx, "files", fs.Run)
 	g.loop(ctx, "room requests", worker.Run)
 	g.loop(ctx, "history crawler", crawler.Run)
-	g.loop(ctx, "retention", func(ctx context.Context) error { return retain(ctx, pool, cfg.History.RetentionDays, log) })
+	g.loop(ctx, "retention", func(ctx context.Context) error { return retain(ctx, pool, cfgStore, log) })
 	if br.Configured() {
 		g.loop(ctx, "management room", func(ctx context.Context) error { return joinManagementRoom(ctx, pool, br, mx, log) })
 	}
 	g.loop(ctx, "sync", syncer.Run)
+	recorder, err := newRecorder(ctx, g)
+	if err != nil {
+		return err
+	}
+	r := status.New(status.Options{Store: cfgStore, DB: pool, Namespace: cfg.Namespace, Instance: cfg.ConnectorName, PageURL: cfg.Page.PublicURL,
+		Version: version.Version, FacebookID: cfg.Page.FacebookID, Kagent: kc, Bridge: br, LastSync: m.LastSync,
+		SyncWindow: max(3*cfg.Matrix.SyncTimeout, minReadyWindow), Recorder: recorder})
+	rec.Store(r)
+	m.WatchConfigAge(r.ConfigAge)
+	m.OnTurn(r.Kick)
+	g.loop(ctx, "status", r.Run)
 	working.Store(true)
 	log.Info("started", slog.String("tools", cfg.Tools.Addr), slog.String("page", cfg.Page.Addr), slog.String("metrics", cfg.Metrics.Addr))
 	return nil
+}
+
+// openSettings starts the store on the cluster objects of the pod's namespace. It does not wait for
+// the API server.
+func openSettings(ctx context.Context, cfg config.Config, pool store.DB, onSnapshot func()) (*kube.Store, error) {
+	rc, err := kube.RestConfig()
+	if err != nil {
+		return nil, fmt.Errorf("kubernetes: %w", err)
+	}
+	return kube.Open(ctx, kube.Options{Config: rc, Namespace: cfg.Namespace, Instance: cfg.ConnectorName, Pool: pool,
+		Values: settings.DefaultValues(), OnSnapshot: onSnapshot})
+}
+
+// newRecorder makes the recorder of the events of the objects (events.k8s.io); it stops with g.
+func newRecorder(ctx context.Context, g *group) (events.EventRecorder, error) {
+	rc, err := kube.RestConfig()
+	if err != nil {
+		return nil, fmt.Errorf("kubernetes: %w", err)
+	}
+	cs, err := kubernetes.NewForConfig(rc)
+	if err != nil {
+		return nil, fmt.Errorf("kubernetes: %w", err)
+	}
+	scheme := runtime.NewScheme()
+	if err := v1alpha1.AddToScheme(scheme); err != nil {
+		return nil, err
+	}
+	b := events.NewBroadcaster(&events.EventSinkImpl{Interface: cs.EventsV1()})
+	if err := b.StartRecordingToSinkWithContext(ctx); err != nil {
+		return nil, fmt.Errorf("kubernetes events: %w", err)
+	}
+	g.onEnd(b.Shutdown)
+	return b.NewRecorder(scheme, "kagent-matrix-connector"), nil
+}
+
+// waitSnapshot waits, not ready, until the store has read the objects once.
+func waitSnapshot(ctx context.Context, first <-chan struct{}, log *slog.Logger) error {
+	t := time.NewTicker(10 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-first:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+			log.Warn("the settings objects have not been read yet, waiting")
+		}
+	}
 }
 
 // openPool connects to the database, waiting while it cannot be reached.

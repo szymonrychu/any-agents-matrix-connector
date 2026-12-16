@@ -39,15 +39,16 @@ func (c *Chat) rooms(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*
 	if err != nil {
 		return nil, roomsOut{}, err
 	}
+	snap, err := c.src.Current(ctx)
+	if err != nil {
+		return nil, roomsOut{}, err
+	}
 	out := roomsOut{Rooms: []roomOut{}}
 	for _, room := range all {
-		if reason, err := c.sp.AgentMaySend(ctx, c.p, room.RoomID); err != nil || reason != "" {
+		if reason, err := c.sp.AgentMaySend(ctx, c.p, snap, room.RoomID); err != nil || reason != "" {
 			continue
 		}
-		settings, err := store.RoomSettingsFor(ctx, c.p, room.RoomID)
-		if err != nil {
-			return nil, roomsOut{}, err
-		}
+		settings := snap.Room(room.RoomID)
 		bound := own != nil && own.RoomID == room.RoomID
 		if own != nil && !bound {
 			continue // a session with a room may post to it only

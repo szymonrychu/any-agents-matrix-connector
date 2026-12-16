@@ -5,6 +5,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
 const wantPolicy = "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
@@ -18,7 +20,10 @@ func TestNoScript(t *testing.T) {
 	w.exec("INSERT INTO rooms (room_id, name, membership, inviter) VALUES ('!inv:example.com', $1, 'invite', $2)", evil, evilImg)
 	w.addInbound(dm, alice, evilImg, evilImg, "ignored", "not_allowed")
 	w.addInbound(group, bob, evil, evil, "handled", "")
-	w.exec(`INSERT INTO access_rules (list, kind, value, note, preamble) VALUES ('deny', 'display_name', $1, $1, $1)`, evil)
+	evilText := evil
+	if _, err := w.sets.AddRule(t.Context(), store.AccessRule{List: "deny", Kind: "display_name", Value: evil, Note: &evilText, Preamble: &evilText}); err != nil {
+		t.Fatal(err)
+	}
 	w.exec("INSERT INTO outbound (room_id, kind, event_type, body, txn_id, status) VALUES ($1, 'agent', 'm.room.message', $2, 'kmc-s1-0', 'sent')", dm, evil)
 	w.exec("INSERT INTO room_requests (action, status, target_kind, target, display_name, agent) VALUES ('open', 'pending_confirmation', 'matrix', $1, $2, $2)", alice, evil)
 	w.exec(`INSERT INTO room_requests (action, status, candidates) VALUES ('open', 'candidates', $1::jsonb)`,
@@ -98,12 +103,16 @@ func TestPost_OtherOriginRefused(t *testing.T) {
 			}
 		}
 	}
-	for table, want := range map[string]int{"access_rules": 0, "room_settings": 0, "agent_permissions": 0} {
-		if n := w.count("SELECT count(*) FROM " + table); n != want {
-			t.Errorf("%s has %d rows after refused posts, want %d", table, n, want)
-		}
+	if n := len(w.rules()); n != 0 {
+		t.Errorf("%d rules after refused posts, want 0", n)
 	}
-	if s := w.count("SELECT count(*) FROM settings WHERE default_agent IS NOT NULL"); s != 0 {
+	if _, _, _, _, _, _, _, ok := w.settingsRow(group); ok {
+		t.Error("a room has settings after refused posts")
+	}
+	if n := len(w.snap().AgentRights()); n != 0 {
+		t.Errorf("%d agent rights after refused posts, want 0", n)
+	}
+	if w.snap().Connector().DefaultAgent != "" {
 		t.Error("the default agent was set")
 	}
 	// The same post from the page itself works.
@@ -122,14 +131,13 @@ func TestGet_ChangesNothing(t *testing.T) {
 	snapshot := func() string {
 		var s string
 		err := w.pool.QueryRow(t.Context(), `SELECT concat_ws('|',
-			(SELECT count(*) FROM access_rules), (SELECT count(*) FROM room_settings), (SELECT count(*) FROM settings WHERE default_agent IS NOT NULL OR preamble IS NOT NULL),
-			(SELECT count(*) FROM agent_permissions), (SELECT count(*) FROM bindings), (SELECT string_agg(status, ',' ORDER BY id) FROM room_requests),
+			(SELECT count(*) FROM bindings), (SELECT string_agg(status, ',' ORDER BY id) FROM room_requests),
 			(SELECT string_agg(status, ',' ORDER BY id) FROM inbound), (SELECT count(*) FROM outbound), (SELECT count(*) FROM runs),
 			(SELECT string_agg(updated_at::text, ',' ORDER BY room_id) FROM rooms))`).Scan(&s)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return s
+		return s + "|" + w.configState(group, dm)
 	}
 	before := snapshot()
 	for _, p := range []string{

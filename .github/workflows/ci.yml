@@ -24,6 +24,7 @@ jobs:
         with:
           version: 2026.12.8
       - run: mise run lint
+      - run: mise run check:generate
 
   test:
     strategy:

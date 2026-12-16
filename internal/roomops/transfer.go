@@ -9,7 +9,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -76,9 +78,13 @@ func (t *Transfer) check() error {
 	return nil
 }
 
-// Import replaces the settings and notes of the room with t, and sets its agent, in one
-// transaction. The room's pause stays as it is.
-func Import(ctx context.Context, p *pgxpool.Pool, roomID, agent string, t Transfer) error {
+// Import replaces the settings and notes of the room with t, and sets its agent. The room's pause
+// stays as it is. The settings are written first and the notes in one transaction afterwards; each
+// step sets what it replaces, so running the command again after a crash finishes it.
+func Import(ctx context.Context, p *pgxpool.Pool, w settings.Writer, roomID, agent string, t Transfer) error {
+	if _, err := contract.ParseAgentRef(agent); err != nil {
+		return fmt.Errorf("import: %w", err)
+	}
 	if err := t.Check(); err != nil {
 		return err
 	}
@@ -90,17 +96,17 @@ func Import(ctx context.Context, p *pgxpool.Pool, roomID, agent string, t Transf
 	if aliases == nil {
 		aliases = []string{}
 	}
+	if _, err := roomOf(ctx, p, roomID); err != nil {
+		return err
+	}
+	if err := w.PatchRoom(ctx, roomID, store.RoomSettingsPatch{
+		Agent: store.Put(agent), Trigger: trigger, AgentAliases: store.Put(aliases),
+		AnonymizeNames: store.Put(t.Settings.AnonymizeNames), AgentsMayInitiate: store.Put(t.Settings.AgentsMayInitiate),
+		AgentsMaySendFiles: store.Put(t.Settings.AgentsMaySendFiles),
+	}, nil); err != nil {
+		return fmt.Errorf("import: %w", err)
+	}
 	return store.InTx(ctx, p, func(tx pgx.Tx) error {
-		if _, err := roomOf(ctx, tx, roomID); err != nil {
-			return err
-		}
-		if _, err := store.SetRoomSettings(ctx, tx, roomID, store.RoomSettingsPatch{
-			Agent: store.Put(agent), Trigger: trigger, AgentAliases: store.Put(aliases),
-			AnonymizeNames: store.Put(t.Settings.AnonymizeNames), AgentsMayInitiate: store.Put(t.Settings.AgentsMayInitiate),
-			AgentsMaySendFiles: store.Put(t.Settings.AgentsMaySendFiles),
-		}); err != nil {
-			return fmt.Errorf("import: %w", err)
-		}
 		if _, err := tx.Exec(ctx, "DELETE FROM room_note_sections WHERE room_id = $1", roomID); err != nil {
 			return fmt.Errorf("import: %w", err)
 		}
@@ -115,14 +121,15 @@ func Import(ctx context.Context, p *pgxpool.Pool, roomID, agent string, t Transf
 }
 
 // Export reads the settings and notes of the room.
-func Export(ctx context.Context, db store.DB, roomID string) (Transfer, error) {
+func Export(ctx context.Context, db store.DB, src settings.Source, roomID string) (Transfer, error) {
 	if _, err := roomOf(ctx, db, roomID); err != nil {
 		return Transfer{}, err
 	}
-	s, err := store.RoomSettingsFor(ctx, db, roomID)
+	snap, err := src.Current(ctx)
 	if err != nil {
 		return Transfer{}, fmt.Errorf("export: %w", err)
 	}
+	s := snap.Room(roomID)
 	notes, err := store.NoteSections(ctx, db, roomID)
 	if err != nil {
 		return Transfer{}, fmt.Errorf("export: %w", err)
@@ -153,11 +160,14 @@ type RoomLine struct {
 }
 
 // List returns every room the connector knows, with its agent, pause and active session.
-func List(ctx context.Context, db store.DB) ([]RoomLine, error) {
+func List(ctx context.Context, db store.DB, src settings.Source) ([]RoomLine, error) {
+	snap, err := src.Current(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list: %w", err)
+	}
 	rows, err := db.Query(ctx, `SELECT r.room_id, COALESCE(r.kind, ''), COALESCE(r.name, ''), r.membership,
-			COALESCE(s.agent, ''), COALESCE(s.paused, false), COALESCE(b.session_id::text, '')
+			COALESCE(b.session_id::text, '')
 		FROM rooms r
-		LEFT JOIN room_settings s ON s.room_id = r.room_id
 		LEFT JOIN bindings b ON b.room_id = r.room_id AND b.released_at IS NULL
 		ORDER BY r.room_id`)
 	if err != nil {
@@ -165,8 +175,15 @@ func List(ctx context.Context, db store.DB) ([]RoomLine, error) {
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (RoomLine, error) {
 		var l RoomLine
-		err := r.Scan(&l.RoomID, &l.Kind, &l.Name, &l.Membership, &l.Agent, &l.Paused, &l.Session)
-		return l, err
+		if err := r.Scan(&l.RoomID, &l.Kind, &l.Name, &l.Membership, &l.Session); err != nil {
+			return l, err
+		}
+		room := snap.Room(l.RoomID)
+		if room.Agent != nil {
+			l.Agent = *room.Agent
+		}
+		l.Paused = room.Paused
+		return l, nil
 	})
 }
 

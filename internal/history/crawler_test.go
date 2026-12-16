@@ -12,9 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -139,7 +139,7 @@ func TestCrawler_ContinuesPastEmptyChunk(t *testing.T) {
 }
 
 func TestCrawler_StopsAtCap(t *testing.T) {
-	r := newCrawlRig(t, func(c *config.History) { c.CrawlMaxEvents = 150 })
+	r := newCrawlRig(t, func(v *settings.Values) { v.Limits.History.CrawlMaxEvents = 150 })
 	var bodies []string
 	for i := range 300 {
 		bodies = append(bodies, fmt.Sprintf("m%d", i))
@@ -266,9 +266,11 @@ func TestCrawler_AppliesRoomPolicy(t *testing.T) {
 	r.hs.SetMember(dm, bot, "join", "bot")
 	exec(t, r.db, "INSERT INTO rooms (room_id, kind, membership, member_count) VALUES ($1, 'dm', 'join', 2)", dm)
 	exec(t, r.db, "INSERT INTO bindings (room_id, session_id, agent, origin, send_id) VALUES ($1, gen_random_uuid(), 'kagent/chat', 'agent', 1)", dm)
-	exec(t, r.db, "INSERT INTO room_settings (room_id, anonymize_names) VALUES ($1, true)", dm)
+	if err := r.sets.PatchRoom(t.Context(), dm, store.RoomSettingsPatch{AnonymizeNames: store.Put(true)}, nil); err != nil {
+		t.Fatal(err)
+	}
 	r.allow(dm)
-	if _, err := store.AddRule(t.Context(), r.db, store.AccessRule{List: "deny", Kind: "facebook", Value: "1"}); err != nil {
+	if _, err := r.sets.AddRule(t.Context(), store.AccessRule{List: "deny", Kind: "facebook", Value: "1"}); err != nil {
 		t.Fatal(err)
 	}
 	r.crawl()
@@ -279,6 +281,36 @@ func TestCrawler_AppliesRoomPolicy(t *testing.T) {
 	}
 	if n := scalar[int](t, r.db, "SELECT count(*) FROM inbound WHERE raw IS NOT NULL AND body IS NULL"); n != 0 {
 		t.Error("a withheld row kept its raw event")
+	}
+}
+
+// The page is stored under the settings of the moment it is stored, not of the moment the fetch
+// began: a sender blocked and names hidden while Messages runs count for that page.
+func TestCrawler_SettingsChangedDuringTheFetchApply(t *testing.T) {
+	r := newCrawlRig(t)
+	r.hs.AddRoom(dm, []fakesynapse.Event{bridgeState()}, map[string]string{bridge: "Facebook bridge", alice: "Alice", bob: "Bob"})
+	r.hs.Post(dm, alice, text("private words"))
+	r.hs.Post(dm, bob, map[string]any{"msgtype": "m.image", "body": "caption", "filename": "John_Smith_passport.jpg", "url": "mxc://example.com/p",
+		"info": map[string]any{"mimetype": "image/jpeg", "size": 1234, "w": 30, "h": 20}})
+	r.hs.SetMember(dm, bot, "join", "bot")
+	exec(t, r.db, "INSERT INTO rooms (room_id, kind, membership, member_count) VALUES ($1, 'dm', 'join', 2)", dm)
+	exec(t, r.db, "INSERT INTO bindings (room_id, session_id, agent, origin, send_id) VALUES ($1, gen_random_uuid(), 'kagent/chat', 'agent', 1)", dm)
+	r.allow(dm)
+	r.mx.mu.Lock()
+	r.mx.during = func() {
+		if err := r.sets.PatchRoom(t.Context(), dm, store.RoomSettingsPatch{AnonymizeNames: store.Put(true)}, nil); err != nil {
+			t.Error(err)
+		}
+		if _, err := r.sets.AddRule(t.Context(), store.AccessRule{List: "deny", Kind: "facebook", Value: "1"}); err != nil {
+			t.Error(err)
+		}
+	}
+	r.mx.mu.Unlock()
+	r.crawl()
+	got := scalar[string](t, r.db, `SELECT string_agg(sender || '|' || COALESCE(body, '<null>') || '|' || status || '|' || COALESCE(reason, '') || '|' || COALESCE(media_kind, '') || '|' || COALESCE(media_name, '<noname>') || '|' || source, ';' ORDER BY origin_ts, id) FROM inbound`)
+	want := alice + "|<null>|ignored|denied: facebook||<noname>|history;" + bob + "|caption|ignored|history|image|<noname>|history"
+	if got != want {
+		t.Errorf("rows = %s\nwant   = %s", got, want)
 	}
 }
 
@@ -309,7 +341,7 @@ func TestCrawler_RedactedEditedAndSkippedSenders(t *testing.T) {
 }
 
 func TestCrawler_BundledEditAndTruncation(t *testing.T) {
-	r := newCrawlRig(t, func(c *config.History) { c.MaxInboundChars = 100 })
+	r := newCrawlRig(t, func(v *settings.Values) { v.Limits.Turns.MaxInboundChars = 100 })
 	r.room(dm, nil)
 	r.allow(dm)
 	exec(t, r.db, "INSERT INTO rooms (room_id, kind, membership) VALUES ('!x:example.com', 'dm', 'join') ON CONFLICT DO NOTHING")
@@ -320,8 +352,12 @@ func TestCrawler_BundledEditAndTruncation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	snap, err := r.sets.Current(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := store.InTx(t.Context(), r.db, func(tx pgx.Tx) error {
-		_, err := r.c.intake(t.Context(), tx, room, []json.RawMessage{raw})
+		_, err := r.c.intake(t.Context(), tx, snap, room, []json.RawMessage{raw})
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -404,7 +440,7 @@ func TestCrawler_AuthErrorEndsTheCrawler(t *testing.T) {
 }
 
 func TestCrawler_DisabledWithZero(t *testing.T) {
-	r := newCrawlRig(t, func(c *config.History) { c.CrawlMaxEvents = 0 })
+	r := newCrawlRig(t, func(v *settings.Values) { v.Limits.History.CrawlMaxEvents = 0 })
 	r.room(dm, nil, "one")
 	if err := r.tick(); err != nil {
 		t.Fatal(err)

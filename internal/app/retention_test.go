@@ -12,6 +12,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 )
@@ -105,18 +107,20 @@ func TestRetention(t *testing.T) {
 	releasedNew := bind("!c:example.com", &s3, 3, &now)
 	bind("!d:example.com", nil, 4, &old)
 
-	if _, err := store.AddRule(ctx, db, store.AccessRule{List: "allow", Kind: "room", Value: "!r:example.com"}); err != nil {
+	sets := settingstest.Tables(t, db, settings.DefaultValues())
+	if _, err := sets.AddRule(ctx, store.AccessRule{List: "allow", Kind: "room", Value: "!r:example.com"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.SetRoomSettings(ctx, db, "!r:example.com", store.RoomSettingsPatch{Paused: store.Put(true)}); err != nil {
+	if err := sets.PatchRoom(ctx, "!r:example.com", store.RoomSettingsPatch{Paused: store.Put(true)}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, "INSERT INTO room_note_sections (room_id, section, body, version, updated_at) VALUES ('!r:example.com', 'preferences', 'x', 1, $1)", old); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(ctx, "UPDATE settings SET default_agent = 'kagent/chat', updated_at = $1", old); err != nil {
+	if err := sets.PatchConnector(ctx, settings.ConnectorPatch{DefaultAgent: store.Put("kagent/chat")}); err != nil {
 		t.Fatal(err)
 	}
+	settingstest.Backdate(t, db, old) // a clean-up by age must keep what is configured, however old
 
 	if _, err := prune(ctx, db, cutoff); err != nil {
 		t.Fatal(err)
@@ -144,19 +148,32 @@ func TestRetention(t *testing.T) {
 			t.Errorf("%s: %d left", name, n)
 		}
 	}
-	for name, sql := range map[string]string{
-		"rules":         "SELECT count(*) FROM access_rules",
-		"room settings": "SELECT count(*) FROM room_settings",
-		"notes":         "SELECT count(*) FROM room_note_sections",
-		"settings":      "SELECT count(*) FROM settings WHERE default_agent IS NOT NULL",
-	} {
-		if n := ids(t, db, sql)[0]; n != 1 {
-			t.Errorf("%s: %d rows, want 1", name, n)
-		}
+	if n := ids(t, db, "SELECT count(*) FROM room_note_sections")[0]; n != 1 {
+		t.Errorf("notes: %d rows, want 1", n)
+	}
+	snap, err := sets.Current(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(snap.Rules()); n != 1 {
+		t.Errorf("rules: %d, want 1", n)
+	}
+	if !snap.Room("!r:example.com").Paused {
+		t.Error("the settings of the room are gone")
+	}
+	if snap.Connector().DefaultAgent != "kagent/chat" {
+		t.Error("the default agent is gone")
 	}
 	if n, err := prune(ctx, db, cutoff); err != nil || n != 0 {
 		t.Errorf("second prune = %d, %v; want 0", n, err)
 	}
+}
+
+// retentionValues are the settings with a retention of days.
+func retentionValues(days int) settings.Values {
+	v := settings.DefaultValues()
+	v.Limits.History.RetentionDays = days
+	return v
 }
 
 // A failed pass logs the kind of the error (the SQLSTATE), never its text: the text of a database
@@ -169,7 +186,9 @@ func TestRetention_LogsErrorKindOnly(t *testing.T) {
 	var buf syncBuffer
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- retain(ctx, db, 1, slog.New(slog.NewTextHandler(&buf, nil))) }()
+	go func() {
+		done <- retain(ctx, db, settings.NewMemory(retentionValues(1)), slog.New(slog.NewTextHandler(&buf, nil)))
+	}()
 	deadline := time.Now().Add(10 * time.Second)
 	for !strings.Contains(buf.String(), "retention failed") && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)

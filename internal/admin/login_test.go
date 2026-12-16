@@ -57,7 +57,7 @@ func TestLogin(t *testing.T) {
 			}
 		})
 	}
-	if n := w.count("SELECT count(*) FROM access_rules"); n != 0 {
+	if n := len(w.rules()); n != 0 {
 		t.Errorf("a refused post changed %d rules", n)
 	}
 }
@@ -98,7 +98,7 @@ func TestKeycloakDown(t *testing.T) {
 			t.Errorf("%s %s without keys: %d, want 503", r.method, r.path, rec.Code)
 		}
 	}
-	if n := w.count("SELECT count(*) FROM access_rules"); n != 0 {
+	if n := len(w.rules()); n != 0 {
 		t.Errorf("a post without keys changed %d rules", n)
 	}
 	if rec := w.do(req{path: "/matrix/", noToken: true}); rec.Code != http.StatusUnauthorized {

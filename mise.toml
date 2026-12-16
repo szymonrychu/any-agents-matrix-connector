@@ -6,6 +6,10 @@ helm = "3.19.0"
 golangci-lint = "2.15.0"
 gitleaks = "8.30.1"
 "go:github.com/google/go-licenses/v2" = "2.0.1"
+# Generates deepcopy code and the CRDs of api/v1alpha1 (mise run generate).
+"go:sigs.k8s.io/controller-tools/cmd/controller-gen" = "0.23.0"
+# Downloads the API server binaries for the schema tests (the tasks that run tests call it).
+"go:sigs.k8s.io/controller-runtime/tools/setup-envtest" = "0.25.3"
 # Real server for the tests (storetest.New starts a temporary one from this tool).
 # mise 2026.12.8 or newer downloads a prebuilt server (seconds, Linux and macOS arm64);
 # older mise compiles it from source (minutes). CI pins mise to 2026.12.8.
@@ -20,17 +24,26 @@ run = "go mod download"
 
 [tasks.test]
 description = "Run all tests (build tags nodynamic,crashtest)"
-run = "go test -tags nodynamic,crashtest ./..."
+# KUBEBUILDER_ASSETS: the API server binaries of the schema tests (internal/crdtest), downloaded once.
+run = 'KUBEBUILDER_ASSETS="$(setup-envtest use 1.37.0 -p path)" go test -tags nodynamic,crashtest ./...'
 
 [tasks."test:race"]
 description = "Run all tests under the race detector against the mise Postgres (needs cgo and a C compiler)"
 env = { CGO_ENABLED = "1" }
 # -p 1: the packages share one machine and each starts its own temporary Postgres
-run = "go test -race -count=1 -p 1 -tags nodynamic,crashtest ./..."
+run = 'KUBEBUILDER_ASSETS="$(setup-envtest use 1.37.0 -p path)" go test -race -count=1 -p 1 -tags nodynamic,crashtest ./...'
 
 [tasks."test:critical"]
 description = "Run the tests tagged critical"
-run = "go test -tags nodynamic,crashtest -run Critical ./..."
+run = 'KUBEBUILDER_ASSETS="$(setup-envtest use 1.37.0 -p path)" go test -tags nodynamic,crashtest -run Critical ./...'
+
+[tasks.generate]
+description = "Generate the deepcopy code and the CRDs of api/v1alpha1 (CRDs into charts/kagent-matrix-connector-crds)"
+run = "scripts/generate.sh"
+
+[tasks."check:generate"]
+description = "Fail when the generated deepcopy code or CRDs are stale"
+run = "scripts/check-generate.sh"
 
 [tasks.lint]
 description = "Run golangci-lint"

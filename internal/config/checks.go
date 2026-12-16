@@ -9,8 +9,9 @@ import (
 )
 
 var (
-	userID     = regexp.MustCompile(`^@[^:\s]+:\S+$`)
-	facebookID = regexp.MustCompile(`^[0-9]+$`)
+	userID         = regexp.MustCompile(`^@[^:\s]+:\S+$`)
+	facebookID     = regexp.MustCompile(`^[0-9]+$`)
+	serviceAccount = regexp.MustCompile(`^system:serviceaccount:[^:\s]+:[^:\s]+$`)
 )
 
 // checks holds the rules that go beyond the type of a field. Each returns the value in its
@@ -29,13 +30,7 @@ var checks = map[string]func(value string) (clean, problem string){
 		_, problem := baseURL(v)
 		return v, problem
 	},
-	"MATRIX_USER_ID": matching("must be a Matrix user id (@name:server)", userID),
-	"MATRIX_OWNER_ROOM": func(v string) (string, string) {
-		if !strings.HasPrefix(v, "!") {
-			return v, "must be a Matrix room id (!id:server)"
-		}
-		return v, ""
-	},
+	"MATRIX_USER_ID":         matching("must be a Matrix user id (@name:server)", userID),
 	"MATRIX_SELF_IDENTITIES": listOf("must be Matrix user ids (@name:server)", userID),
 	"MATRIX_BRIDGE_BOTS":     listOf("must be Matrix user ids (@name:server)", userID),
 	"MATRIX_ANONYMIZE_ADMINS": listOf("must be Matrix user ids (@name:server) or numeric Facebook ids",
@@ -47,8 +42,11 @@ var checks = map[string]func(value string) (clean, problem string){
 		}
 		return `\A(?:` + v + `)\z`, "" // Identity.FacebookID needs a match of the whole text
 	},
-	"MATRIX_DEFAULT_POLICY": oneOf("deny", "allow"),
-	"MATRIX_GROUP_TRIGGER":  oneOf("mention", "all"),
+	"API_CALLERS": listOf("must be ServiceAccount subjects (system:serviceaccount:namespace:name)", serviceAccount),
+	"API_ALERT_LINK_PREFIX": func(v string) (string, string) {
+		clean, problem := baseURL(v)
+		return clean + "/", problem // a prefix that ends in a slash cannot match another host
+	},
 	"MATRIX_LOG_LEVEL": func(v string) (string, string) {
 		// The old connector was written in Python and used these names.
 		switch v = strings.ToUpper(v); v {

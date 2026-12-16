@@ -33,6 +33,7 @@ var required = map[string]string{
 	"TOOLS_PUBLIC_URL":      "http://connector.example.com:8080",
 	"PAGE_PUBLIC_URL":       "https://kagent.example.com/matrix",
 	"PAGE_OIDC_ISSUER":      "https://login.example.com/realms/main",
+	"POD_NAMESPACE":         "kagent",
 }
 
 // setenv gives the process exactly the required settings plus the changes; an empty value unsets.
@@ -40,7 +41,7 @@ func setenv(t *testing.T, changes map[string]string) {
 	t.Helper()
 	for _, kv := range os.Environ() {
 		name, _, _ := strings.Cut(kv, "=")
-		for _, prefix := range []string{"MATRIX_", "KAGENT_", "TOOLS_", "PAGE_", "METRICS_", "DATABASE_"} {
+		for _, prefix := range []string{"MATRIX_", "KAGENT_", "TOOLS_", "PAGE_", "METRICS_", "DATABASE_", "POD_", "CONNECTOR_"} {
 			if strings.HasPrefix(name, prefix) {
 				t.Setenv(name, "") // restores the value after the test
 				_ = os.Unsetenv(name)
@@ -74,18 +75,13 @@ func TestConfig_Defaults(t *testing.T) {
 		t.Fatalf("PuppetPattern = %v", pattern)
 	}
 	identity := config.Identity{UserID: "@bot:example.com", PuppetPattern: pattern}
-	policy := config.RoomPolicy{DefaultPolicy: "deny", GroupTrigger: "mention"}
-	limits := config.InboundLimits{
-		InboundMaxBytes:       26214400,
-		InboundImageMaxEdge:   2576,
-		InboundImageMaxPixels: 16000000,
-		InboundAttachMaxBytes: 6291456,
-	}
 	want := config.Config{
 		Service: config.Service{
 			DatabaseURL:   config.Secret(required["DATABASE_URL"]),
 			LogLevel:      slog.LevelInfo,
 			ShutdownGrace: 20 * time.Second,
+			ConnectorName: "kagent-matrix-connector",
+			Namespace:     "kagent",
 		},
 		Matrix: config.Matrix{
 			Identity:          identity,
@@ -93,60 +89,26 @@ func TestConfig_Defaults(t *testing.T) {
 			AccessToken:       token,
 			DeviceID:          "agents-matrix-connector",
 			SyncTimeout:       30 * time.Second,
-			MaxInboundChars:   8000,
 			BackfillMaxEvents: 500,
 		},
-		Policy: config.Policy{
-			Identity:           identity,
-			RoomPolicy:         policy,
-			MaxQueuedPerRoom:   20,
-			MediaMentionWindow: 120 * time.Second,
-		},
+		Policy: config.Policy{Identity: identity},
 		Kagent: config.Kagent{
 			URL:          "http://kagent.example.com:8083",
 			OwnerIssuer:  "https://login.example.com/realms/main",
 			OwnerSubject: "owner-subject",
 			SendTimeout:  90 * time.Second,
 		},
-		Turns: config.Turns{Identity: identity, InboundLimits: limits, MaxNewSessions: 3, RunTimeout: 1800 * time.Second, ReplyChunkChars: 4000},
-		Tools: config.Tools{
-			Identity:             identity,
-			RoomPolicy:           policy,
-			Addr:                 ":8080",
-			Audience:             "kagent-matrix-connector",
-			ReplyChunkChars:      4000,
-			RatePerMinute:        20,
-			RoomChunksPerHour:    60,
-			NotesMaxChars:        20000,
-			NotesSectionMaxChars: 4000,
-		},
-		Files: config.Files{
-			Identity:                    identity,
-			InboundLimits:               limits,
-			PublicURL:                   "http://connector.example.com:8080",
-			InlineMaxBytes:              5242880,
-			FilesPerSend:                4,
-			ImageMaxBytes:               8000000,
-			FileMaxBytes:                25000000,
-			RoomFileBytesPerHour:        209715200,
-			AttachmentRequestsPer10Mins: 10,
-		},
-		History: config.History{
-			Identity:        identity,
-			RoomPolicy:      policy,
-			CrawlMaxEvents:  2000,
-			MaxInboundChars: 8000,
-			RetentionDays:   30,
-		},
-		Bridge: config.Bridge{UserID: "@bot:example.com", AccessToken: token},
+		Turns:   config.Turns{Identity: identity},
+		Tools:   config.Tools{Identity: identity, Addr: ":8080", Audience: "kagent-matrix-connector"},
+		Files:   config.Files{Identity: identity, PublicURL: "http://connector.example.com:8080", InlineMaxBytes: 5242880},
+		History: config.History{Identity: identity},
+		Bridge:  config.Bridge{UserID: "@bot:example.com", AccessToken: token},
 		RoomRequests: config.RoomRequests{
 			Identity:      identity,
-			PerHour:       10,
 			PagePublicURL: "https://kagent.example.com/matrix/",
 		},
 		Page: config.Page{
 			Identity:      identity,
-			RoomPolicy:    policy,
 			Addr:          ":8081",
 			PublicURL:     "https://kagent.example.com/matrix/",
 			OIDCIssuer:    "https://login.example.com/realms/main",
@@ -154,6 +116,12 @@ func TestConfig_Defaults(t *testing.T) {
 			OIDCGroup:     "kagent",
 			HomeserverURL: "https://matrix.example.com",
 			SyncTimeout:   30 * time.Second,
+		},
+		API: config.API{
+			Addr: ":8082", Audience: "kagent-matrix-connector-api", CallerIssuer: "https://kubernetes.default.svc.cluster.local",
+			JWKSURL:    "https://kubernetes.default.svc.cluster.local/openid/v1/jwks",
+			JWKSCAFile: "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt", JWKSTokenFile: "/var/run/secrets/kubernetes.io/serviceaccount/token",
+			OIDCIssuer: "https://login.example.com/realms/main", OIDCGroup: "kagent", AlertsPerHour: 30,
 		},
 		Metrics: config.Metrics{Addr: ":9090"},
 	}
@@ -179,18 +147,14 @@ func TestConfig_FirstStepDefaults(t *testing.T) {
 
 func TestConfig_ValuesFromEnvironment(t *testing.T) {
 	cfg := load(t, map[string]string{
-		"MATRIX_SELF_IDENTITIES":          " @ghost:example.com , ,@second:example.com",
-		"MATRIX_BRIDGE_BOTS":              "@bridge:example.com",
-		"MATRIX_ANONYMIZE_ADMINS":         "@admin:example.com,1000001",
-		"MATRIX_RUN_TIMEOUT_SECONDS":      "600",
-		"MATRIX_SYNC_TIMEOUT_SECONDS":     "5",
-		"MATRIX_SHUTDOWN_GRACE_SECONDS":   "2.5",
-		"MATRIX_OWNER_ROOM":               "!owner:example.com",
-		"MATRIX_BRIDGE_PROVISIONING_URL":  "http://bridge.example.com/_matrix/provision/",
-		"MATRIX_LOG_LEVEL":                "warning",
-		"MATRIX_ROOM_MEMORY_RULE":         "Remember, always.",
-		"KAGENT_SEND_TIMEOUT":             "2m",
-		"MATRIX_HISTORY_CRAWL_MAX_EVENTS": "0",
+		"MATRIX_SELF_IDENTITIES":         " @ghost:example.com , ,@second:example.com",
+		"MATRIX_BRIDGE_BOTS":             "@bridge:example.com",
+		"MATRIX_ANONYMIZE_ADMINS":        "@admin:example.com,1000001",
+		"MATRIX_SYNC_TIMEOUT_SECONDS":    "5",
+		"MATRIX_SHUTDOWN_GRACE_SECONDS":  "2.5",
+		"MATRIX_BRIDGE_PROVISIONING_URL": "http://bridge.example.com/_matrix/provision/",
+		"MATRIX_LOG_LEVEL":               "warning",
+		"KAGENT_SEND_TIMEOUT":            "2m",
 	})
 	if got := cfg.Turns.SelfIDs(); !slices.Equal(got, []string{"@bot:example.com", "@ghost:example.com", "@second:example.com"}) {
 		t.Errorf("SelfIDs = %v", got)
@@ -201,10 +165,8 @@ func TestConfig_ValuesFromEnvironment(t *testing.T) {
 	if got := cfg.Matrix.BridgeBots; !slices.Equal(got, []string{"@bridge:example.com"}) {
 		t.Errorf("BridgeBots = %v", got)
 	}
-	got := []any{cfg.Turns.RunTimeout, cfg.Matrix.SyncTimeout, cfg.ShutdownGrace, cfg.RoomRequests.OwnerRoom,
-		cfg.Bridge.ProvisioningURL, cfg.LogLevel, cfg.Turns.MemoryRule, cfg.Tools.MemoryRule, cfg.Kagent.SendTimeout, cfg.History.CrawlMaxEvents}
-	want := []any{10 * time.Minute, 5 * time.Second, 2500 * time.Millisecond, "!owner:example.com",
-		"http://bridge.example.com/_matrix/provision", slog.LevelWarn, "Remember, always.", "Remember, always.", 2 * time.Minute, 0}
+	got := []any{cfg.Matrix.SyncTimeout, cfg.ShutdownGrace, cfg.Bridge.ProvisioningURL, cfg.LogLevel, cfg.Kagent.SendTimeout}
+	want := []any{5 * time.Second, 2500 * time.Millisecond, "http://bridge.example.com/_matrix/provision", slog.LevelWarn, 2 * time.Minute}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %v\nwant %v", got, want)
 	}
@@ -246,48 +208,23 @@ func TestConfig_AccessTokenFileWins(t *testing.T) {
 
 func TestConfig_BadValuesNameTheVariable(t *testing.T) {
 	for name, bad := range map[string][]string{
-		"MATRIX_HOMESERVER_URL":                      {"matrix.example.com", "ftp://matrix.example.com"},
-		"MATRIX_USER_ID":                             {"bot", "@bot"},
-		"MATRIX_SELF_IDENTITIES":                     {"@ok:example.com,nope"},
-		"MATRIX_BRIDGE_BOTS":                         {"nope"},
-		"MATRIX_ANONYMIZE_ADMINS":                    {"nope", "12a"},
-		"MATRIX_PUPPET_PATTERN":                      {"^@x_([0-9]+):", "^@x_(?P<id>"},
-		"MATRIX_OWNER_ROOM":                          {"@alice:example.com"},
-		"MATRIX_DEFAULT_POLICY":                      {"maybe"},
-		"MATRIX_GROUP_TRIGGER":                       {"sometimes"},
-		"MATRIX_LOG_LEVEL":                           {"loud"},
-		"MATRIX_BRIDGE_PROVISIONING_URL":             {"nope"},
-		"MATRIX_ACCESS_TOKEN_FILE":                   {"/does/not/exist"},
-		"MATRIX_MAX_NEW_SESSIONS":                    {"0", "many"},
-		"MATRIX_MAX_QUEUED_PER_ROOM":                 {"0"},
-		"MATRIX_MAX_INBOUND_CHARS":                   {"99"},
-		"MATRIX_REPLY_CHUNK_CHARS":                   {"99", "20001"},
-		"MATRIX_RUN_TIMEOUT_SECONDS":                 {"59"},
-		"MATRIX_SYNC_TIMEOUT_SECONDS":                {"0", "121", "soon"},
-		"MATRIX_RETENTION_DAYS":                      {"0"},
-		"MATRIX_BACKFILL_MAX_EVENTS":                 {"0"},
-		"MATRIX_HISTORY_CRAWL_MAX_EVENTS":            {"-1"},
-		"MATRIX_AGENT_RATE_PER_MINUTE":               {"0"},
-		"MATRIX_AGENT_ROOM_CHUNKS_PER_HOUR":          {"0"},
-		"MATRIX_ROOM_REQUESTS_PER_HOUR":              {"0"},
-		"MATRIX_ROOM_NOTES_MAX_CHARS":                {"99", "32001"},
-		"MATRIX_ROOM_NOTES_SECTION_MAX_CHARS":        {"99", "20001"}, // at most MATRIX_ROOM_NOTES_MAX_CHARS
-		"MATRIX_INBOUND_MEDIA_MAX_BYTES":             {"0"},
-		"MATRIX_INBOUND_IMAGE_MAX_EDGE":              {"0"},
-		"MATRIX_INBOUND_IMAGE_MAX_PIXELS":            {"0"},
-		"MATRIX_INBOUND_ATTACH_MAX_BYTES":            {"0"},
-		"MATRIX_MEDIA_MENTION_WINDOW_SECONDS":        {"0"},
-		"MATRIX_AGENT_FILES_PER_SEND":                {"0"},
-		"MATRIX_AGENT_IMAGE_MAX_BYTES":               {"0"},
-		"MATRIX_AGENT_FILE_MAX_BYTES":                {"0"},
-		"MATRIX_AGENT_ROOM_FILE_BYTES_PER_HOUR":      {"0"},
-		"MATRIX_AGENT_ATTACHMENT_REQUESTS_PER_10MIN": {"0"},
-		"KAGENT_URL":                                 {"nope"},
-		"KAGENT_SEND_TIMEOUT":                        {"0s", "90"},
-		"TOOLS_PUBLIC_URL":                           {"nope"},
-		"TOOLS_INLINE_MAX_BYTES":                     {"0"},
-		"PAGE_PUBLIC_URL":                            {"nope"},
-		"PAGE_OIDC_ISSUER":                           {"nope"},
+		"MATRIX_HOMESERVER_URL":          {"matrix.example.com", "ftp://matrix.example.com"},
+		"MATRIX_USER_ID":                 {"bot", "@bot"},
+		"MATRIX_SELF_IDENTITIES":         {"@ok:example.com,nope"},
+		"MATRIX_BRIDGE_BOTS":             {"nope"},
+		"MATRIX_ANONYMIZE_ADMINS":        {"nope", "12a"},
+		"MATRIX_PUPPET_PATTERN":          {"^@x_([0-9]+):", "^@x_(?P<id>"},
+		"MATRIX_LOG_LEVEL":               {"loud"},
+		"MATRIX_BRIDGE_PROVISIONING_URL": {"nope"},
+		"MATRIX_ACCESS_TOKEN_FILE":       {"/does/not/exist"},
+		"MATRIX_SYNC_TIMEOUT_SECONDS":    {"0", "121", "soon"},
+		"MATRIX_BACKFILL_MAX_EVENTS":     {"0"},
+		"KAGENT_URL":                     {"nope"},
+		"KAGENT_SEND_TIMEOUT":            {"0s", "90"},
+		"TOOLS_PUBLIC_URL":               {"nope"},
+		"TOOLS_INLINE_MAX_BYTES":         {"0"},
+		"PAGE_PUBLIC_URL":                {"nope"},
+		"PAGE_OIDC_ISSUER":               {"nope"},
 	} {
 		for _, value := range bad {
 			t.Run(name+"="+value, func(t *testing.T) {
@@ -340,7 +277,7 @@ func TestConfig_SecretsNeverPrinted(t *testing.T) {
 		texts = append(texts, fmt.Sprintf(verb, cfg), fmt.Sprintf(verb, cfg.Matrix.AccessToken))
 	}
 	// Errors name the variable, never the value.
-	setenv(t, map[string]string{"MATRIX_DEFAULT_POLICY": "maybe"})
+	setenv(t, map[string]string{"MATRIX_LOG_LEVEL": "maybe"})
 	_, err = config.Load()
 	if err == nil {
 		t.Fatal("a bad policy was accepted")
@@ -397,7 +334,7 @@ func TestConfig_OneDefinitionPerVariable(t *testing.T) {
 		}
 	}
 	walk(reflect.TypeFor[config.Config]())
-	if len(seen) < 50 {
+	if len(seen) < 25 {
 		t.Fatalf("only %d variables found", len(seen))
 	}
 }

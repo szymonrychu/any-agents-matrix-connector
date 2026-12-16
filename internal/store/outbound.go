@@ -16,6 +16,7 @@ import (
 //	question         RunID, QuestionID, QuestionIndex    kmc-q<question>-<index>-<n>
 //	agent, reaction  SendID                              kmc-s<send>-<n>
 //	notice           RequestID                           kmc-d<request>-<n>
+//	notice           AlertID                             kmc-a<alert>-<n>
 type NewOutbound struct {
 	RoomID        string
 	Kind          string
@@ -25,7 +26,8 @@ type NewOutbound struct {
 	QuestionID    int64
 	QuestionIndex int
 	RequestID     int64
-	FirstN        int // the n of the first row, above 0 for a later message of the same request
+	AlertID       int64 // a notice of an alert, instead of RequestID
+	FirstN        int   // the n of the first row, above 0 for a later message of the same request
 	Chunks        []string
 	Files         []SendFile      // only for kind agent; each row points to its file by Position
 	RelatesTo     json.RawMessage // the m.relates_to of the first row
@@ -34,7 +36,7 @@ type NewOutbound struct {
 // txnPrefix checks the ids and the size of o and returns its transaction ids without the n.
 func (o NewOutbound) txnPrefix() (string, error) {
 	has := func(run, send, question, request bool) bool {
-		return run == (o.RunID > 0) && send == (o.SendID > 0) && question == (o.QuestionID > 0) && request == (o.RequestID > 0)
+		return run == (o.RunID > 0) && send == (o.SendID > 0) && question == (o.QuestionID > 0) && request == (o.RequestID > 0) && o.AlertID == 0
 	}
 	var prefix string
 	var ids, size bool
@@ -51,6 +53,10 @@ func (o NewOutbound) txnPrefix() (string, error) {
 		prefix, ids, size = fmt.Sprintf("kmc-s%d-", o.SendID), has(false, true, false, false), one
 	case "notice":
 		prefix, ids, size = fmt.Sprintf("kmc-d%d-", o.RequestID), has(false, false, false, true), texts
+		if o.AlertID > 0 {
+			prefix = fmt.Sprintf("kmc-a%d-", o.AlertID)
+			ids = o.RunID == 0 && o.SendID == 0 && o.QuestionID == 0 && o.RequestID == 0
+		}
 	default:
 		return "", errors.New("outbound: unknown kind")
 	}

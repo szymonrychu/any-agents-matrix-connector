@@ -12,6 +12,7 @@ import (
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent/fakekagent"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -104,7 +105,7 @@ func TestQuestions_OneAfterAnother(t *testing.T) {
 // A long question is posted in pieces.
 func TestQuestion_IsSplit(t *testing.T) {
 	r := newRig(t)
-	r.cfg.ReplyChunkChars = 100
+	r.change(func(v *settings.Values) { v.Limits.Turns.ReplyChunkChars = 100 })
 	got := r.asking(contract.Question{Text: strings.TrimSpace(strings.Repeat("long words ", 25))})
 	r.message(roomA, "ask me")
 	r.start()
@@ -158,7 +159,7 @@ func TestQuestion_TimeoutPauses(t *testing.T) {
 
 func TestAnswer_MentionIsStripped(t *testing.T) {
 	r := newRig(t)
-	r.exec("INSERT INTO room_settings (room_id, agent_aliases) VALUES ($1, '{assistant}')", roomA)
+	r.patch(roomA, store.RoomSettingsPatch{AgentAliases: store.Put([]string{"assistant"})})
 	got := r.asking(lunch)
 	r.message(roomA, "ask me")
 	r.start()
@@ -428,7 +429,7 @@ func TestQuestion_CannotBePosted(t *testing.T) {
 func TestQuestion_PseudonymFailsTheTurn(t *testing.T) {
 	for _, q := range []contract.Question{{Text: "Is admin-abcdefabcdef right?"}, {Text: "Who?", Choices: []string{"me", "user-abcdefabcdef"}}} {
 		r := newRig(t)
-		r.exec("INSERT INTO room_settings (room_id, anonymize_names) VALUES ($1, true)", roomA)
+		r.patch(roomA, store.RoomSettingsPatch{AnonymizeNames: store.Put(true)})
 		r.asking(contract.Question{Text: "Fine?"}, q)
 		r.message(roomA, "ask me")
 		r.message(roomB, "ask me")

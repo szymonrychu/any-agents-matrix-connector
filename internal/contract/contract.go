@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -199,22 +200,23 @@ type Verdict struct {
 	Mentioned      bool
 }
 
-// Intake decides about incoming messages and invites.
+// Intake decides about incoming messages and invites. The caller takes the snapshot of the
+// configuration once and uses it for the whole decision.
 type Intake interface {
 	// Decide judges m. It also lets media that the sender sent around a mention join that mention.
-	Decide(ctx context.Context, tx pgx.Tx, room store.Room, m Message) (Verdict, error)
-	MayJoin(ctx context.Context, db store.DB, room store.Room) (bool, error)
+	Decide(ctx context.Context, tx pgx.Tx, snap *settings.Snapshot, room store.Room, m Message) (Verdict, error)
+	MayJoin(ctx context.Context, db store.DB, snap *settings.Snapshot, room store.Room) (bool, error)
 }
 
 // SendPolicy decides whether an agent may post to a room at all. The reason is the refusal code,
 // empty when it may.
 type SendPolicy interface {
-	AgentMaySend(ctx context.Context, db store.DB, roomID string) (reason string, err error)
+	AgentMaySend(ctx context.Context, db store.DB, snap *settings.Snapshot, roomID string) (reason string, err error)
 }
 
 // FileClaims turns uploads of the caller into the files of a send. A refusal is a *ToolError.
 type FileClaims interface {
-	Claim(ctx context.Context, tx pgx.Tx, c Caller, roomID string, sendID int64, ids []uuid.UUID) ([]store.SendFile, error)
+	Claim(ctx context.Context, tx pgx.Tx, snap *settings.Snapshot, c Caller, roomID string, sendID int64, ids []uuid.UUID) ([]store.SendFile, error)
 }
 
 // SyncMetrics counts what the sync loop sees.

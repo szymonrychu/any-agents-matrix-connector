@@ -23,6 +23,7 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/bridge"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -54,6 +55,7 @@ const capWindow = time.Hour
 type tool struct {
 	p       *pgxpool.Pool
 	cfg     config.RoomRequests
+	src     settings.Source
 	sp      contract.SendPolicy
 	labeler *anonymize.Labeler
 }
@@ -61,8 +63,8 @@ type tool struct {
 // NewTool returns the module that adds chat_room_request to the tool server. The agent needs
 // the permission may_request_rooms. A session bound to a room files requests only while the send
 // policy allows it to act in that room and its turn has not ended (R48), as for a send.
-func NewTool(p *pgxpool.Pool, cfg config.RoomRequests, sp contract.SendPolicy) contract.ToolModule {
-	return &tool{p: p, cfg: cfg, sp: sp, labeler: anonymize.NewLabeler(cfg.AnonymizeAdmins, cfg.FacebookID)}
+func NewTool(p *pgxpool.Pool, cfg config.RoomRequests, src settings.Source, sp contract.SendPolicy) contract.ToolModule {
+	return &tool{p: p, cfg: cfg, src: src, sp: sp, labeler: anonymize.NewLabeler(cfg.AnonymizeAdmins, cfg.FacebookID)}
 }
 
 // Register adds the tool.
@@ -102,29 +104,28 @@ func (t *tool) request(ctx context.Context, in Input) (Output, error) {
 	if !ok {
 		return Output{}, contract.ErrUnauthenticated
 	}
-	agent := c.Agent.String()
-	allowed, err := store.AgentPermission(ctx, t.p, agent)
+	snap, err := t.src.Current(ctx) // the one snapshot of this call
 	if err != nil {
 		return Output{}, err
 	}
-	if !allowed {
+	if !snap.AgentMayRequestRooms(c.Agent.String()) {
 		return Output{}, refuse("not_permitted", "this agent may not request chats")
 	}
 	switch in.Action {
 	case "status":
-		return t.status(ctx, c, in.ID)
+		return t.status(ctx, snap, c, in.ID)
 	case "open", "invite", "accept":
-		if err := t.mayAct(ctx, c); err != nil {
+		if err := t.mayAct(ctx, snap, c); err != nil {
 			return Output{}, err
 		}
-		return t.create(ctx, c, in)
+		return t.create(ctx, snap, c, in)
 	}
 	return Output{}, refuse("invalid_target", "action is open, invite, accept or status")
 }
 
 // mayAct refuses a session bound to a room whose turn there ended or that the send policy closes
 // to agents. A session without a room has nothing to be refused by.
-func (t *tool) mayAct(ctx context.Context, c contract.Caller) error {
+func (t *tool) mayAct(ctx context.Context, snap *settings.Snapshot, c contract.Caller) error {
 	b, err := store.ActiveBindingForSession(ctx, t.p, c.SessionID)
 	if err != nil || b == nil {
 		return err
@@ -134,7 +135,7 @@ func (t *tool) mayAct(ctx context.Context, c contract.Caller) error {
 	} else if ended {
 		return refuse("turn_ended", "the turn of this session ended (%s): nothing more can be requested for it", ending)
 	}
-	reason, err := t.sp.AgentMaySend(ctx, t.p, b.RoomID)
+	reason, err := t.sp.AgentMaySend(ctx, t.p, snap, b.RoomID)
 	if err != nil {
 		return err
 	}
@@ -144,7 +145,7 @@ func (t *tool) mayAct(ctx context.Context, c contract.Caller) error {
 	return nil
 }
 
-func (t *tool) status(ctx context.Context, c contract.Caller, id string) (Output, error) {
+func (t *tool) status(ctx context.Context, snap *settings.Snapshot, c contract.Caller, id string) (Output, error) {
 	n, err := strconv.ParseInt(strings.TrimPrefix(id, "r"), 10, 64)
 	if err != nil || !strings.HasPrefix(id, "r") || n < 1 {
 		return Output{}, refuse("not_found", "no such request")
@@ -156,12 +157,12 @@ func (t *tool) status(ctx context.Context, c contract.Caller, id string) (Output
 	if row == nil || row.SessionID == nil || *row.SessionID != c.SessionID {
 		return Output{}, refuse("not_found", "no such request")
 	}
-	return t.output(ctx, c, *row)
+	return t.output(ctx, snap, c, *row)
 }
 
 // output is the answer for a stored request. The candidates are named as the session's room
 // names people: with pseudonyms when the room hides names.
-func (t *tool) output(ctx context.Context, c contract.Caller, row store.RoomRequest) (Output, error) {
+func (t *tool) output(ctx context.Context, snap *settings.Snapshot, c contract.Caller, row store.RoomRequest) (Output, error) {
 	out := plainOutput(row)
 	if len(out.Candidates) == 0 {
 		return out, nil
@@ -170,9 +171,8 @@ func (t *tool) output(ctx context.Context, c contract.Caller, row store.RoomRequ
 	if err != nil || b == nil {
 		return out, err
 	}
-	rs, err := store.RoomSettingsFor(ctx, t.p, b.RoomID)
-	if err != nil || !rs.AnonymizeNames {
-		return out, err
+	if !snap.Room(b.RoomID).AnonymizeNames {
+		return out, nil
 	}
 	var cands []candidate
 	if err := json.Unmarshal(row.Candidates, &cands); err != nil {
@@ -211,7 +211,7 @@ type candidate struct {
 }
 
 // create stores the request and, when it waits for the owner, the notice of it.
-func (t *tool) create(ctx context.Context, c contract.Caller, in Input) (Output, error) {
+func (t *tool) create(ctx context.Context, snap *settings.Snapshot, c contract.Caller, in Input) (Output, error) {
 	n := store.NewRoomRequest{Action: in.Action, Status: store.RequestPending, SessionID: c.SessionID, Agent: c.Agent.String()}
 	var local []store.UserView
 	if in.Action == "accept" {
@@ -254,7 +254,7 @@ func (t *tool) create(ctx context.Context, c contract.Caller, in Input) (Output,
 			}
 		}
 		if in.Action != "accept" { // a message request is no new chat: the room is known, the owner decides
-			if err := t.checkCap(ctx, tx); err != nil {
+			if err := t.checkCap(ctx, tx, snap.Limits().Agent.RoomRequestsPerHour); err != nil {
 				return err
 			}
 		}
@@ -265,7 +265,7 @@ func (t *tool) create(ctx context.Context, c contract.Caller, in Input) (Output,
 		if err != nil {
 			return err
 		}
-		if err := notifyOwner(ctx, tx, t.cfg, row); err != nil {
+		if err := notifyOwner(ctx, tx, snap.Connector().OwnerRoom, t.cfg.PagePublicURL, row); err != nil {
 			return err
 		}
 		out, saved = plainOutput(row), row
@@ -274,7 +274,7 @@ func (t *tool) create(ctx context.Context, c contract.Caller, in Input) (Output,
 	if err != nil || len(out.Candidates) == 0 {
 		return out, err
 	}
-	return t.output(ctx, c, saved)
+	return t.output(ctx, snap, c, saved)
 }
 
 // checkAccept sets the room of an accept request. The room must be one the connector knows.
@@ -320,13 +320,13 @@ func (t *tool) checkRoom(ctx context.Context, in Input, target bridge.Target, n 
 }
 
 // checkCap refuses past the hourly cap; the caller holds the lock of the limit.
-func (t *tool) checkCap(ctx context.Context, tx pgx.Tx) error {
+func (t *tool) checkCap(ctx context.Context, tx pgx.Tx, perHour int) error {
 	recent, err := store.CountRoomRequestsSince(ctx, tx, time.Now().Add(-capWindow))
 	if err != nil {
 		return err
 	}
-	if recent >= t.cfg.PerHour {
-		return refuse("rate_limited", "at most %d room requests per hour", t.cfg.PerHour)
+	if recent >= perHour {
+		return refuse("rate_limited", "at most %d room requests per hour", perHour)
 	}
 	return nil
 }
@@ -381,13 +381,13 @@ func cmpFirst(a, b string) string {
 
 // notifyOwner queues the line in the owner room that a request waits, in the transaction that
 // makes the request wait. It names nobody. Without an owner room there is no line.
-func notifyOwner(ctx context.Context, tx pgx.Tx, cfg config.RoomRequests, row store.RoomRequest) error {
-	if cfg.OwnerRoom == "" || (row.Status != store.RequestPending && row.Status != store.RequestCandidates) {
+func notifyOwner(ctx context.Context, tx pgx.Tx, ownerRoom, pageURL string, row store.RoomRequest) error {
+	if ownerRoom == "" || (row.Status != store.RequestPending && row.Status != store.RequestCandidates) {
 		return nil
 	}
 	_, err := store.AddOutbound(ctx, tx, store.NewOutbound{
-		RoomID: cfg.OwnerRoom, Kind: "notice", RequestID: row.ID,
-		Chunks: []string{"A chat request is waiting: " + cfg.PagePublicURL + "requests"},
+		RoomID: ownerRoom, Kind: "notice", RequestID: row.ID,
+		Chunks: []string{"A chat request is waiting: " + pageURL + "requests"},
 	})
 	return err
 }

@@ -17,6 +17,8 @@ import (
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/tools"
@@ -61,7 +63,7 @@ type fakePolicy struct {
 	deny map[string]bool
 }
 
-func (p *fakePolicy) AgentMaySend(ctx context.Context, db store.DB, roomID string) (string, error) {
+func (p *fakePolicy) AgentMaySend(ctx context.Context, db store.DB, snap *settings.Snapshot, roomID string) (string, error) {
 	p.mu.Lock()
 	denied := p.deny[roomID]
 	p.mu.Unlock()
@@ -71,11 +73,7 @@ func (p *fakePolicy) AgentMaySend(ctx context.Context, db store.DB, roomID strin
 	if _, err := store.RoomByID(ctx, db, roomID); err != nil {
 		return "room_not_allowed", nil
 	}
-	settings, err := store.RoomSettingsFor(ctx, db, roomID)
-	if err != nil {
-		return "policy_error", err
-	}
-	if settings.Paused {
+	if snap.Room(roomID).Paused {
 		run, err := store.OpenRun(ctx, db, roomID)
 		if err != nil {
 			return "policy_error", err
@@ -95,7 +93,7 @@ type fakeFiles struct {
 	claimed int
 }
 
-func (f *fakeFiles) Claim(ctx context.Context, tx pgx.Tx, c contract.Caller, _ string, sendID int64, ids []uuid.UUID) ([]store.SendFile, error) {
+func (f *fakeFiles) Claim(ctx context.Context, tx pgx.Tx, _ *settings.Snapshot, c contract.Caller, _ string, sendID int64, ids []uuid.UUID) ([]store.SendFile, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var out []store.SendFile
@@ -123,35 +121,44 @@ type world struct {
 	files  *fakeFiles
 	wake   contract.Wake
 	cfg    config.Tools
+	sets   *settings.Tables
 	srv    *httptest.Server
 	agents map[string]contract.Caller
 }
 
 func testTools() config.Tools {
-	return config.Tools{
-		Identity:             config.Identity{UserID: "@bot:example.com"},
-		ReplyChunkChars:      100,
-		RatePerMinute:        20,
-		RoomChunksPerHour:    60,
-		NotesMaxChars:        20000,
-		NotesSectionMaxChars: 4000,
-	}
+	return config.Tools{Identity: config.Identity{UserID: "@bot:example.com"}}
 }
 
-func newWorld(t *testing.T, mutate ...func(*config.Tools)) *world {
+func testValues() settings.Values {
+	v := settings.DefaultValues()
+	v.Limits.Turns.ReplyChunkChars = 100
+	v.Limits.Agent.SendsPerMinute = 20
+	v.Limits.Agent.RoomChunksPerHour = 60
+	v.Limits.Notes.MaxChars = 20000
+	v.Limits.Notes.SectionMaxChars = 4000
+	return v
+}
+
+func newWorld(t *testing.T, mutate ...func(*settings.Values)) *world {
 	t.Helper()
-	cfg := testTools()
+	return newWorldWith(t, testTools(), mutate...)
+}
+
+func newWorldWith(t *testing.T, cfg config.Tools, mutate ...func(*settings.Values)) *world {
+	t.Helper()
+	values := testValues()
 	for _, m := range mutate {
-		m(&cfg)
+		m(&values)
 	}
 	pool := storetest.New(t)
 	w := &world{
 		t: t, pool: pool, auth: &fakeAuth{callers: map[string]contract.Caller{}},
 		policy: &fakePolicy{db: pool, deny: map[string]bool{}},
 		files:  &fakeFiles{uploads: map[uuid.UUID]store.SendFile{}, owner: map[uuid.UUID]uuid.UUID{}},
-		wake:   contract.NewWake(), cfg: cfg, agents: map[string]contract.Caller{},
+		wake:   contract.NewWake(), cfg: cfg, sets: settingstest.Tables(t, pool, values), agents: map[string]contract.Caller{},
 	}
-	chat := tools.NewChat(pool, cfg, w.policy, w.files, w.wake)
+	chat := tools.NewChat(pool, cfg, w.sets, w.policy, w.files, w.wake)
 	w.srv = httptest.NewServer(tools.NewServer(w.auth, chat))
 	t.Cleanup(w.srv.Close)
 	return w
@@ -172,7 +179,7 @@ func (w *world) room(id, kind, name string, p store.RoomSettingsPatch) {
 	if err := store.UpsertRoom(w.t.Context(), w.pool, store.RoomUpsert{RoomID: id, Membership: "join", Info: info, At: time.Now()}); err != nil {
 		w.t.Fatal(err)
 	}
-	if _, err := store.SetRoomSettings(w.t.Context(), w.pool, id, p); err != nil {
+	if err := w.sets.PatchRoom(w.t.Context(), id, p, nil); err != nil {
 		w.t.Fatal(err)
 	}
 }
@@ -319,7 +326,7 @@ func (w *world) stored(query string, args ...any) []string {
 
 func str(m map[string]any, key string) string { s, _ := m[key].(string); return s }
 
-type configTools = config.Tools
+type configTools = settings.Values
 
 // upload registers a file of the session for the fake claim and returns its id.
 func (w *world) upload(session uuid.UUID, name string) string {

@@ -14,6 +14,8 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 )
@@ -30,32 +32,40 @@ const (
 
 var t0 = time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
 
-func policyConfig() config.Policy {
-	return config.Policy{
-		Identity: config.Identity{
-			UserID: bot, SelfIdentities: []string{selfFB}, BridgeBots: []string{bridge},
-			PuppetPattern: regexp.MustCompile(`^@facebook_(?P<id>[0-9]+):`),
-		},
-		RoomPolicy:         config.RoomPolicy{DefaultPolicy: "deny", GroupTrigger: "mention"},
-		MaxQueuedPerRoom:   20,
-		MediaMentionWindow: 120 * time.Second,
+func identity() config.Identity {
+	return config.Identity{
+		UserID: bot, SelfIdentities: []string{selfFB}, BridgeBots: []string{bridge},
+		PuppetPattern: regexp.MustCompile(`^@facebook_(?P<id>[0-9]+):`),
 	}
 }
 
 type world struct {
 	t      *testing.T
 	pool   *pgxpool.Pool
+	cfg    *settings.Tables
 	intake *policy.Intake
 	events int
 }
 
-func newWorld(t *testing.T, mod ...func(*config.Policy)) *world {
+// newWorld makes a world; mod changes the connector values (the default policy, the limits).
+func newWorld(t *testing.T, mod ...func(*settings.Values)) *world {
 	t.Helper()
-	cfg := policyConfig()
+	v := settings.DefaultValues()
 	for _, f := range mod {
-		f(&cfg)
+		f(&v)
 	}
-	return &world{t: t, pool: storetest.New(t), intake: policy.NewIntake(cfg)}
+	pool := storetest.New(t)
+	return &world{t: t, pool: pool, cfg: settingstest.Tables(t, pool, v), intake: policy.NewIntake(identity())}
+}
+
+// snap is the snapshot of the configuration now; each decision of a test takes its own.
+func (w *world) snap() *settings.Snapshot {
+	w.t.Helper()
+	s, err := w.cfg.Current(w.t.Context())
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return s
 }
 
 func (w *world) exec(sql string, args ...any) {
@@ -100,7 +110,7 @@ func (w *world) rule(list, kind, value string) int64 {
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	added, err := store.AddRule(w.t.Context(), w.pool, store.AccessRule{List: r.List, Kind: r.Kind, Value: r.Value})
+	added, err := w.cfg.AddRule(w.t.Context(), store.AccessRule{List: r.List, Kind: r.Kind, Value: r.Value})
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -109,7 +119,7 @@ func (w *world) rule(list, kind, value string) int64 {
 
 func (w *world) settings(room string, p store.RoomSettingsPatch) {
 	w.t.Helper()
-	if _, err := store.SetRoomSettings(w.t.Context(), w.pool, room, p); err != nil {
+	if err := w.cfg.PatchRoom(w.t.Context(), room, p, nil); err != nil {
 		w.t.Fatal(err)
 	}
 }
@@ -128,7 +138,7 @@ func (w *world) receive(room store.Room, from, body string, at time.Time, mod ..
 	}
 	var v contract.Verdict
 	err := store.InTx(w.t.Context(), w.pool, func(tx pgx.Tx) (err error) {
-		if v, err = w.intake.Decide(w.t.Context(), tx, room, m); err != nil {
+		if v, err = w.intake.Decide(w.t.Context(), tx, w.snap(), room, m); err != nil {
 			return err
 		}
 		var kind, url *string
@@ -240,7 +250,7 @@ func TestIntake_EncryptedAndInfrastructureRefused(t *testing.T) {
 }
 
 func TestIntake_QueueCap(t *testing.T) {
-	w := newWorld(t, func(c *config.Policy) { c.MaxQueuedPerRoom = 2 })
+	w := newWorld(t, func(v *settings.Values) { v.Limits.Turns.MaxQueuedPerRoom = 2 })
 	dmRoom := w.addRoom(dm, "dm", alice, "Alice")
 	w.rule("allow", "room", dm)
 	for range 3 {
@@ -337,7 +347,7 @@ func TestIntake_MediaBeforeMentionJoinsIt(t *testing.T) {
 }
 
 func TestIntake_MediaBeforeMentionRespectsQueueCap(t *testing.T) {
-	w := newWorld(t, func(c *config.Policy) { c.MaxQueuedPerRoom = 2 })
+	w := newWorld(t, func(v *settings.Values) { v.Limits.Turns.MaxQueuedPerRoom = 2 })
 	g := w.addRoom(group, "group", alice, "Alice")
 	w.rule("allow", "room", group)
 	w.aliases(group, "assistant")
@@ -374,7 +384,7 @@ func TestIntake_MediaAfterDeniedMentionIsIgnored(t *testing.T) {
 }
 
 func TestIntake_MediaAfterQueueFullMentionIsIgnored(t *testing.T) {
-	w := newWorld(t, func(c *config.Policy) { c.MaxQueuedPerRoom = 1 })
+	w := newWorld(t, func(v *settings.Values) { v.Limits.Turns.MaxQueuedPerRoom = 1 })
 	g := w.addRoom(group, "group", alice, "Alice", bob, "Bob")
 	w.rule("allow", "room", group)
 	w.aliases(group, "assistant")
@@ -392,12 +402,12 @@ func TestIntake_MediaInDMNeedsNoWindow(t *testing.T) {
 }
 
 func TestIntake_ErrorNeverLetsAnyoneIn(t *testing.T) {
-	w := newWorld(t, func(c *config.Policy) { c.DefaultPolicy = "allow" })
+	w := newWorld(t, func(v *settings.Values) { v.DefaultPolicy = "allow" })
 	dmRoom := w.addRoom(dm, "dm", alice, "Alice")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	err := store.InTx(t.Context(), w.pool, func(tx pgx.Tx) error {
-		v, err := w.intake.Decide(ctx, tx, dmRoom, store.Message{EventID: "$x", RoomID: dm, Sender: alice, Body: "hi"})
+		v, err := w.intake.Decide(ctx, tx, w.snap(), dmRoom, store.Message{EventID: "$x", RoomID: dm, Sender: alice, Body: "hi"})
 		if err == nil {
 			t.Error("the error is returned")
 		}
@@ -410,7 +420,7 @@ func TestIntake_ErrorNeverLetsAnyoneIn(t *testing.T) {
 }
 
 func TestIntake_UnknownDefaultPolicyDenies(t *testing.T) {
-	w := newWorld(t, func(c *config.Policy) { c.DefaultPolicy = "" })
+	w := newWorld(t, func(v *settings.Values) { v.DefaultPolicy = "" })
 	dmRoom := w.addRoom(dm, "dm", alice, "Alice")
 	sameVerdict(t, w.receive(dmRoom, alice, "hi", t0), "ignored", "not_allowed")
 }
@@ -422,7 +432,7 @@ func TestIntake_MayJoin(t *testing.T) {
 		return w.room(id)
 	}
 	may := func(r store.Room) bool {
-		ok, err := w.intake.MayJoin(t.Context(), w.pool, r)
+		ok, err := w.intake.MayJoin(t.Context(), w.pool, w.snap(), r)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -454,7 +464,7 @@ func TestIntake_MayJoin(t *testing.T) {
 
 func maySend(t *testing.T, w *world, room string) string {
 	t.Helper()
-	reason, err := w.intake.AgentMaySend(t.Context(), w.pool, room)
+	reason, err := w.intake.AgentMaySend(t.Context(), w.pool, w.snap(), room)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -467,7 +477,7 @@ func TestIntake_IsSendPolicy(t *testing.T) {
 	w := newWorld(t) // the default policy of the config is deny
 	w.addRoom(dm, "dm", alice, "Alice", bot, "assistant")
 	var sp contract.SendPolicy = w.intake
-	reason, err := sp.AgentMaySend(t.Context(), w.pool, dm)
+	reason, err := sp.AgentMaySend(t.Context(), w.pool, w.snap(), dm)
 	if err != nil || reason != "not_allowed" {
 		t.Errorf("default deny: %q, %v", reason, err)
 	}
@@ -546,12 +556,12 @@ func TestAgentMaySend_PausedRoom(t *testing.T) {
 }
 
 func TestAgentMaySend_ErrorRefuses(t *testing.T) {
-	w := newWorld(t, func(c *config.Policy) { c.DefaultPolicy = "allow" })
+	w := newWorld(t, func(v *settings.Values) { v.DefaultPolicy = "allow" })
 	w.addRoom(dm, "dm", alice, "Alice")
 	equal(t, maySend(t, w, dm), "")
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	reason, err := w.intake.AgentMaySend(ctx, w.pool, dm)
+	reason, err := w.intake.AgentMaySend(ctx, w.pool, w.snap(), dm)
 	if err == nil || reason == "" {
 		t.Errorf("a database error refuses: %q, %v", reason, err)
 	}

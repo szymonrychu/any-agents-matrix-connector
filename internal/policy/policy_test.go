@@ -190,14 +190,14 @@ func TestEvaluate_InfrastructureAndEncryptedRefused(t *testing.T) {
 
 func TestEvaluate_FacebookAllowDoesNotMatchOtherServer(t *testing.T) {
 	id := config.Identity{UserID: "@bot:example.com", PuppetPattern: regexp.MustCompile("^@facebook_(?P<id>[0-9]+):")}
-	rules := []Rule{rule(1, "allow", "facebook", "100000241356957")}
+	rules := []Rule{rule(1, "allow", "facebook", "100000000000001")}
 	decide := func(who string) Decision {
 		s := Subject{RoomID: "!r:example.com", RoomKind: "dm", SenderID: who, SenderFacebookID: id.FacebookID(who), SenderName: "Alice"}
 		return Evaluate(s, rules, "deny")
 	}
-	check(t, "own server", decide("@facebook_100000241356957:example.com"), rl(1))
-	check(t, "other server", decide("@facebook_100000241356957:evil.example"), dflt())
-	check(t, "server that starts like ours", decide("@facebook_100000241356957:example.com.evil.example"), dflt())
+	check(t, "own server", decide("@facebook_100000000000001:example.com"), rl(1))
+	check(t, "other server", decide("@facebook_100000000000001:evil.example"), dflt())
+	check(t, "server that starts like ours", decide("@facebook_100000000000001:example.com.evil.example"), dflt())
 }
 
 const v12Room = "!OBcFGV30jyOrJmTuKqlh-rHGj8vXBVczfgjZQWif_Mw"
@@ -355,4 +355,15 @@ func TestIsAdmin(t *testing.T) {
 	if IsAdmin("@x:example.com", "", []string{""}) || IsAdmin("", "", []string{""}) {
 		t.Error("an empty admin entry admits nobody")
 	}
+}
+
+// A rule without a number yet (id 0) still decides, and a numbered rule is the one that is named.
+func TestEvaluate_RulesWithoutANumberCountAndComeAfterNumberedOnes(t *testing.T) {
+	s := Subject{RoomID: "!a:example.com", RoomKind: "group"}
+	rules := []Rule{rule(0, "deny", "room", "!a:example.com"), rule(5, "deny", "room", "!a:example.com")}
+	check(t, "named rule", Evaluate(s, rules, "allow"), ruleDeny("room", 5))
+	check(t, "a deny without a number blocks", Evaluate(s, []Rule{rule(0, "deny", "room", "!a:example.com"), rule(2, "allow", "room", "!a:example.com")}, "allow"), ruleDeny("room", 0))
+	allowed := []Rule{rule(0, "allow", "room", "!a:example.com"), rule(9, "allow", "room", "!a:example.com")}
+	check(t, "allow", Evaluate(s, allowed, "deny"), rl(9))
+	check(t, "an allow without a number lets in", Evaluate(s, allowed[:1], "deny"), rl(0))
 }

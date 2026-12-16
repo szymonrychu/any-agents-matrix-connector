@@ -32,9 +32,10 @@ func TestLinksWork(t *testing.T) {
 	w.addRoom(dm, "dm", "Plain", alice, "Alice")
 	w.addInbound(odd, alice, "Alice", "message in the odd room", "handled", "")
 	w.addInbound(odd, bob, "Bob", "waiting words", "ignored", "not_allowed")
-	w.exec("INSERT INTO access_rules (list, kind, value) VALUES ('allow', 'user', $1), ('deny', 'room', $2)", alice, odd)
+	w.addRule("allow", "user", alice)
+	w.addRule("deny", "room", odd)
 	w.exec("INSERT INTO room_requests (action, status, target_kind, target, display_name, room_id) VALUES ('open', 'done', 'matrix', $1, 'Bob', $2)", bob, odd)
-	w.exec("INSERT INTO room_settings (room_id, agent) VALUES ($1, 'ns/helper')", odd)
+	w.patchRoom(odd, store.RoomSettingsPatch{Agent: store.Put("ns/helper")})
 
 	seen := map[string]bool{}
 	queue := []string{"/matrix/"}
@@ -97,7 +98,7 @@ func TestPost_OnlyThePublicOrigin(t *testing.T) {
 			t.Errorf("%s: %d, want 403", name, rec.Code)
 		}
 	}
-	if n := w.count("SELECT count(*) FROM access_rules"); n != 0 {
+	if n := len(w.rules()); n != 0 {
 		t.Error("a refused post changed the rules")
 	}
 	ok := req{method: http.MethodPost, path: "/matrix/rules", form: kv, header: http.Header{"Origin": {"https://kagent.example.com"}}}
@@ -110,7 +111,7 @@ func TestAllow_BlockedChatAcceptsNothing(t *testing.T) {
 	w := newWorld(t)
 	w.addRoom(group, "group", "Team", alice, "Alice")
 	w.exec("UPDATE rooms SET message_request = true WHERE room_id = $1", group)
-	w.exec("INSERT INTO access_rules (list, kind, value) VALUES ('deny', 'room', $1)", group)
+	w.addRule("deny", "room", group)
 	if got := noticeKey(t, w.post(roomPath(group, "allow"), "agent", agent1)); got != "allow_blocked" {
 		t.Errorf("notice = %q, want allow_blocked", got)
 	}
@@ -120,7 +121,7 @@ func TestAllow_BlockedChatAcceptsNothing(t *testing.T) {
 	// A blocked person in the chat does the same.
 	w.addRoom(dm, "dm", "Chat", bob, "Bob")
 	w.exec("UPDATE rooms SET message_request = true WHERE room_id = $1", dm)
-	w.exec("INSERT INTO access_rules (list, kind, value) VALUES ('deny', 'user', $1)", bob)
+	w.addRule("deny", "user", bob)
 	w.post(roomPath(dm, "allow"), "agent", agent1)
 	if n := w.count("SELECT count(*) FROM room_requests"); n != 0 {
 		t.Errorf("a chat with a blocked person got %d requests", n)
@@ -144,7 +145,7 @@ func TestAllow_NotOfferedWhereItDoesNothing(t *testing.T) {
 			t.Errorf("block: %q", got)
 		}
 	}
-	if n := w.count("SELECT count(*) FROM access_rules"); n != 0 {
+	if n := len(w.rules()); n != 0 {
 		t.Errorf("rules = %d", n)
 	}
 }
@@ -156,11 +157,11 @@ func TestBlock_OneStep(t *testing.T) {
 	if got := noticeKey(t, w.post(roomPath(group, "block"))); got != "blocked" {
 		t.Fatalf("notice = %q", got)
 	}
-	if n := w.count("SELECT count(*) FROM access_rules WHERE list = 'deny' AND kind = 'room' AND value = $1", group); n != 1 {
+	if n := w.countRules("deny", "room", group); n != 1 {
 		t.Errorf("deny rules = %d", n)
 	}
 	w.post(roomPath(group, "block"))
-	if n := w.count("SELECT count(*) FROM access_rules"); n != 1 {
+	if n := len(w.rules()); n != 1 {
 		t.Errorf("rules = %d after a second click", n)
 	}
 	body := w.get(roomPath(group)).Body.String()
@@ -177,7 +178,7 @@ func TestEmptyForm_ChangesNothingAndSaysSo(t *testing.T) {
 	if got := noticeKey(t, w.post(roomPath(group, "settings"), "v", "0")); got != "nothing_to_save" {
 		t.Errorf("room: %q", got)
 	}
-	if n := w.count("SELECT count(*) FROM room_settings"); n != 0 {
+	if _, _, _, _, _, _, _, ok := w.settingsRow(group); ok {
 		t.Error("an empty form stored a row")
 	}
 	if got := noticeKey(t, w.post("/matrix/settings")); got != "nothing_to_save" {
@@ -259,7 +260,7 @@ func TestRoomList_QueriesDoNotGrowWithRooms(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(counted.Close)
-	h, err := New(counted, w.kc, w.cfg)
+	h, err := New(counted, newStore(t, counted), w.kc, w.cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +277,7 @@ func TestRoomList_QueriesDoNotGrowWithRooms(t *testing.T) {
 	for i := 0; i < 15; i++ {
 		id := "!r" + string(rune('a'+i)) + ":example.com"
 		w.addRoom(id, "group", "Room "+id, bob, "Bob")
-		w.exec("INSERT INTO room_settings (room_id, agent) VALUES ($1, 'ns/helper')", id)
+		w.patchRoom(id, store.RoomSettingsPatch{Agent: store.Put("ns/helper")})
 	}
 	many := measure()
 	if many != few {
@@ -291,7 +292,7 @@ func TestPost_WithoutOriginAndFetchSiteRefused(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Errorf("a post with neither header = %d, want 403", rec.Code)
 	}
-	if n := w.count("SELECT count(*) FROM access_rules"); n != 0 {
+	if n := len(w.rules()); n != 0 {
 		t.Error("it changed the rules")
 	}
 	if rec.Header().Get("Content-Security-Policy") != wantPolicy {
@@ -306,7 +307,7 @@ func TestPost_WithoutOriginAndFetchSiteRefused(t *testing.T) {
 func TestUnblock(t *testing.T) {
 	w := newWorld(t)
 	w.addRoom(group, "group", "Team", alice, "Alice")
-	w.exec("INSERT INTO access_rules (list, kind, value) VALUES ('allow', 'room', $1)", group)
+	w.addRule("allow", "room", group)
 	before := w.get(roomPath(group)).Body.String()
 	contains(t, before, "allowed by rule")
 	lacks(t, before, "Unblock this chat")
@@ -322,7 +323,7 @@ func TestUnblock(t *testing.T) {
 
 	// Refused when the rule changed after it was shown, or is not about this chat.
 	other := w.ruleID("allow", "room", group)
-	w.exec("UPDATE access_rules SET note = 'edited' WHERE id = $1", rule)
+	w.editRule(rule, "edited")
 	if got := noticeKey(t, w.post(roomPath(group, "unblock"), "rule", strconv.FormatInt(rule, 10), "seen", seen)); got != "rule_changed" {
 		t.Errorf("changed: %q", got)
 	}
@@ -331,13 +332,13 @@ func TestUnblock(t *testing.T) {
 	if got := noticeKey(t, w.post(roomPath(group, "unblock"), "rule", strconv.FormatInt(other, 10), "seen", seen)); got != "rule_changed" {
 		t.Errorf("another rule: %q", got)
 	}
-	if n := w.count("SELECT count(*) FROM access_rules"); n != 2 {
+	if n := len(w.rules()); n != 2 {
 		t.Fatalf("rules = %d, refusals must delete nothing", n)
 	}
 	if got := noticeKey(t, w.post(roomPath(group, "unblock"), "rule", strconv.FormatInt(rule, 10), "seen", seen)); got != "unblocked" {
 		t.Fatalf("notice = %q", got)
 	}
-	if n := w.count("SELECT count(*) FROM access_rules"); n != 1 {
+	if n := len(w.rules()); n != 1 {
 		t.Errorf("rules = %d, want only the allow rule", n)
 	}
 	after := w.get(roomPath(group)).Body.String()
@@ -352,7 +353,8 @@ func TestUnblock(t *testing.T) {
 func TestUnblock_NotOfferedWhenAnotherRuleBlocks(t *testing.T) {
 	w := newWorld(t)
 	w.addRoom(group, "group", "Team", alice, "Alice")
-	w.exec("INSERT INTO access_rules (list, kind, value) VALUES ('allow', 'room', $1), ('deny', 'user', $2)", group, alice)
+	w.addRule("allow", "room", group)
+	w.addRule("deny", "user", alice)
 	body := w.get(roomPath(group)).Body.String()
 	contains(t, body, "Kept shut by another rule", "rule #2", "/matrix/rules")
 	lacks(t, body, "Unblock this chat", "This chat is blocked")

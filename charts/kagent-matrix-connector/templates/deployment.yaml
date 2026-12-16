@@ -30,6 +30,7 @@ spec:
       {{- fail (printf "env.MATRIX_SHUTDOWN_GRACE_SECONDS (%d) must be below terminationGracePeriodSeconds (%d)" $grace (int .Values.terminationGracePeriodSeconds)) }}
       {{- end }}
       terminationGracePeriodSeconds: {{ int .Values.terminationGracePeriodSeconds }}
+      serviceAccountName: {{ include "kagent-matrix-connector.fullname" . }}
       automountServiceAccountToken: false
       enableServiceLinks: false
       {{- with .Values.imagePullSecrets }}
@@ -52,6 +53,24 @@ spec:
             {{- include "kagent-matrix-connector.env" . | nindent 12 }}
           securityContext:
             {{- toYaml $securityContext | nindent 12 }}
+        # Moves the old configuration tables into the cluster objects once; after the mark in the
+        # database it ends at once and needs no API server. It talks to the API server as the pod's
+        # ServiceAccount, so it gets the same token and the settings of the first container.
+        - name: config-migrate
+          image: {{ $image | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [config, migrate]
+          envFrom:
+            - configMapRef:
+                name: {{ include "kagent-matrix-connector.fullname" . }}
+          env:
+            {{- include "kagent-matrix-connector.env" . | nindent 12 }}
+          securityContext:
+            {{- toYaml $securityContext | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- include "kagent-matrix-connector.tokenMount" . | nindent 12 }}
       containers:
         - name: kagent-matrix-connector
           image: {{ $image | quote }}
@@ -69,6 +88,10 @@ spec:
               containerPort: 8081
             - name: metrics
               containerPort: 9090
+            {{- if .Values.api.enabled }}
+            - name: api
+              containerPort: 8082
+            {{- end }}
           livenessProbe:
             httpGet:
               path: /healthz
@@ -88,6 +111,8 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- include "kagent-matrix-connector.tokenMount" . | nindent 12 }}
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- include "kagent-matrix-connector.tokenVolume" . | nindent 8 }}

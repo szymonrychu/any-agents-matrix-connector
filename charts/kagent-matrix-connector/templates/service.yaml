@@ -16,5 +16,10 @@ spec:
     - name: metrics
       port: 9090
       targetPort: metrics
+    {{- if .Values.api.enabled }}
+    - name: api
+      port: 8082
+      targetPort: api
+    {{- end }}
   selector:
     {{- include "kagent-matrix-connector.selectorLabels" . | nindent 4 }}
