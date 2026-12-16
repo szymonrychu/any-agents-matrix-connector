@@ -25,6 +25,8 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent/fakekagent"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 )
 
@@ -123,6 +125,7 @@ func (k *keyServer) token(t *testing.T, mod ...func(map[string]any)) string {
 type world struct {
 	t     *testing.T
 	pool  *pgxpool.Pool
+	sets  settings.Store
 	fk    *fakekagent.Server
 	kc    contract.Kagent
 	keys  *keyServer
@@ -137,15 +140,21 @@ func cfgFor(issuer string) config.Page {
 			UserID:        bot,
 			PuppetPattern: regexp.MustCompile(`^@facebook_(?P<id>[0-9]+):`),
 		},
-		RoomPolicy: config.RoomPolicy{DefaultPolicy: "deny", GroupTrigger: "mention"},
 		PublicURL:  "https://kagent.example.com/matrix/",
 		OIDCIssuer: issuer, OIDCClient: "kagent", OIDCGroup: "kagent",
 	}
 }
 
+func testValues() settings.Values {
+	v := settings.DefaultValues()
+	v.DefaultPolicy, v.GroupTrigger = "deny", "mention"
+	return v
+}
+
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	w := &world{t: t, pool: storetest.New(t), fk: fakekagent.New(t), keys: newKeyServer(t)}
+	pool := storetest.New(t)
+	w := &world{t: t, pool: pool, sets: newStore(t, pool), fk: fakekagent.New(t), keys: newKeyServer(t)}
 	kc, err := kagent.New(config.Kagent{URL: w.fk.URL, OwnerIssuer: "https://sso.example.com/realms/test", OwnerSubject: "owner-1", SendTimeout: 90 * time.Second})
 	if err != nil {
 		t.Fatal(err)
@@ -160,9 +169,15 @@ func newWorld(t *testing.T) *world {
 	return w
 }
 
+// useStore makes the page use another settings store.
+func (w *world) useStore(st settings.Store) {
+	w.sets = st
+	w.rebuild(w.kc)
+}
+
 // rebuild makes the handler again with another kagent.
 func (w *world) rebuild(k contract.Kagent) {
-	h, err := New(w.pool, k, w.cfg)
+	h, err := New(w.pool, w.sets, k, w.cfg)
 	if err != nil {
 		w.t.Fatal(err)
 	}
@@ -326,7 +341,7 @@ func lacks(t *testing.T, body string, bad ...string) {
 
 type pgxTx = pgx.Tx
 
-var versionRe = regexp.MustCompile(`name="v" value="([0-9a-f]+)"`)
+var versionRe = regexp.MustCompile(`name="v" value="([0-9a-f-]+)"`)
 
 // versionOf returns the value of the hidden field v of the first form on the page, the version
 // of the room's settings that the form was drawn from.
@@ -349,4 +364,99 @@ func (w *world) bind(room string, session uuid.UUID, runStatus string) int64 {
 	}
 	w.exec("INSERT INTO bindings (room_id, session_id, agent, origin, run_id) VALUES ($1, $2, $3, 'inbound', $4)", room, session, agent1, run)
 	return run
+}
+
+// snap is the settings as the page reads them now.
+func (w *world) snap() *settings.Snapshot {
+	w.t.Helper()
+	snap, err := w.sets.Current(w.t.Context())
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return snap
+}
+
+func (w *world) rules() []store.AccessRule { return w.snap().Rules() }
+
+// countRules counts the rules of the list and kind with the value; an empty argument matches any.
+func (w *world) countRules(list, kind, value string) int {
+	n := 0
+	for _, r := range w.rules() {
+		if (list == "" || r.List == list) && (kind == "" || r.Kind == kind) && (value == "" || r.Value == value) {
+			n++
+		}
+	}
+	return n
+}
+
+func (w *world) countRuleID(id int64) int {
+	n := 0
+	for _, r := range w.rules() {
+		if r.ID == id {
+			n++
+		}
+	}
+	return n
+}
+
+func (w *world) addRule(list, kind, value string) {
+	w.t.Helper()
+	if _, err := w.sets.AddRule(w.t.Context(), store.AccessRule{List: list, Kind: kind, Value: value}); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// ruleByID is the rule with the id.
+func (w *world) ruleByID(id int64) (store.AccessRule, bool) {
+	for _, r := range w.rules() {
+		if r.ID == id {
+			return r, true
+		}
+	}
+	return store.AccessRule{}, false
+}
+
+// editRule changes the rule behind the back of a page that was drawn before.
+func (w *world) editRule(id int64, preamble string) {
+	w.t.Helper()
+	if found, err := w.sets.SetRulePreamble(w.t.Context(), id, &preamble); err != nil || !found {
+		w.t.Fatalf("edit rule %d: %v %v", id, found, err)
+	}
+}
+
+func (w *world) patchRoom(room string, p store.RoomSettingsPatch) {
+	w.t.Helper()
+	if err := w.sets.PatchRoom(w.t.Context(), room, p, nil); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *world) setDefaultAgent(agent string) {
+	w.t.Helper()
+	if err := w.sets.PatchConnector(w.t.Context(), settings.ConnectorPatch{DefaultAgent: store.Put(agent)}); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *world) setRight(agent string, on bool) {
+	w.t.Helper()
+	if err := w.sets.SetAgentRight(w.t.Context(), agent, on); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+// configState is a line that changes whenever the rules, the room settings of the rooms named, the
+// connector settings or the agent rights change.
+func (w *world) configState(rooms ...string) string {
+	w.t.Helper()
+	snap := w.snap()
+	out := []any{snap.Rules(), snap.Connector().DefaultAgent, snap.Connector().Preamble, snap.AgentRights()}
+	for _, r := range rooms {
+		out = append(out, snap.RoomVersion(r))
+	}
+	b, err := json.Marshal(out)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return string(b)
 }

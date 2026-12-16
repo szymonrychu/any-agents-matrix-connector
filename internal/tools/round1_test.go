@@ -94,17 +94,17 @@ func TestSend_PostedAfterRunEndedAndRoomPaused(t *testing.T) {
 	if _, err := w.pool.Exec(t.Context(), "UPDATE runs SET status = 'done', finished_at = now()"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.SetRoomSettings(t.Context(), w.pool, roomA, store.RoomSettingsPatch{Paused: on(true)}); err != nil {
+	if err := w.sets.PatchRoom(t.Context(), roomA, store.RoomSettingsPatch{Paused: on(true)}, nil); err != nil {
 		t.Fatal(err)
 	}
 	f := fakesynapse.New(t)
 	f.AddRoom(roomA, nil, map[string]string{f.UserID: "Bot"})
 	client, err := matrix.New(config.Matrix{Identity: config.Identity{UserID: f.UserID}, HomeserverURL: f.URL, AccessToken: config.Secret(f.Token),
-		DeviceID: f.DeviceID, SyncTimeout: time.Second, MaxInboundChars: 100, BackfillMaxEvents: 500})
+		DeviceID: f.DeviceID, SyncTimeout: time.Second, BackfillMaxEvents: 500})
 	if err != nil {
 		t.Fatal(err)
 	}
-	ob, err := outbox.New(w.pool, client, w.policy, contract.NewWake(), noMetrics{}, f.UserID)
+	ob, err := outbox.New(w.pool, client, w.sets, w.policy, contract.NewWake(), noMetrics{}, f.UserID)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -24,6 +24,9 @@ func newServeCmd() *cobra.Command {
 				return err
 			}
 			slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel})))
+			if names := config.RemovedSet(); len(names) > 0 {
+				slog.Warn("settings that the MatrixConnector object replaced are still set and have no effect", slog.Any("names", names))
+			}
 			return app.Run(cmd.Context(), cfg)
 		},
 	}

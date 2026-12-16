@@ -12,22 +12,34 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 )
 
 type toolRig struct {
-	t  *testing.T
-	db *pgxpool.Pool
+	t    *testing.T
+	db   *pgxpool.Pool
+	sets *settings.Tables
 }
 
 func newToolRig(t *testing.T) *toolRig {
 	t.Helper()
-	r := &toolRig{t: t, db: storetest.New(t)}
+	db := storetest.New(t)
+	r := &toolRig{t: t, db: db, sets: settingstest.Tables(t, db, testValues())}
 	for _, room := range []string{dm, otherDM} {
 		exec(t, r.db, "INSERT INTO rooms (room_id, kind, membership) VALUES ($1, 'dm', 'join')", room)
 	}
 	return r
+}
+
+// anonymize turns the anonymized names on for the room.
+func (r *toolRig) anonymize(roomID string) {
+	r.t.Helper()
+	if err := r.sets.PatchRoom(r.t.Context(), roomID, store.RoomSettingsPatch{AnonymizeNames: store.Put(true)}, nil); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 // bind binds a new session to the room and returns an agent client of it.
@@ -35,7 +47,7 @@ func (r *toolRig) bind(roomID string) (id uuid.UUID, ask func(map[string]any) *t
 	r.t.Helper()
 	id = uuid.New()
 	exec(r.t, r.db, "INSERT INTO bindings (room_id, session_id, agent, origin, send_id) VALUES ($1, $2, 'kagent/chat', 'agent', 1)", roomID, id)
-	cs := agent(r.t, NewTool(r.db, testConfig()), id)
+	cs := agent(r.t, NewTool(r.db, testIdentity(), r.sets), id)
 	return id, func(args map[string]any) *toolResult {
 		res := call(r.t, cs, args)
 		return &toolResult{t: r.t, text: body(res), isError: res.IsError}
@@ -82,7 +94,7 @@ func ids(p Page) []string {
 
 func TestTool_NeedsABoundRoom(t *testing.T) {
 	r := newToolRig(t)
-	cs := agent(t, NewTool(r.db, testConfig()), uuid.New())
+	cs := agent(t, NewTool(r.db, testIdentity(), r.sets), uuid.New())
 	if code(t, call(t, cs, nil)) != "room_unbound" {
 		t.Error("an unbound session read a room")
 	}
@@ -186,7 +198,7 @@ func TestTool_EditedRedactedAndAttachment(t *testing.T) {
 func TestTool_AnonymizedRoom(t *testing.T) {
 	r := newToolRig(t)
 	_, ask := r.bind(dm)
-	exec(t, r.db, "INSERT INTO room_settings (room_id, anonymize_names) VALUES ($1, true)", dm)
+	r.anonymize(dm)
 	addM(t, r.db, dm, ts(1), mOpt{sender: alice, name: "Alice Realname", text: "hi", media: []any{"file", "application/pdf", 10, "Alice_Realname.pdf"}})
 	addM(t, r.db, dm, ts(2), mOpt{sender: bob, name: "Bob Realname", text: "yo"})
 	raw := ask(nil)
@@ -226,10 +238,10 @@ func TestTool_AdminRole(t *testing.T) {
 	r.bind(dm)
 	addM(t, r.db, dm, ts(1), mOpt{sender: alice})
 	addM(t, r.db, dm, ts(2), mOpt{sender: bob})
-	exec(t, r.db, "INSERT INTO room_settings (room_id, anonymize_names) VALUES ($1, true)", dm)
-	cfg := testConfig()
-	cfg.AnonymizeAdmins = []string{"1"} // the Facebook id of alice
-	cs := agent(t, NewTool(r.db, cfg), uuid.MustParse(scalar[string](t, r.db, "SELECT session_id::text FROM bindings")))
+	r.anonymize(dm)
+	id := testIdentity()
+	id.AnonymizeAdmins = []string{"1"} // the Facebook id of alice
+	cs := agent(t, NewTool(r.db, id, r.sets), uuid.MustParse(scalar[string](t, r.db, "SELECT session_id::text FROM bindings")))
 	p := decodePage(t, call(t, cs, nil))
 	if p.Messages[0].Role != "admin" || !strings.HasPrefix(*p.Messages[0].From, "admin-") || p.Messages[1].Role != "member" || !strings.HasPrefix(*p.Messages[1].From, "user-") {
 		t.Errorf("roles = %s %s, from = %s %s", p.Messages[0].Role, p.Messages[1].Role, *p.Messages[0].From, *p.Messages[1].From)
@@ -323,7 +335,11 @@ func TestTool_LimitDefaultsAndBounds(t *testing.T) {
 		}
 	}
 	// The function clamps instead.
-	p, err := Read(t.Context(), r.db, testConfig(), dm, Query{Limit: 500})
+	snap, err := r.sets.Current(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := Read(t.Context(), r.db, snap, testIdentity(), dm, Query{Limit: 500})
 	if err != nil || len(p.Messages) != 100 {
 		t.Errorf("Read with 500 = %d %v", len(p.Messages), err)
 	}

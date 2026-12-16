@@ -36,6 +36,8 @@ type Metrics struct {
 	lastSeen time.Time // the newest successful sync, for readiness
 
 	skipped, unclear atomic.Pointer[func() int64]
+	configAge        atomic.Pointer[func() float64]
+	onTurn           atomic.Pointer[func()]
 	db               atomic.Pointer[store.DB]
 }
 
@@ -89,6 +91,15 @@ func New() *Metrics {
 			Help: "Posts that ended failed as unclear because the search for an old post kept failing.",
 		}, func() float64 { return read(&m.unclear) }),
 	)
+	m.reg.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "kmc_config_age_seconds",
+		Help: "Seconds since the settings snapshot was last seen to equal the objects in the cluster; grows when the watch is stuck or the API server is away.",
+	}, func() float64 {
+		if f := m.configAge.Load(); f != nil {
+			return (*f)()
+		}
+		return 0
+	}))
 	m.reg.MustRegister(&ages{db: &m.db})
 	for _, r := range TurnResults {
 		m.turns.WithLabelValues(r)
@@ -115,7 +126,7 @@ var (
 	}
 	// SendResults are the outcomes of a post of the outbox.
 	SendResults = []string{"sent", "failed", "refused"}
-	// denyRuleKinds are the kinds of a deny rule (policy.ValidateRule, the schema of access_rules).
+	// denyRuleKinds are the kinds of a deny rule (policy.ValidateRule, the schema of the access rules).
 	denyRuleKinds = []string{"user", "facebook", "room", "alias", "display_name"}
 )
 
@@ -153,6 +164,12 @@ func (m *Metrics) WatchSkipped(f func() int64) { m.skipped.Store(&f) }
 // WatchUnclear makes kmc_outbound_unclear_total read f (Outbox.Unclear).
 func (m *Metrics) WatchUnclear(f func() int64) { m.unclear.Store(&f) }
 
+// WatchConfigAge makes kmc_config_age_seconds read f.
+func (m *Metrics) WatchConfigAge(f func() float64) { m.configAge.Store(&f) }
+
+// OnTurn sets the function that is called after each finished turn; it must not block.
+func (m *Metrics) OnTurn(f func()) { m.onTurn.Store(&f) }
+
 // Synced records a stored /sync answer.
 func (m *Metrics) Synced(at time.Time) {
 	m.lastSync.Set(float64(at.UnixNano()) / 1e9)
@@ -180,6 +197,9 @@ func (m *Metrics) Inbound(status, reason string) { m.inbound.WithLabelValues(sta
 func (m *Metrics) Turn(result string, d time.Duration) {
 	m.turns.WithLabelValues(result).Inc()
 	m.turnDuration.Observe(d.Seconds())
+	if f := m.onTurn.Load(); f != nil {
+		(*f)()
+	}
 }
 
 // Sent counts a posted or failed event.

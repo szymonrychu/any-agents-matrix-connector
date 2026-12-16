@@ -12,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 )
 
 func fetch(t *testing.T, cs *mcp.ClientSession, id any) *mcp.CallToolResult {
@@ -69,7 +70,7 @@ func TestAttachment_LargeReturnsAddress(t *testing.T) {
 		{"photo at a lower limit", "image", "image/jpeg", photo, 1 << 20},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			r := newRig(t, func(f *config.Files) { f.InlineMaxBytes = c.inline })
+			r := newRig(t, func(f *config.Files, _ *settings.Values) { f.InlineMaxBytes = c.inline })
 			s := r.session(roomA, false)
 			cs := r.agent(s)
 			res := fetch(t, cs, fmt.Sprintf("m%d", r.mediaRow(c.data, c.kind, c.mime, "big")))
@@ -114,7 +115,7 @@ func TestAttachment_InlineLimitIsSetting(t *testing.T) {
 		limit  int64
 		inline bool
 	}{{2000, false}, {4000, true}} {
-		r := newRig(t, func(f *config.Files) { f.InlineMaxBytes = c.limit })
+		r := newRig(t, func(f *config.Files, _ *settings.Values) { f.InlineMaxBytes = c.limit })
 		s := r.session(roomA, false)
 		res := fetch(t, r.agent(s), fmt.Sprintf("m%d", r.mediaRow(doc, "file", "x/y", "d.pdf")))
 		_, embedded := res.Content[0].(*mcp.EmbeddedResource)
@@ -198,7 +199,7 @@ func TestAttachment_Limit(t *testing.T) {
 }
 
 func TestAttachment_LimitIsSetting(t *testing.T) {
-	r := newRig(t, func(c *config.Files) { c.AttachmentRequestsPer10Mins = 2 })
+	r := newRig(t, func(_ *config.Files, v *settings.Values) { v.Limits.Agent.AttachmentRequestsPer10Minutes = 2 })
 	cs := r.agent(r.session(roomA, false))
 	for i := range 2 {
 		fetch(t, cs, fmt.Sprintf("m%d", r.mediaRow(pdf(100+i), "file", "x/y", "d.pdf")))
@@ -260,7 +261,7 @@ func TestAttachment_NoAttachment(t *testing.T) {
 }
 
 func TestAttachment_Failures(t *testing.T) {
-	r := newRig(t, func(c *config.Files) { c.InboundMaxBytes = 1000 })
+	r := newRig(t, func(_ *config.Files, v *settings.Values) { v.Limits.InboundMedia.MaxBytes = 1000 })
 	cs := r.agent(r.session(roomA, false))
 	check := func(name string, id int64, code, reason string, downloads int) {
 		t.Helper()

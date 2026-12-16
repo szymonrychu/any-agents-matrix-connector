@@ -30,7 +30,11 @@ func (s *Syncer) joinInvites(ctx context.Context) error {
 		}
 		ok := own[r.RoomID]
 		if !ok {
-			if ok, err = s.in.MayJoin(ctx, s.p, r); err != nil {
+			snap, err := s.src.Current(ctx)
+			if err != nil {
+				return err
+			}
+			if ok, err = s.in.MayJoin(ctx, s.p, snap, r); err != nil {
 				return err
 			}
 		}

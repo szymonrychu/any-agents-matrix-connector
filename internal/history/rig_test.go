@@ -22,6 +22,8 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/tools"
@@ -41,15 +43,18 @@ const (
 
 var t0 = time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
 
-func testConfig() config.History {
-	return config.History{
-		Identity: config.Identity{
-			UserID: bot, SelfIdentities: []string{selfFB}, BridgeBots: []string{bridge},
-			PuppetPattern: regexp.MustCompile(`^@facebook_(?P<id>[0-9]+):`),
-		},
-		RoomPolicy:     config.RoomPolicy{DefaultPolicy: "deny", GroupTrigger: "mention"},
-		CrawlMaxEvents: 2000, MaxInboundChars: 8000, RetentionDays: 30,
+func testIdentity() config.Identity {
+	return config.Identity{
+		UserID: bot, SelfIdentities: []string{selfFB}, BridgeBots: []string{bridge},
+		PuppetPattern: regexp.MustCompile(`^@facebook_(?P<id>[0-9]+):`),
 	}
+}
+
+func testValues() settings.Values {
+	v := settings.DefaultValues()
+	v.DefaultPolicy, v.GroupTrigger = "deny", "mention"
+	v.Limits.History.CrawlMaxEvents, v.Limits.Turns.MaxInboundChars, v.Limits.History.RetentionDays = 2000, 8000, 30
+	return v
 }
 
 type clock struct {
@@ -93,6 +98,7 @@ type failing struct {
 	contract.Matrix
 	mu          sync.Mutex
 	messagesErr error
+	during      func() // runs while a call of Messages is on its way, after the page was read
 	calls       []string
 }
 
@@ -104,7 +110,14 @@ func (f *failing) Messages(ctx context.Context, roomID, from, dir string, limit 
 	if err != nil {
 		return contract.Page{}, err
 	}
-	return f.Matrix.Messages(ctx, roomID, from, dir, limit, types)
+	page, err := f.Matrix.Messages(ctx, roomID, from, dir, limit, types)
+	f.mu.Lock()
+	during := f.during
+	f.mu.Unlock()
+	if during != nil {
+		during()
+	}
+	return page, err
 }
 
 func (f *failing) set(messages error) { f.mu.Lock(); f.messagesErr = messages; f.mu.Unlock() }
@@ -117,25 +130,27 @@ type crawlRig struct {
 	c     *Crawler
 	clock *clock
 	logs  *logbuf
-	cfg   config.History
+	id    config.Identity
+	sets  *settings.Tables
 }
 
-func newCrawlRig(t *testing.T, edit ...func(*config.History)) *crawlRig {
+func newCrawlRig(t *testing.T, edit ...func(*settings.Values)) *crawlRig {
 	t.Helper()
-	cfg := testConfig()
+	id, values := testIdentity(), testValues()
 	for _, e := range edit {
-		e(&cfg)
+		e(&values)
 	}
 	hs := fakesynapse.New(t)
 	hs.UserID, hs.Token = bot, botToken
-	cl, err := matrix.New(config.Matrix{Identity: cfg.Identity, HomeserverURL: hs.URL, AccessToken: config.Secret(botToken), DeviceID: hs.DeviceID, SyncTimeout: time.Second, MaxInboundChars: 100, BackfillMaxEvents: 500})
+	cl, err := matrix.New(config.Matrix{Identity: id, HomeserverURL: hs.URL, AccessToken: config.Secret(botToken), DeviceID: hs.DeviceID, SyncTimeout: time.Second, BackfillMaxEvents: 500})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cl.SetBackoff(time.Millisecond)
-	r := &crawlRig{t: t, db: storetest.New(t), hs: hs, mx: &failing{Matrix: cl}, clock: &clock{at: t0}, logs: &logbuf{}, cfg: cfg}
+	r := &crawlRig{t: t, db: storetest.New(t), hs: hs, mx: &failing{Matrix: cl}, clock: &clock{at: t0}, logs: &logbuf{}, id: id}
 	exec(t, r.db, "UPDATE sync_state SET next_batch = $1", "s1000000") // the sync has run
-	r.c = NewCrawler(r.db, r.mx, cfg)
+	r.sets = settingstest.Tables(t, r.db, values)
+	r.c = NewCrawler(r.db, r.mx, id, r.sets)
 	r.c.now = r.clock.now
 	r.c.log = slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	return r
@@ -167,7 +182,7 @@ func (r *crawlRig) room(roomID string, senders map[string]string, bodies ...stri
 
 func (r *crawlRig) allow(roomID string) {
 	r.t.Helper()
-	if _, err := store.AddRule(r.t.Context(), r.db, store.AccessRule{List: "allow", Kind: "room", Value: roomID}); err != nil {
+	if _, err := r.sets.AddRule(r.t.Context(), store.AccessRule{List: "allow", Kind: "room", Value: roomID}); err != nil {
 		r.t.Fatal(err)
 	}
 }

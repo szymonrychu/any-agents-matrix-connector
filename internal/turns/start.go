@@ -27,6 +27,13 @@ type turn struct {
 	log      *slog.Logger
 	typing   *typing
 	loggedAt time.Time // when the run last said that kagent cannot be reached
+	// limit is the longest the turn may take: the limit of its room, else of its agent, else of the
+	// connector, resolved once when the goroutine of the turn starts. The same value counts for the
+	// wait for a free session and, once kagent takes the message, is stored as the deadline of the
+	// run; a change of the settings never moves a turn that has started. The schema keeps the
+	// deadline only from acceptance on, so before that a restart resolves the limit again from the
+	// settings.
+	limit time.Duration
 }
 
 // createSession makes the session of a first run and binds the room to it. The stored request id
@@ -37,7 +44,7 @@ func (t *turn) createSession(ctx context.Context) error {
 		switch {
 		case ctx.Err() != nil:
 			return ctx.Err()
-		case errors.Is(err, contract.ErrUnavailable) && t.startOver(t.run.StartedAt.Add(t.cfg.RunTimeout)):
+		case errors.Is(err, contract.ErrUnavailable) && t.startOver(t.run.StartedAt.Add(t.limit)):
 			return t.fail(ctx, reasonTimeout)
 		case errors.Is(err, contract.ErrUnavailable):
 			if err := t.retryLater(ctx, err); err != nil {
@@ -81,7 +88,7 @@ func (t *turn) send(ctx context.Context) error {
 	}
 	crash.Point("after-send-accepted")
 	now := t.clk.Now()
-	if err := store.SetRunAccepted(ctx, t.p, t.run.ID, taskID, now, now.Add(t.cfg.RunTimeout)); err != nil {
+	if err := store.SetRunAccepted(ctx, t.p, t.run.ID, taskID, now, now.Add(t.limit)); err != nil {
 		return err
 	}
 	crash.Point("after-task-stored")
@@ -92,7 +99,7 @@ func (t *turn) send(ctx context.Context) error {
 // sendPrompt sends until kagent has taken the message. The task id is empty when the message was
 // taken but its turn has ended and cannot be found.
 func (t *turn) sendPrompt(ctx context.Context) (taskID string, err error) {
-	busy := &busySession{foreign: map[string]bool{}, deadline: t.run.StartedAt.Add(t.cfg.RunTimeout)}
+	busy := &busySession{foreign: map[string]bool{}, deadline: t.run.StartedAt.Add(t.limit)}
 	for {
 		if busy.task == "" && t.startOver(busy.deadline) {
 			// Nothing was started, or kagent does not tell: the run ends like one that took too long.
@@ -238,13 +245,13 @@ func (t *turn) waitTask(ctx context.Context, taskID string, busy *busySession) e
 	}
 	if busy.task != taskID {
 		busy.task, busy.seen = taskID, now
-		if by := now.Add(t.cfg.RunTimeout); by.After(busy.deadline) {
+		if by := now.Add(t.limit); by.After(busy.deadline) {
 			busy.deadline = by
 		}
 	}
 	// A task that is not ours, also our own one that a crash made unknown, is waited for as long
 	// as a run may take. Then the messages go to a new session: this one is not free.
-	by := busy.seen.Add(t.cfg.RunTimeout)
+	by := busy.seen.Add(t.limit)
 	if t.startOver(by) {
 		return t.finish(ctx, ending{status: "failed", reason: reasonTimeout, release: true, bindingReason: reasonSessionBusy, requeue: true})
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/outbox"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -88,7 +89,7 @@ func TestSend_OneTransaction(t *testing.T) {
 	f := fakesynapse.New(t)
 	f.AddRoom(roomA, nil, map[string]string{f.UserID: "Bot", "@alice:example.com": "Alice"})
 	client, err := matrix.New(config.Matrix{Identity: config.Identity{UserID: f.UserID}, HomeserverURL: f.URL, AccessToken: config.Secret(f.Token),
-		DeviceID: f.DeviceID, SyncTimeout: time.Second, MaxInboundChars: 100, BackfillMaxEvents: 500})
+		DeviceID: f.DeviceID, SyncTimeout: time.Second, BackfillMaxEvents: 500})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +118,7 @@ func TestSend_OneTransaction(t *testing.T) {
 		t.Fatalf("sends = %d, outbound = %d: the send is not whole", w.count("sends"), w.count("outbound"))
 	}
 	for range 2 { // a restart, then another pass
-		ob, err := outbox.New(w.pool, client, allowAll{}, contract.NewWake(), noMetrics{}, "@bot:example.com")
+		ob, err := outbox.New(w.pool, client, w.sets, allowAll{}, contract.NewWake(), noMetrics{}, "@bot:example.com")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -135,4 +136,6 @@ func TestSend_OneTransaction(t *testing.T) {
 
 type allowAll struct{}
 
-func (allowAll) AgentMaySend(context.Context, store.DB, string) (string, error) { return "", nil }
+func (allowAll) AgentMaySend(context.Context, store.DB, *settings.Snapshot, string) (string, error) {
+	return "", nil
+}

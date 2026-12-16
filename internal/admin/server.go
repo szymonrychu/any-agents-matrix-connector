@@ -20,6 +20,8 @@ import (
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/roomactions"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 )
 
 //go:embed templates/*.html
@@ -45,9 +47,11 @@ const (
 // Server is the page.
 type Server struct {
 	p        *pgxpool.Pool
+	st       settings.Store
 	k        contract.Kagent
 	cfg      config.Page
 	verifier *Verifier
+	actions  roomactions.Env
 	pages    map[string]*template.Template
 	log      *slog.Logger
 	trusted  string // scheme://host of the public address, empty when it cannot be read
@@ -58,8 +62,9 @@ type subjectKey struct{}
 // New returns the page, to be served under /matrix/. It checks the login of every request itself,
 // also for the style sheet, and refuses everything when it cannot. k may be nil: the page then
 // behaves as if kagent were away.
-func New(p *pgxpool.Pool, k contract.Kagent, cfg config.Page) (http.Handler, error) {
-	s := &Server{p: p, k: k, cfg: cfg, verifier: NewVerifier(cfg), log: slog.Default().With("part", "page")}
+func New(p *pgxpool.Pool, st settings.Store, k contract.Kagent, cfg config.Page) (http.Handler, error) {
+	s := &Server{p: p, st: st, k: k, cfg: cfg, verifier: NewVerifier(cfg), log: slog.Default().With("part", "page"),
+		actions: roomactions.Env{Pool: p, Settings: st, Identity: cfg.Identity}}
 	var err error
 	if s.pages, err = loadPages(); err != nil {
 		return nil, err
@@ -147,6 +152,7 @@ func (s *Server) guard(next http.Handler) http.Handler {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.WithValue(r.Context(), subjectKey{}, subject), pageTimeouts)
+		ctx = settings.WithActor(ctx, settings.Actor{By: subject, From: "page"})
 		defer cancel()
 		r.Body = http.MaxBytesReader(w, r.Body, maxForm)
 		next.ServeHTTP(w, r.WithContext(ctx))
@@ -194,6 +200,7 @@ type notice struct {
 
 var notices = map[string]notice{
 	"saved":                     {true, "Saved."},
+	"set_in_git":                {false, "This value is set in git. Change it there."},
 	"stale":                     {false, "Not saved: the settings of this chat were changed by somebody else (or in another window) after you opened the page. The page now shows what is stored. Check it and save again."},
 	"agent_missing":             {false, "Not saved: that agent does not exist in kagent. Pick one from the list."},
 	"agent_bad":                 {false, "Not saved: an agent is written as namespace/name, for example agents/helper."},
@@ -338,6 +345,22 @@ func (s *Server) failed(w http.ResponseWriter, r *http.Request, what string, err
 	}
 	s.log.Error("page error", "operation", what, "sqlstate", state)
 	s.render(w, r, http.StatusInternalServerError, "message", "", "Something went wrong", "The page could not read or write its data. Try again in a moment.")
+}
+
+// writeFailed answers an error of a change of the settings. A value that git sets is a notice on
+// the page the form came from; a cluster that cannot be reached is a 503 that says nothing was
+// saved; anything else is as failed has it.
+func (s *Server) writeFailed(w http.ResponseWriter, r *http.Request, what, home string, err error) {
+	switch {
+	case errors.Is(err, settings.ErrManagedElsewhere):
+		back(w, r, home, "set_in_git")
+	case errors.Is(err, settings.ErrUnavailable):
+		s.log.Warn("page write refused: cluster not reachable", "operation", what)
+		s.render(w, r, http.StatusServiceUnavailable, "message", "", "Not saved",
+			"Not saved: the cluster cannot be reached, so nothing was changed. Try again in a moment.")
+	default:
+		s.failed(w, r, what, err)
+	}
 }
 
 // form reads the posted form; a form that cannot be read is a 400.

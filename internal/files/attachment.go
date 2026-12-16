@@ -63,6 +63,11 @@ func (f *Files) attachment(ctx context.Context, _ *mcp.CallToolRequest, in attac
 	if err != nil {
 		return nil, nil, err
 	}
+	snap, err := f.src.Current(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	limits := media.LimitsFrom(snap.Limits())
 	row, err := f.attachmentRow(ctx, roomID, in.ID)
 	if err != nil {
 		return nil, nil, err
@@ -71,13 +76,13 @@ func (f *Files) attachment(ctx context.Context, _ *mcp.CallToolRequest, in attac
 	if _, _, ok := media.ParseMXC(*row.MediaURL, f.server); !ok {
 		return nil, nil, noAttachment(reasonForeign)
 	}
-	if row.MediaSize != nil && *row.MediaSize > f.limits.InboundMaxBytes {
+	if row.MediaSize != nil && *row.MediaSize > limits.InboundMaxBytes {
 		return nil, nil, unavailable(media.ReasonTooLarge)
 	}
 	if *row.MediaKind == "video" || *row.MediaKind == "audio" {
 		return nil, nil, noAttachment(media.ReasonUnsupportedType)
 	}
-	if err := f.countFetch(ctx, c, roomID, row.ID); err != nil {
+	if err := f.countFetch(ctx, c, roomID, row.ID, snap.Limits().Agent.AttachmentRequestsPer10Minutes); err != nil {
 		return nil, nil, err
 	}
 	release, err := acquire(ctx)
@@ -85,7 +90,7 @@ func (f *Files) attachment(ctx context.Context, _ *mcp.CallToolRequest, in attac
 		return nil, nil, refused("rate_limited", "the server is busy with other files; try again in a few seconds", map[string]any{"retry_after_seconds": 5})
 	}
 	defer release.Release()
-	prepared, err := f.fetch(ctx, row, release)
+	prepared, err := f.fetch(ctx, row, release, limits)
 	if err != nil {
 		f.log.Info("attachment not delivered", slog.String("room", roomID), slog.Int64("message", row.ID), slog.String("code", codeOf(err)))
 		return nil, nil, err
@@ -149,7 +154,7 @@ func (f *Files) attachmentRow(ctx context.Context, roomID, ref string) (store.In
 }
 
 // countFetch records a fetch, or refuses when the room had its share in the last 10 minutes.
-func (f *Files) countFetch(ctx context.Context, c contract.Caller, roomID string, messageID int64) error {
+func (f *Files) countFetch(ctx context.Context, c contract.Caller, roomID string, messageID int64, perWindow int) error {
 	now := f.now()
 	return store.InTx(ctx, f.p, func(tx pgx.Tx) error {
 		if err := store.LockRoom(ctx, tx, roomID); err != nil {
@@ -162,8 +167,8 @@ func (f *Files) countFetch(ctx context.Context, c contract.Caller, roomID string
 		if err != nil {
 			return err
 		}
-		if n >= f.cfg.AttachmentRequestsPer10Mins {
-			return refused("rate_limited", fmt.Sprintf("at most %d attachment fetches per room in %d s", f.cfg.AttachmentRequestsPer10Mins, int(fetchWindow.Seconds())), nil)
+		if n >= perWindow {
+			return refused("rate_limited", fmt.Sprintf("at most %d attachment fetches per room in %d s", perWindow, int(fetchWindow.Seconds())), nil)
 		}
 		return store.InsertAttachmentFetch(ctx, tx, roomID, messageID, c.SessionID, now)
 	})
@@ -172,11 +177,11 @@ func (f *Files) countFetch(ctx context.Context, c contract.Caller, roomID string
 // fetch downloads the media of the row and converts it for an agent. A download is tried twice.
 // release is the slot of the request: when the conversion outlives its timeout it keeps the slot
 // until it really ends.
-func (f *Files) fetch(ctx context.Context, row store.Inbound, release *slot) (media.Prepared, error) {
+func (f *Files) fetch(ctx context.Context, row store.Inbound, release *slot, limits media.Limits) (media.Prepared, error) {
 	var data []byte
 	var err error
 	for try := 1; try <= downloadTries; try++ {
-		data, err = f.m.Download(ctx, *row.MediaURL, f.limits.InboundMaxBytes)
+		data, err = f.m.Download(ctx, *row.MediaURL, limits.InboundMaxBytes)
 		switch {
 		case err == nil:
 		case errors.Is(err, matrix.ErrForeignMedia):
@@ -202,7 +207,7 @@ func (f *Files) fetch(ctx context.Context, row store.Inbound, release *slot) (me
 	}
 	done := make(chan result, 1)
 	go func() {
-		p, err := f.prepare(data, f.limits)
+		p, err := f.prepare(data, limits)
 		done <- result{p, err}
 	}()
 	select {

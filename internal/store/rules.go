@@ -90,6 +90,38 @@ func RoomSettingsFor(ctx context.Context, db DB, roomID string) (RoomSettings, e
 	return *rs, nil
 }
 
+// RoomSettingsRow is a row of room_settings with its version.
+type RoomSettingsRow struct {
+	RoomSettings
+	Version string
+}
+
+// AllRoomSettings returns the settings of every room that has a row, with the version of each row:
+// a text that changes with every write of the row.
+func AllRoomSettings(ctx context.Context, db DB) ([]RoomSettingsRow, error) {
+	rows, err := db.Query(ctx, "SELECT rs.*, md5(rs::text) AS version FROM room_settings rs ORDER BY room_id")
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByName[RoomSettingsRow])
+}
+
+// RoomSettingsVersion returns the version of the settings row of a room, "0" when it has none.
+func RoomSettingsVersion(ctx context.Context, db DB, roomID string) (string, error) {
+	var v string
+	err := db.QueryRow(ctx, "SELECT md5(rs::text) FROM room_settings rs WHERE room_id = $1", roomID).Scan(&v)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "0", nil
+	}
+	return v, err
+}
+
+// LockRoomSettings waits for the lock of the settings of a room and holds it until the
+// transaction ends. It is not the lock of LockRoom: whoever holds that one may write settings.
+func LockRoomSettings(ctx context.Context, tx pgx.Tx, roomID string) error {
+	return lockKey(ctx, tx, "room-settings:"+roomID)
+}
+
 func nullable(o Opt[string]) *string {
 	if !o.Set || o.Value == "" {
 		return nil
@@ -156,6 +188,19 @@ func SetSettings(ctx context.Context, db DB, p SettingsPatch) (Settings, error) 
 func AgentPermission(ctx context.Context, db DB, agent string) (bool, error) {
 	p, err := maybe[AgentPermissions](ctx, db, "SELECT * FROM agent_permissions WHERE agent = $1", agent)
 	return p != nil && p.MayRequestRooms, err
+}
+
+// AllAgentPermissions returns the right of every agent that has a row.
+func AllAgentPermissions(ctx context.Context, db DB) (map[string]bool, error) {
+	rows, err := db.Query(ctx, "SELECT agent, may_request_rooms FROM agent_permissions")
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]bool{}
+	var agent string
+	var may bool
+	_, err = pgx.ForEachRow(rows, []any{&agent, &may}, func() error { out[agent] = may; return nil })
+	return out, err
 }
 
 // SetAgentPermission allows or forbids the agent to ask for rooms.

@@ -9,8 +9,22 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
+
+// confirmWait is how long Pause waits for the working process to have the new settings.
+const confirmWait = 10 * time.Second
+
+// NotConfirmedError is the error of Pause when the pause is stored but the working process has not
+// confirmed it in time: no message was changed.
+type NotConfirmedError struct{ Err error }
+
+func (e *NotConfirmedError) Error() string {
+	return "the pause is stored, but the working process did not confirm it within 10 seconds; no message was changed"
+}
+
+func (e *NotConfirmedError) Unwrap() error { return e.Err }
 
 // PauseResult holds the messages that the pause took from the queue, and when it began.
 type PauseResult struct {
@@ -19,21 +33,44 @@ type PauseResult struct {
 }
 
 // Pause stops the answers in the room: it sets the pause and makes the waiting messages
-// ignored as paused, keeping their text. An open run goes on to its end.
-func Pause(ctx context.Context, p *pgxpool.Pool, roomID string) (PauseResult, error) {
+// ignored as paused, keeping their text. An open run goes on to its end. When the settings are
+// kept where a working process confirms them (settings.Observer), the queue is emptied only after
+// it does; else Pause returns a *NotConfirmedError and changes no message.
+//
+// The pause is stored first, and the waiting messages are changed afterwards: a crash in between
+// leaves a room that answers nothing (the engine ignores the waiting messages of a paused room),
+// and running the command again finishes the job. The time before the pause is the start of what
+// Unanswered counts, so a message that comes between the two steps is counted too.
+func Pause(ctx context.Context, p *pgxpool.Pool, w settings.Writer, roomID string) (PauseResult, error) {
 	var res PauseResult
-	err := store.InTx(ctx, p, func(tx pgx.Tx) error {
-		if _, err := roomOf(ctx, tx, roomID); err != nil {
-			return err
+	if _, err := roomOf(ctx, p, roomID); err != nil {
+		return res, err
+	}
+	if err := p.QueryRow(ctx, "SELECT now()").Scan(&res.At); err != nil {
+		return res, fmt.Errorf("pause: %w", err)
+	}
+	// The working process ignores the waiting messages of a paused room at once, maybe before this
+	// command does; they still count as left without an answer by this pause.
+	rows, err := p.Query(ctx, "SELECT id FROM inbound WHERE room_id = $1 AND status = 'new'", roomID)
+	if err != nil {
+		return res, fmt.Errorf("pause: %w", err)
+	}
+	waiting, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return res, fmt.Errorf("pause: %w", err)
+	}
+	if err := w.PatchRoom(ctx, roomID, store.RoomSettingsPatch{Paused: store.Put(true)}, nil); err != nil {
+		return res, fmt.Errorf("pause: %w", err)
+	}
+	if o, ok := w.(settings.Observer); ok {
+		if err := o.WaitObserved(ctx, roomID, confirmWait); err != nil {
+			return res, &NotConfirmedError{Err: err}
 		}
-		if err := tx.QueryRow(ctx, "SELECT now()").Scan(&res.At); err != nil {
-			return fmt.Errorf("pause: %w", err)
-		}
-		if _, err := store.SetRoomSettings(ctx, tx, roomID, store.RoomSettingsPatch{Paused: store.Put(true)}); err != nil {
-			return fmt.Errorf("pause: %w", err)
-		}
-		rows, err := tx.Query(ctx, "UPDATE inbound SET status = 'ignored', reason = $2 WHERE room_id = $1 AND status = 'new' RETURNING id",
-			roomID, policy.ReasonPaused)
+	}
+	err = store.InTx(ctx, p, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `WITH taken AS (UPDATE inbound SET status = 'ignored', reason = $2 WHERE room_id = $1 AND status = 'new' RETURNING id)
+			SELECT id FROM taken UNION SELECT id FROM inbound WHERE id = ANY($3) AND status = 'ignored' AND reason = $2`,
+			roomID, policy.ReasonPaused, waiting)
 		if err != nil {
 			return fmt.Errorf("pause: %w", err)
 		}

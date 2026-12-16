@@ -20,6 +20,7 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/tools"
 )
@@ -80,13 +81,16 @@ type Query struct {
 // Tool is the chat_history module. It fits contract.ToolModule.
 type Tool struct {
 	p   *pgxpool.Pool
-	cfg config.History
+	id  config.Identity
+	src settings.Source
 }
 
 var _ contract.ToolModule = (*Tool)(nil)
 
 // NewTool returns the chat_history module.
-func NewTool(p *pgxpool.Pool, cfg config.History) contract.ToolModule { return &Tool{p: p, cfg: cfg} }
+func NewTool(p *pgxpool.Pool, id config.Identity, src settings.Source) contract.ToolModule {
+	return &Tool{p: p, id: id, src: src}
+}
 
 func invalid(message string) error {
 	return &contract.ToolError{Code: "invalid_request", Message: message}
@@ -124,7 +128,11 @@ func (t *Tool) handle(ctx context.Context, _ *mcp.CallToolRequest, in historyArg
 			q.Limit = *in.Limit
 		}
 		var page Page
-		if page, err = Read(ctx, t.p, t.cfg, roomID, q); err == nil {
+		var snap *settings.Snapshot
+		if snap, err = t.src.Current(ctx); err == nil {
+			page, err = Read(ctx, t.p, snap, t.id, roomID, q)
+		}
+		if err == nil {
 			b, merr := json.Marshal(page)
 			if merr != nil {
 				return nil, nil, merr
@@ -137,7 +145,7 @@ func (t *Tool) handle(ctx context.Context, _ *mcp.CallToolRequest, in historyArg
 
 // Read is a page of the history of one room. Both cursors, and an id that is not in this room's
 // history (unknown and foreign ids answer alike), are refusals.
-func Read(ctx context.Context, db store.DB, cfg config.History, roomID string, q Query) (Page, error) {
+func Read(ctx context.Context, db store.DB, snap *settings.Snapshot, id config.Identity, roomID string, q Query) (Page, error) {
 	if q.Before != "" && q.After != "" {
 		return Page{}, invalid("before, after: give at most one")
 	}
@@ -161,11 +169,7 @@ func Read(ctx context.Context, db store.DB, cfg config.History, roomID string, q
 		}
 		*c.into = pos
 	}
-	settings, err := store.RoomSettingsFor(ctx, db, roomID)
-	if err != nil {
-		return Page{}, err
-	}
-	anonymized := settings.AnonymizeNames
+	anonymized := snap.Room(roomID).AnonymizeNames
 	empty := Page{RoomID: roomID, Note: Note, Messages: []Item{}}
 	if q.From != "" {
 		if !anonymized {
@@ -184,10 +188,10 @@ func Read(ctx context.Context, db store.DB, cfg config.History, roomID string, q
 	if err != nil {
 		return Page{}, err
 	}
-	labeler := anonymize.NewLabeler(cfg.AnonymizeAdmins, cfg.FacebookID)
+	labeler := anonymize.NewLabeler(id.AnonymizeAdmins, id.FacebookID)
 	page := empty
 	for _, r := range rows {
-		page.Messages = append(page.Messages, item(r, anonymized, cfg, labeler))
+		page.Messages = append(page.Messages, item(r, anonymized, id, labeler))
 	}
 	if fq.After != nil {
 		page.HasMoreBefore = true
@@ -199,7 +203,7 @@ func Read(ctx context.Context, db store.DB, cfg config.History, roomID string, q
 	return page, nil
 }
 
-func item(r store.FeedRow, anonymized bool, cfg config.History, l *anonymize.Labeler) Item {
+func item(r store.FeedRow, anonymized bool, id config.Identity, l *anonymize.Labeler) Item {
 	it := Item{ID: r.Kind + strconv.FormatInt(r.ID, 10), Role: "bot", At: r.At.UTC(), ReplyTo: r.ReplyTo, Edited: r.Edited, Redacted: r.Redacted, Files: r.Files}
 	var withheld string
 	if r.Kind == store.FeedInbound {
@@ -210,7 +214,7 @@ func item(r store.FeedRow, anonymized bool, cfg config.History, l *anonymize.Lab
 		withheld = store.Withheld(reason)
 		if r.Sender != nil {
 			it.Role = "member"
-			if policy.IsAdmin(*r.Sender, cfg.FacebookID(*r.Sender), cfg.AnonymizeAdmins) {
+			if policy.IsAdmin(*r.Sender, id.FacebookID(*r.Sender), id.AnonymizeAdmins) {
 				it.Role = "admin"
 			}
 			if withheld == "" {

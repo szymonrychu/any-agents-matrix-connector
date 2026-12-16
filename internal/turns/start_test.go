@@ -15,6 +15,7 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/crash"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent/fakekagent"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -281,7 +282,7 @@ func TestSessionGone_SameMessagesNewSession(t *testing.T) {
 // Port of test_gone_bound_session_released: without an agent of its own the room turns silent.
 func TestSessionGone_NoAgentLeft(t *testing.T) {
 	r := newRig(t)
-	r.exec("UPDATE settings SET default_agent = NULL")
+	r.connector(settings.ConnectorPatch{DefaultAgent: store.Put("")})
 	gone := r.bindAgent(roomA, other)
 	r.srv.DeleteSession(gone)
 	r.message(roomA, "nobody")
@@ -552,8 +553,7 @@ func TestBoundByAgent_GetsTheMessage(t *testing.T) {
 // start. Typing stops, and the place in MATRIX_MAX_NEW_SESSIONS is free for the next room.
 func TestStart_NeverAcceptedEndsAtTheLimit(t *testing.T) {
 	r := newRig(t)
-	r.cfg.MaxNewSessions = 1
-	r.cfg.RunTimeout = time.Minute
+	r.change(func(v *settings.Values) { v.Limits.Turns.MaxNewSessions, v.Limits.Turns.RunTimeout = 1, time.Minute })
 	var refuse atomic.Bool
 	refuse.Store(true)
 	r.k.hook(func() {
@@ -589,7 +589,7 @@ func TestStart_NeverAcceptedEndsAtTheLimit(t *testing.T) {
 // once, and nothing is posted.
 func TestForeignTask_OwnTaskAfterCrashEndsAtTheLimit(t *testing.T) {
 	r := newRig(t)
-	r.cfg.RunTimeout = time.Minute
+	r.change(func(v *settings.Values) { v.Limits.Turns.RunTimeout = time.Minute })
 	var asked atomic.Bool
 	r.srv.OnTurn(func(turn fakekagent.Turn) {
 		if asked.CompareAndSwap(false, true) {

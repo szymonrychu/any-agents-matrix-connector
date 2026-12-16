@@ -18,6 +18,8 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/outbox"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/tools"
@@ -25,7 +27,9 @@ import (
 
 type allowAll struct{}
 
-func (allowAll) AgentMaySend(context.Context, store.DB, string) (string, error) { return "", nil }
+func (allowAll) AgentMaySend(context.Context, store.DB, *settings.Snapshot, string) (string, error) {
+	return "", nil
+}
 
 type noMetrics struct{}
 
@@ -66,7 +70,7 @@ func TestFileFromAgentToRoom(t *testing.T) {
 	hs := fakesynapse.New(t)
 	hs.AddRoom(roomA, nil, map[string]string{hs.UserID: "Bot", alice: "Alice"})
 	mx, err := matrix.New(config.Matrix{Identity: config.Identity{UserID: hs.UserID}, HomeserverURL: hs.URL, AccessToken: config.Secret(hs.Token),
-		DeviceID: hs.DeviceID, SyncTimeout: time.Second, MaxInboundChars: 100, BackfillMaxEvents: 500})
+		DeviceID: hs.DeviceID, SyncTimeout: time.Second, BackfillMaxEvents: 500})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,15 +81,19 @@ func TestFileFromAgentToRoom(t *testing.T) {
 	if err := store.UpsertRoom(ctx, pool, store.RoomUpsert{RoomID: roomA, Membership: "join", Info: &store.RoomInfo{Kind: "dm", Name: "A"}, At: time.Now()}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.SetRoomSettings(ctx, pool, roomA, store.RoomSettingsPatch{AgentsMaySendFiles: store.Put(true)}); err != nil {
+	vals := defaultValues()
+	vals.Limits.Turns.ReplyChunkChars, vals.Limits.Agent.SendsPerMinute, vals.Limits.Agent.RoomChunksPerHour = 100, 20, 60
+	vals.Limits.Notes.MaxChars, vals.Limits.Notes.SectionMaxChars = 20000, 4000
+	sets := settingstest.Tables(t, pool, vals)
+	if err := sets.PatchRoom(ctx, roomA, store.RoomSettingsPatch{AgentsMaySendFiles: store.Put(true)}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, "INSERT INTO bindings (room_id, session_id, agent, origin, run_id) VALUES ($1, $2, 'agents/chat', 'inbound', 1)", roomA, own); err != nil {
 		t.Fatal(err)
 	}
 
-	f := New(pool, mx, cfg)
-	chat := tools.NewChat(pool, config.Tools{Identity: cfg.Identity, ReplyChunkChars: 100, RatePerMinute: 20, RoomChunksPerHour: 60, NotesMaxChars: 20000, NotesSectionMaxChars: 4000},
+	f := New(pool, mx, cfg, sets)
+	chat := tools.NewChat(pool, config.Tools{Identity: cfg.Identity}, sets,
 		allowAll{}, f, contract.NewWake())
 	srv := httptest.NewServer(tools.NewServer(kagent.NewAuthenticator(kc, audience), chat, f))
 	t.Cleanup(srv.Close)
@@ -127,7 +135,7 @@ func TestFileFromAgentToRoom(t *testing.T) {
 
 	ok(t, call(t, cs, "chat_send", map[string]any{"file_ids": []string{id}}))
 	for range 2 { // posted once, however often the outbox runs
-		ob, err := outbox.New(pool, mx, allowAll{}, contract.NewWake(), noMetrics{}, hs.UserID)
+		ob, err := outbox.New(pool, mx, sets, allowAll{}, contract.NewWake(), noMetrics{}, hs.UserID)
 		if err != nil {
 			t.Fatal(err)
 		}

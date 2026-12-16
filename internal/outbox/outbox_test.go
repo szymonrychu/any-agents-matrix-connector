@@ -21,6 +21,8 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/outbox"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 )
@@ -38,7 +40,7 @@ type policy struct {
 	asks []string
 }
 
-func (p *policy) AgentMaySend(_ context.Context, _ store.DB, roomID string) (string, error) {
+func (p *policy) AgentMaySend(_ context.Context, _ store.DB, _ *settings.Snapshot, roomID string) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.asks = append(p.asks, roomID)
@@ -77,6 +79,7 @@ type rig struct {
 	f   *fakesynapse.Server
 	db  *pgxpool.Pool
 	pol *policy
+	cfg *settings.Tables
 	met *metrics
 	m   *spy
 	ob  *outbox.Outbox
@@ -91,25 +94,33 @@ func newRig(t *testing.T, rooms ...string) *rig {
 	}
 	c, err := matrix.New(config.Matrix{
 		Identity: config.Identity{UserID: f.UserID}, HomeserverURL: f.URL, AccessToken: config.Secret(f.Token),
-		DeviceID: f.DeviceID, SyncTimeout: time.Second, MaxInboundChars: 100, BackfillMaxEvents: 500,
+		DeviceID: f.DeviceID, SyncTimeout: time.Second, BackfillMaxEvents: 500,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.SetBackoff(time.Millisecond)
 	db := storetest.New(t)
-	r := &rig{t: t, f: f, db: db, pol: &policy{deny: map[string]string{}}, met: &metrics{}, m: &spy{Matrix: c, db: db}, w: contract.NewWake()}
-	r.ob = mustNew(t, db, r.m, r.pol, r.w, r.met, bot)
+	r := &rig{t: t, f: f, db: db, cfg: settingstest.Tables(t, db, settings.DefaultValues()), pol: &policy{deny: map[string]string{}}, met: &metrics{}, m: &spy{Matrix: c, db: db}, w: contract.NewWake()}
+	r.ob = mustNew(t, db, r.cfg, r.m, r.pol, r.w, r.met, bot)
 	return r
 }
 
-func mustNew(t *testing.T, db *pgxpool.Pool, m contract.Matrix, sp contract.SendPolicy, w contract.Wake, sm contract.SendMetrics, user string) *outbox.Outbox {
+func mustNew(t *testing.T, db *pgxpool.Pool, src settings.Source, m contract.Matrix, sp contract.SendPolicy, w contract.Wake, sm contract.SendMetrics, user string) *outbox.Outbox {
 	t.Helper()
-	ob, err := outbox.New(db, m, sp, w, sm, user)
+	ob, err := outbox.New(db, m, src, sp, w, sm, user)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return ob
+}
+
+// anonymize turns the anonymized names on for the room.
+func (r *rig) anonymize(room string) {
+	r.t.Helper()
+	if err := r.cfg.PatchRoom(r.t.Context(), room, store.RoomSettingsPatch{AnonymizeNames: store.Put(true)}, nil); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 func (r *rig) once() {
@@ -330,7 +341,7 @@ func TestOutbox_RestartPostsOnce(t *testing.T) {
 		t.Fatalf("row after the crash = %+v", rows[0])
 	}
 	// A new process posts the same row again, with the same transaction id.
-	r.ob = mustNew(t, r.db, r.m, r.pol, r.w, r.met, bot)
+	r.ob = mustNew(t, r.db, r.cfg, r.m, r.pol, r.w, r.met, bot)
 	r.once()
 	r.once()
 	if got := r.bodies(roomA); !slices.Equal(got, []string{"once"}) {
@@ -415,7 +426,7 @@ func (r *rig) clock() *clock {
 }
 
 func TestOutbox_NewRefusesAnEmptyUserID(t *testing.T) {
-	if _, err := outbox.New(nil, nil, nil, nil, nil, ""); err == nil {
+	if _, err := outbox.New(nil, nil, nil, nil, nil, nil, ""); err == nil {
 		t.Error("an empty user id was taken")
 	}
 }
@@ -516,7 +527,7 @@ func TestOutbox_NamesHiddenWhileTheRowWaited(t *testing.T) {
 	r := newRig(t, roomA)
 	text := "ask the " + anonymize.Pseudonym(alice, false) + " about it"
 	id := r.send(roomA, text)
-	r.exec("INSERT INTO room_settings (room_id, anonymize_names) VALUES ($1, true) ON CONFLICT (room_id) DO UPDATE SET anonymize_names = true", roomA)
+	r.anonymize(roomA)
 	r.once()
 	if got := r.f.Sent(roomA); len(got) != 0 {
 		t.Fatalf("posted: %+v", got)
@@ -803,7 +814,7 @@ func TestOutbox_HiddenNameInAFileNameIsRefusedBeforeTheUpload(t *testing.T) {
 		_, err = store.AddOutbound(t.Context(), tx, store.NewOutbound{RoomID: roomA, Kind: "agent", SendID: id, Files: []store.SendFile{{Position: 0, Name: name}}})
 		return err
 	})
-	r.exec("INSERT INTO room_settings (room_id, anonymize_names) VALUES ($1, true) ON CONFLICT (room_id) DO UPDATE SET anonymize_names = true", roomA)
+	r.anonymize(roomA)
 	r.once()
 	if got := r.f.Uploads(); len(got) != 0 {
 		t.Errorf("uploaded before the check: %d", len(got))

@@ -9,6 +9,7 @@ import (
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -38,9 +39,10 @@ func StoresBody(reason string) bool {
 }
 
 // Intake decides about incoming messages and invites, and about sends of agents. It fits
-// contract.Intake and contract.SendPolicy.
+// contract.Intake and contract.SendPolicy. It keeps no configuration but the own and bridge ids:
+// the caller of each decision passes the snapshot of the rest.
 type Intake struct {
-	cfg config.Policy
+	id  config.Identity
 	now func() time.Time
 }
 
@@ -49,12 +51,11 @@ var (
 	_ contract.SendPolicy = (*Intake)(nil)
 )
 
-// NewIntake returns an Intake that reads the default policy, the group trigger, the queue limit,
-// the media window and the own and bridge ids from cfg.
-func NewIntake(cfg config.Policy) *Intake { return &Intake{cfg: cfg, now: time.Now} }
+// NewIntake returns an Intake that tells the own and bridge ids from people by id.
+func NewIntake(id config.Identity) *Intake { return &Intake{id: id, now: time.Now} }
 
 func (i *Intake) subject(room store.Room, sender, senderName string) Subject {
-	return subjectOf(i.cfg.Identity, room, sender, senderName)
+	return subjectOf(i.id, room, sender, senderName)
 }
 
 func subjectOf(id config.Identity, room store.Room, sender, senderName string) Subject {
@@ -65,20 +66,17 @@ func subjectOf(id config.Identity, room store.Room, sender, senderName string) S
 	return s
 }
 
-// Access decides by the access rules whether a message of sender gets into the room: the room,
-// the sender with the display name stored in users now, the rules and the default policy. The sync
-// decides with it when a message comes, and the turn engine again when it takes the message.
-func Access(ctx context.Context, db store.DB, id config.Identity, defaultPolicy string, room store.Room, sender string) (Decision, error) {
-	rules, err := rulesOf(ctx, db)
-	if err != nil {
-		return Decision{}, err
-	}
+// Access decides by the access rules of the snapshot whether a message of sender gets into the
+// room: the room, the sender with the display name stored in users now, the rules and the default
+// policy. The sync decides with it when a message comes, and the turn engine again when it takes
+// the message.
+func Access(ctx context.Context, db store.DB, snap *settings.Snapshot, id config.Identity, room store.Room, sender string) (Decision, error) {
 	var name string
-	err = db.QueryRow(ctx, "SELECT COALESCE(display_name, '') FROM users WHERE user_id = $1", sender).Scan(&name)
+	err := db.QueryRow(ctx, "SELECT COALESCE(display_name, '') FROM users WHERE user_id = $1", sender).Scan(&name)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Decision{}, err
 	}
-	return Evaluate(subjectOf(id, room, sender, name), rules, defaultPolicy), nil
+	return Evaluate(subjectOf(id, room, sender, name), RulesOf(snap), snap.Connector().DefaultPolicy), nil
 }
 
 func deref(s *string) string {
@@ -104,40 +102,39 @@ func ignored(reason string, id int64, mentioned bool) contract.Verdict {
 // that wants a mention, except media that follows a mention of the same sender within the media
 // window), and the limit of waiting messages. An accepted mention also takes in the sender's
 // media of the window before it. On an error the verdict is ignored and nobody gets in.
-func (i *Intake) Decide(ctx context.Context, tx pgx.Tx, room store.Room, m contract.Message) (contract.Verdict, error) {
+func (i *Intake) Decide(ctx context.Context, tx pgx.Tx, snap *settings.Snapshot, room store.Room, m contract.Message) (contract.Verdict, error) {
 	fail := func(err error) (contract.Verdict, error) { return ignored(ReasonError, 0, false), err }
-	settings, err := store.RoomSettingsFor(ctx, tx, room.RoomID)
+	roomSettings := snap.Room(room.RoomID)
+	d, err := Access(ctx, tx, snap, i.id, room, m.Sender)
 	if err != nil {
 		return fail(err)
 	}
-	d, err := Access(ctx, tx, i.cfg.Identity, i.cfg.DefaultPolicy, room, m.Sender)
-	if err != nil {
-		return fail(err)
-	}
-	mentioned := MentionsSelf(m, i.cfg.SelfIDs(), settings.AgentAliases)
+	mentioned := MentionsSelf(m, i.id.SelfIDs(), roomSettings.AgentAliases)
 
 	switch {
 	case !d.Allowed:
 		return ignored(d.Reason, d.RuleID, mentioned), nil
-	case settings.Paused:
+	case roomSettings.Paused:
 		return ignored(ReasonPaused, d.RuleID, mentioned), nil
 	}
-	return i.afterAccess(ctx, tx, room, m, settings, d.RuleID, mentioned)
+	return i.afterAccess(ctx, tx, snap, room, m, d.RuleID, mentioned)
 }
 
 // afterAccess is the part of Decide for a sender that the rules let in.
-func (i *Intake) afterAccess(ctx context.Context, tx pgx.Tx, room store.Room, m contract.Message, settings store.RoomSettings, rule int64, mentioned bool) (contract.Verdict, error) {
+func (i *Intake) afterAccess(ctx context.Context, tx pgx.Tx, snap *settings.Snapshot, room store.Room, m contract.Message, rule int64, mentioned bool) (contract.Verdict, error) {
 	fail := func(err error) (contract.Verdict, error) { return ignored(ReasonError, 0, false), err }
 	at := m.At
 	if at.IsZero() {
 		at = i.now()
 	}
-	needsMention := EffectiveTrigger(deref(room.Kind), room.MemberCount, settings.Trigger, i.cfg.GroupTrigger) == "mention"
+	limits := snap.Limits().Turns
+	roomTrigger, groupTrigger := snap.TriggerInput(room.RoomID)
+	needsMention := EffectiveTrigger(deref(room.Kind), room.MemberCount, roomTrigger, groupTrigger) == "mention"
 	if needsMention && !mentioned {
 		joins := false
 		if m.Media != nil {
 			var err error
-			if joins, err = i.recentMention(ctx, tx, room.RoomID, m.Sender, at); err != nil {
+			if joins, err = i.recentMention(ctx, tx, limits.MediaMentionWindow, room.RoomID, m.Sender, at); err != nil {
 				return fail(err)
 			}
 		}
@@ -149,12 +146,12 @@ func (i *Intake) afterAccess(ctx context.Context, tx pgx.Tx, room store.Room, m 
 	if err != nil {
 		return fail(err)
 	}
-	if waiting >= i.cfg.MaxQueuedPerRoom {
+	if waiting >= limits.MaxQueuedPerRoom {
 		return ignored(ReasonQueueFull, rule, mentioned), nil
 	}
 	if needsMention && mentioned {
 		// The mention itself will take one place, so the media may take what is left after it.
-		if _, err := i.promoteMedia(ctx, tx, room.RoomID, m.Sender, at, i.cfg.MaxQueuedPerRoom-waiting-1); err != nil {
+		if _, err := i.promoteMedia(ctx, tx, limits.MediaMentionWindow, room.RoomID, m.Sender, at, limits.MaxQueuedPerRoom-waiting-1); err != nil {
 			return fail(err)
 		}
 	}
@@ -171,20 +168,20 @@ func countNew(ctx context.Context, db store.DB, roomID string) (int, error) {
 
 // recentMention tells whether the sender has an accepted mention in the room within the media
 // window before at.
-func (i *Intake) recentMention(ctx context.Context, db store.DB, roomID, sender string, at time.Time) (bool, error) {
+func (i *Intake) recentMention(ctx context.Context, db store.DB, window time.Duration, roomID, sender string, at time.Time) (bool, error) {
 	var found bool
 	err := db.QueryRow(ctx, `
 		SELECT EXISTS (SELECT 1 FROM inbound
 			WHERE room_id = $1 AND sender = $2 AND mentioned AND status <> 'ignored'
 			AND `+eventAt+` BETWEEN $3 AND $4)`,
-		roomID, sender, at.Add(-i.cfg.MediaMentionWindow), at).Scan(&found)
+		roomID, sender, at.Add(-window), at).Scan(&found)
 	return found, err
 }
 
 // promoteMedia accepts the sender's media that was ignored as not mentioned within the media
 // window around an accepted mention at at: the newest first, at most limit of them. Only rows
 // that are still ignored as not_mentioned move.
-func (i *Intake) promoteMedia(ctx context.Context, db store.DB, roomID, sender string, at time.Time, limit int) (int64, error) {
+func (i *Intake) promoteMedia(ctx context.Context, db store.DB, window time.Duration, roomID, sender string, at time.Time, limit int) (int64, error) {
 	if limit <= 0 {
 		return 0, nil
 	}
@@ -196,30 +193,25 @@ func (i *Intake) promoteMedia(ctx context.Context, db store.DB, roomID, sender s
 			AND media_kind IS NOT NULL AND `+eventAt+` BETWEEN $3 AND $4
 			ORDER BY `+eventAt+` DESC, id DESC LIMIT $5)
 		AND status = 'ignored' AND reason = 'not_mentioned'`,
-		roomID, sender, at.Add(-i.cfg.MediaMentionWindow), at.Add(i.cfg.MediaMentionWindow), limit)
+		roomID, sender, at.Add(-window), at.Add(window), limit)
 	return tag.RowsAffected(), err
 }
 
-func rulesOf(ctx context.Context, db store.DB) ([]Rule, error) {
-	rows, err := store.Rules(ctx, db)
-	if err != nil {
-		return nil, err
-	}
+// RulesOf returns the access rules of the snapshot as policy rules, in the order of their numbers.
+func RulesOf(snap *settings.Snapshot) []Rule {
+	rows := snap.Rules()
 	out := make([]Rule, len(rows))
 	for n, r := range rows {
 		out[n] = Rule{ID: r.ID, List: r.List, Kind: r.Kind, Value: r.Value}
 	}
-	return out, nil
+	return out
 }
 
 // MayJoin tells whether the bot joins a room it is invited to: only a room with an allow rule
 // for its id and no deny rule for its id or alias. Rooms the bot opened itself and the bridge's
 // management room are not decided here.
-func (i *Intake) MayJoin(ctx context.Context, db store.DB, room store.Room) (bool, error) {
-	rules, err := rulesOf(ctx, db)
-	if err != nil {
-		return false, err
-	}
+func (i *Intake) MayJoin(_ context.Context, _ store.DB, snap *settings.Snapshot, room store.Room) (bool, error) {
+	rules := RulesOf(snap)
 	s := i.subject(room, "", "")
 	if _, denied := first(rules, listDeny, roomKinds, s); denied {
 		return false, nil
@@ -237,7 +229,7 @@ func (i *Intake) MayJoin(ctx context.Context, db store.DB, room store.Room) (boo
 // or one of them, and allowed by a room rule or by one of them being allowed. A paused room is
 // refused unless a run of the room is open, so the answer of a running turn still arrives. An
 // unknown room and every error refuse.
-func (i *Intake) AgentMaySend(ctx context.Context, db store.DB, roomID string) (string, error) {
+func (i *Intake) AgentMaySend(ctx context.Context, db store.DB, snap *settings.Snapshot, roomID string) (string, error) {
 	refused := func(err error) (string, error) { return ReasonError, err }
 	room, err := roomFor(ctx, db, roomID)
 	if err != nil {
@@ -246,10 +238,7 @@ func (i *Intake) AgentMaySend(ctx context.Context, db store.DB, roomID string) (
 	if room == nil {
 		return ReasonRoomUnknown, nil
 	}
-	rules, err := rulesOf(ctx, db)
-	if err != nil {
-		return refused(err)
-	}
+	rules := RulesOf(snap)
 	rows, err := db.Query(ctx, `
 		SELECT m.user_id, COALESCE(m.display_name, u.display_name, '')
 		FROM room_members m LEFT JOIN users u USING (user_id)
@@ -271,14 +260,10 @@ func (i *Intake) AgentMaySend(ctx context.Context, db store.DB, roomID string) (
 			members = append(members, i.subject(*room, p.id, p.name))
 		}
 	}
-	if d := EvaluateAgentRoom(i.subject(*room, "", ""), members, rules, i.cfg.DefaultPolicy); !d.Allowed {
+	if d := EvaluateAgentRoom(i.subject(*room, "", ""), members, rules, snap.Connector().DefaultPolicy); !d.Allowed {
 		return d.Reason, nil
 	}
-	settings, err := store.RoomSettingsFor(ctx, db, roomID)
-	if err != nil {
-		return refused(err)
-	}
-	if settings.Paused {
+	if snap.Room(roomID).Paused {
 		run, err := store.OpenRun(ctx, db, roomID)
 		if err != nil {
 			return refused(err)
@@ -291,7 +276,7 @@ func (i *Intake) AgentMaySend(ctx context.Context, db store.DB, roomID string) (
 }
 
 func (i *Intake) isOwnOrBridge(userID string) bool {
-	return containsString(i.cfg.SelfIDs(), userID) || containsString(i.cfg.BridgeBots, userID)
+	return containsString(i.id.SelfIDs(), userID) || containsString(i.id.BridgeBots, userID)
 }
 
 func roomFor(ctx context.Context, db store.DB, roomID string) (*store.Room, error) {

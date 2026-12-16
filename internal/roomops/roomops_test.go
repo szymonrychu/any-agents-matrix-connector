@@ -19,6 +19,7 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/roomops"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/turns"
 )
@@ -31,6 +32,7 @@ func runCLI(t *testing.T, dbURL string, stdin string, args ...string) (string, i
 		"MATRIX_ACCESS_TOKEN": "token", "KAGENT_URL": "http://kagent.example.com", "KAGENT_OWNER_ISSUER": "https://sso.example.com/realms/test",
 		"KAGENT_OWNER_SUBJECT": "owner", "TOOLS_PUBLIC_URL": "http://connector.example.com:8080",
 		"PAGE_PUBLIC_URL": "https://kagent.example.com/matrix/", "PAGE_OIDC_ISSUER": "https://sso.example.com/realms/test",
+		"KUBECONFIG": cluster.Kubeconfig(t), "POD_NAMESPACE": cluster.Namespace,
 	} {
 		t.Setenv(k, v)
 	}
@@ -79,14 +81,16 @@ func TestTakeOver_TwentyFiveMessages(t *testing.T) {
 	fk := fakekagent.New(t)
 	ref := contract.AgentRef{Namespace: "kagent", Name: "chat"}
 	fk.AddAgent(ref, "chat", true)
-	d.exec("UPDATE settings SET default_agent = $1", ref.String())
+	if err := d.sets.PatchConnector(ctx, settings.ConnectorPatch{DefaultAgent: store.Put(ref.String())}); err != nil {
+		t.Fatal(err)
+	}
 
 	marker := d.msg(roomA, alice, "the last one lab took", "ignored", "not_allowed")
 	var gap []string
 	for n := range 25 {
 		gap = append(gap, d.msg(roomA, alice, fmt.Sprintf("gap %d", n), "ignored", "not_allowed"))
 	}
-	res, err := roomops.TakeOver(ctx, d.p, policyConfig(), roomA, marker)
+	res, err := roomops.TakeOver(ctx, d.p, d.sets, identity(), roomA, marker)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,15 +107,15 @@ func TestTakeOver_TwentyFiveMessages(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = kc.Close() })
 	mx, err := matrix.New(config.Matrix{Identity: config.Identity{UserID: hs.UserID}, HomeserverURL: hs.URL, AccessToken: config.Secret(hs.Token),
-		DeviceID: hs.DeviceID, SyncTimeout: time.Second, MaxInboundChars: 8000, BackfillMaxEvents: 500})
+		DeviceID: hs.DeviceID, SyncTimeout: time.Second, BackfillMaxEvents: 500})
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := turns.New(d.p, kc, mx, config.Turns{
-		Identity:        config.Identity{UserID: hs.UserID, PuppetPattern: regexp.MustCompile(`^@facebook_(?P<id>[0-9]+):`)},
-		InboundLimits:   config.InboundLimits{InboundMaxBytes: 1000, InboundImageMaxEdge: 2576, InboundImageMaxPixels: 16000000, InboundAttachMaxBytes: 1000},
-		ReplyChunkChars: 4000, MaxNewSessions: 3, RunTimeout: 1800 * time.Second,
-	}, "deny", contract.NewWake(), contract.NewWake(), noTurnMetrics{})
+	turnValues := testValues()
+	turnValues.Limits.InboundMedia = settings.InboundMediaLimits{MaxBytes: 1000, ImageMaxEdge: 2576, ImageMaxPixels: 16000000, AttachMaxBytes: 1000}
+	turnValues.Limits.Turns.ReplyChunkChars, turnValues.Limits.Turns.MaxNewSessions, turnValues.Limits.Turns.RunTimeout = 4000, 3, 1800*time.Second
+	engine := turns.New(d.p, kc, mx, config.Identity{UserID: hs.UserID, PuppetPattern: regexp.MustCompile(`^@facebook_(?P<id>[0-9]+):`)},
+		d.open(turnValues), contract.NewWake(), contract.NewWake(), noTurnMetrics{})
 	runCtx, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() { done <- engine.Run(runCtx) }()
@@ -156,7 +160,7 @@ func TestPause_WithheldBodiesHaveNoRaw(t *testing.T) {
 	ctx := t.Context()
 	marker := d.msg(roomA, alice, "marker", "handled", "")
 	waiting := []string{d.msg(roomA, alice, "waiting one", "new", ""), d.msg(roomA, bob, "waiting two", "new", "")}
-	res, err := roomops.Pause(ctx, d.p, roomA)
+	res, err := roomops.Pause(ctx, d.p, d.sets, roomA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,14 +178,14 @@ func TestPause_WithheldBodiesHaveNoRaw(t *testing.T) {
 			t.Errorf("%s = %s %s body %v raw %v, want ignored paused with body and raw", e, status, reason, body, hasRaw)
 		}
 	}
-	if !scalar[bool](t, d.p, "SELECT paused FROM room_settings WHERE room_id = $1", roomA) {
+	if !d.room(roomA).Paused {
 		t.Error("room not paused")
 	}
 
-	if _, err := store.AddRule(ctx, d.p, store.AccessRule{List: "deny", Kind: "user", Value: bob}); err != nil {
+	if _, err := d.sets.AddRule(ctx, store.AccessRule{List: "deny", Kind: "user", Value: bob}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := roomops.TakeOver(ctx, d.p, policyConfig(), roomA, marker); err != nil {
+	if _, err := roomops.TakeOver(ctx, d.p, d.sets, identity(), roomA, marker); err != nil {
 		t.Fatal(err)
 	}
 	var reason string
@@ -210,10 +214,10 @@ func TestTakeOver_WithheldRowLosesMedia(t *testing.T) {
 	e := d.msg(roomA, bob, "photo", "ignored", "paused")
 	d.exec(`UPDATE inbound SET media_kind = 'image', media_url = 'mxc://example.com/abc', media_mime = 'image/png', media_size = 5,
 		media_name = 'a.png', media_w = 2, media_h = 3 WHERE event_id = $1`, e)
-	if _, err := store.AddRule(ctx, d.p, store.AccessRule{List: "deny", Kind: "user", Value: bob}); err != nil {
+	if _, err := d.sets.AddRule(ctx, store.AccessRule{List: "deny", Kind: "user", Value: bob}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := roomops.TakeOver(ctx, d.p, policyConfig(), roomA, marker); err != nil {
+	if _, err := roomops.TakeOver(ctx, d.p, d.sets, identity(), roomA, marker); err != nil {
 		t.Fatal(err)
 	}
 	if n := scalar[int](t, d.p, `SELECT count(*) FROM inbound WHERE event_id = $1 AND body IS NULL AND raw IS NULL AND media_kind IS NULL
@@ -285,8 +289,8 @@ func TestTransfer_RoundTrip(t *testing.T) {
 	if out, code := runCLI(t, url, in, "room", "import", "--room", roomA, "--agent", "kagent/chat"); code != 0 {
 		t.Fatalf("import = %d: %s", code, out)
 	}
-	if got := scalar[string](t, d.p, "SELECT agent FROM room_settings WHERE room_id = $1", roomA); got != "kagent/chat" {
-		t.Errorf("agent = %s", got)
+	if got := d.room(roomA).Agent; got == nil || *got != "kagent/chat" {
+		t.Errorf("agent = %v", got)
 	}
 	out, code := runCLI(t, url, "", "room", "export", "--room", roomA)
 	if code != 0 || compact(t, out) != compact(t, in) {
@@ -299,11 +303,11 @@ func TestTransfer_RoundTrip(t *testing.T) {
 		"json":    `{"settings": `,
 		"two":     `{"settings": {"agent_aliases": []}, "notes": []} {}`,
 	} {
-		before := scalar[string](t, d.p, "SELECT json_build_array((SELECT json_agg(s) FROM room_settings s), (SELECT json_agg(n ORDER BY section) FROM room_note_sections n))::text")
+		before := d.roomState()
 		if out, code := runCLI(t, url, bad, "room", "import", "--room", roomA, "--agent", "kagent/chat"); code != 2 {
 			t.Errorf("import of a bad %s = %d, want 2: %s", name, code, out)
 		}
-		after := scalar[string](t, d.p, "SELECT json_build_array((SELECT json_agg(s) FROM room_settings s), (SELECT json_agg(n ORDER BY section) FROM room_note_sections n))::text")
+		after := d.roomState()
 		if before != after {
 			t.Errorf("a bad %s changed the room", name)
 		}
@@ -326,7 +330,7 @@ func compact(t *testing.T, s string) string {
 // room list names each room with its agent, the pause and the active session.
 func TestList(t *testing.T) {
 	d := newDB(t)
-	if _, err := store.SetRoomSettings(t.Context(), d.p, roomA, store.RoomSettingsPatch{Agent: store.Put("kagent/chat"), Paused: store.Put(true)}); err != nil {
+	if err := d.sets.PatchRoom(t.Context(), roomA, store.RoomSettingsPatch{Agent: store.Put("kagent/chat"), Paused: store.Put(true)}, nil); err != nil {
 		t.Fatal(err)
 	}
 	out, code := runCLI(t, d.p.Config().ConnString(), "", "room", "list")
@@ -348,5 +352,21 @@ func TestRoomList_NeverShowsTheInvitersName(t *testing.T) {
 	out, code := runCLI(t, d.p.Config().ConnString(), "", "room", "list")
 	if code != 0 || !strings.Contains(out, "!inv:example.com") || strings.Contains(out, "Claimed name") {
 		t.Errorf("code %d, output %q", code, out)
+	}
+}
+
+// An agent that is not namespace/name is refused with a clear error and nothing is stored: a
+// store that keeps agents as references would otherwise keep a placeholder.
+func TestImport_AnAgentThatIsNotNamespaceSlashNameIsRefused(t *testing.T) {
+	d := newDB(t)
+	before := d.roomState()
+	for _, agent := range []string{"nonsense", "ns/", "/name", "a/b/c", ""} {
+		err := roomops.Import(t.Context(), d.p, d.sets, roomA, agent, roomops.Transfer{})
+		if err == nil || !strings.Contains(err.Error(), "namespace/name") {
+			t.Errorf("agent %q: error = %v, want one that says namespace/name", agent, err)
+		}
+	}
+	if d.roomState() != before {
+		t.Error("a refused import changed something")
 	}
 }

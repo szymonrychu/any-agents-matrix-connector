@@ -11,11 +11,13 @@ const roomX = "!x:example.com"
 
 func (w *world) ruleID(list, kind, value string) int64 {
 	w.t.Helper()
-	var id int64
-	if err := w.pool.QueryRow(w.t.Context(), "SELECT id FROM access_rules WHERE list = $1 AND kind = $2 AND value = $3", list, kind, value).Scan(&id); err != nil {
-		w.t.Fatalf("rule %s %s %s: %v", list, kind, value, err)
+	for _, r := range w.rules() {
+		if r.List == list && r.Kind == kind && r.Value == value {
+			return r.ID
+		}
 	}
-	return id
+	w.t.Fatalf("rule %s %s %s: not found", list, kind, value)
+	return 0
 }
 
 func TestRules_AddListDelete(t *testing.T) {
@@ -42,7 +44,7 @@ func TestRules_AddListDelete(t *testing.T) {
 	if rec := w.post(path); rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != path {
 		t.Errorf("a post without confirm = %d %q, want 303 to the confirmation page", rec.Code, rec.Header().Get("Location"))
 	}
-	if n := w.count("SELECT count(*) FROM access_rules WHERE id = $1", id); n != 1 {
+	if n := w.countRuleID(id); n != 1 {
 		t.Fatal("the rule was deleted without the second step")
 	}
 	if strings.Contains(w.get("/matrix/rules").Body.String(), `<form method="post" action="`+path) {
@@ -50,14 +52,14 @@ func TestRules_AddListDelete(t *testing.T) {
 	}
 	seen := seenOf(t, ask.Body.String())
 	// The rule changed after the page was shown: refused.
-	w.exec("UPDATE access_rules SET note = 'changed' WHERE id = $1", id)
+	w.editRule(id, "edited")
 	if got := noticeKey(t, w.post(path, "confirm", "yes", "seen", seen)); got != "rule_changed" {
 		t.Errorf("a changed rule: notice = %q, want rule_changed", got)
 	}
 	if got := noticeKey(t, w.post(path, "confirm", "yes")); got != "rule_changed" {
 		t.Errorf("no seen: notice = %q", got)
 	}
-	if n := w.count("SELECT count(*) FROM access_rules WHERE id = $1", id); n != 1 {
+	if n := w.countRuleID(id); n != 1 {
 		t.Fatal("a changed rule was deleted")
 	}
 	seen = seenOf(t, w.get(path).Body.String())
@@ -65,7 +67,7 @@ func TestRules_AddListDelete(t *testing.T) {
 	if got := noticeKey(t, del); got != "rule_deleted" {
 		t.Errorf("notice = %q", got)
 	}
-	if n := w.count("SELECT count(*) FROM access_rules WHERE id = $1", id); n != 0 {
+	if n := w.countRuleID(id); n != 0 {
 		t.Error("rule not deleted")
 	}
 	if got := noticeKey(t, w.post("/matrix/rules/99999/delete", "confirm", "yes", "seen", "x")); got != "rule_gone" {
@@ -96,7 +98,7 @@ func TestRules_Invalid(t *testing.T) {
 			t.Errorf("%s: notice = %q, want %q", c.name, got, c.key)
 		}
 	}
-	if n := w.count("SELECT count(*) FROM access_rules"); n != 0 {
+	if n := len(w.rules()); n != 0 {
 		t.Errorf("invalid rules stored %d rows", n)
 	}
 	if got := noticeKey(t, w.post("/matrix/rules", "list", "deny", "kind", "display_name", "value", "Alice")); got != "rule_added" {
@@ -111,7 +113,7 @@ func TestRules_Duplicate(t *testing.T) {
 	if got := noticeKey(t, w.post("/matrix/rules", kv...)); got != "rule_exists" {
 		t.Errorf("notice = %q, want rule_exists", got)
 	}
-	if n := w.count("SELECT count(*) FROM access_rules"); n != 1 {
+	if n := len(w.rules()); n != 1 {
 		t.Errorf("rules = %d", n)
 	}
 }
@@ -138,13 +140,14 @@ func TestRules_Preamble(t *testing.T) {
 	if got := noticeKey(t, w.post("/matrix/rules/"+id+"/preamble", "preamble", "{{ .nope }}")); got != "rule_bad_template" {
 		t.Errorf("bad variable: %q", got)
 	}
-	var pre *string
-	if err := w.pool.QueryRow(t.Context(), "SELECT preamble FROM access_rules WHERE id = $1", id).Scan(&pre); err != nil || pre == nil || *pre != "Hello {{ .Sender }}" {
-		t.Errorf("stored preamble = %v, %v (a refused save must keep the old one)", pre, err)
+	ruleID, _ := strconv.ParseInt(id, 10, 64)
+	rule, found := w.ruleByID(ruleID)
+	if pre := rule.Preamble; !found || pre == nil || *pre != "Hello {{ .Sender }}" {
+		t.Errorf("stored preamble = %v, %v (a refused save must keep the old one)", pre, found)
 	}
 	w.post("/matrix/rules/"+id+"/preamble", "preamble", "")
-	if err := w.pool.QueryRow(t.Context(), "SELECT preamble FROM access_rules WHERE id = $1", id).Scan(&pre); err != nil || pre != nil {
-		t.Errorf("cleared preamble = %v, %v", pre, err)
+	if rule, found := w.ruleByID(ruleID); !found || rule.Preamble != nil {
+		t.Errorf("cleared preamble = %v, %v", rule.Preamble, found)
 	}
 	if got := noticeKey(t, w.post("/matrix/rules/99999/preamble", "preamble", "x")); got != "rule_gone" {
 		t.Errorf("unknown rule: %q", got)

@@ -159,7 +159,8 @@ func TestSwitchDrill(t *testing.T) {
 		paused <- result{o, e, c}
 	}()
 	waitFor(t, "the pause", func() bool {
-		return scalar[bool](t, r.pool, "SELECT COALESCE((SELECT paused FROM room_settings WHERE room_id = $1), false)", roomA)
+		snap, err := r.sets.Current(t.Context())
+		return err == nil && snap.Room(roomA).Paused
 	})
 	close(hold)
 	var res result

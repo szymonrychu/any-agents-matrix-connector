@@ -106,11 +106,14 @@ var (
 		       false, false, NULL::text, NULL::text, NULL::bigint, NULL::text,
 		       (SELECT count(*) FROM send_files f WHERE f.send_id = s.id)::int
 		FROM sends s WHERE s.room_id = $1 AND s.kind = 'message'`
+	// An alert of any-agents shows only its fixed words and its link: its text is for the owner and
+	// is not read by agents, in this feed or in any other place (the row's own body is never read here).
 	feedOutbound = `
-		SELECT 'o'::text, o.id, o.created_at, NULL::text, NULL::text, o.body, o.status, o.reason,
+		SELECT 'o'::text, o.id, o.created_at, NULL::text, NULL::text,
+		       CASE WHEN al.id IS NULL THEN o.body ELSE '` + AlertWords + `' || E'\n' || al.link END, o.status, o.reason,
 		       ` + fmt.Sprintf(replyTarget, "(o.relates_to->'m.in_reply_to'->>'event_id')", "o.room_id") + `,
 		       false, false, NULL::text, NULL::text, NULL::bigint, NULL::text, 0
-		FROM outbound o
+		FROM outbound o LEFT JOIN alerts al ON al.outbound_id = o.id
 		WHERE o.room_id = $1 AND o.send_id IS NULL AND o.kind IN ('question', 'error', 'notice') AND o.event_type = 'm.room.message'`
 )
 

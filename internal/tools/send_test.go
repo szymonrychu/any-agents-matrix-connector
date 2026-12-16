@@ -215,7 +215,7 @@ func TestSend_ReplyReferenceMessagesAreUniform(t *testing.T) {
 }
 
 func TestSend_Validation(t *testing.T) {
-	w := newWorld(t, func(c *configTools) { c.ReplyChunkChars = 20000 })
+	w := newWorld(t, func(c *configTools) { c.Limits.Turns.ReplyChunkChars = 20000 })
 	session := w.session("a")
 	home(w, roomA)
 	w.bind(roomA, session)
@@ -360,7 +360,7 @@ func TestSend_DuplicateReturnsTheExistingSend(t *testing.T) {
 }
 
 func TestSend_RateLimit(t *testing.T) {
-	w := newWorld(t, func(c *configTools) { c.RatePerMinute = 3 })
+	w := newWorld(t, func(c *configTools) { c.Limits.Agent.SendsPerMinute = 3 })
 	session := w.session("a")
 	other := w.session("b")
 	home(w, roomA)
@@ -383,7 +383,7 @@ func TestSend_RateLimit(t *testing.T) {
 }
 
 func TestSend_ParallelSendsRespectTheRateLimit(t *testing.T) {
-	w := newWorld(t, func(c *configTools) { c.RatePerMinute = 3 })
+	w := newWorld(t, func(c *configTools) { c.Limits.Agent.SendsPerMinute = 3 })
 	session := w.session("a")
 	home(w, roomA)
 	w.bind(roomA, session)
@@ -411,7 +411,7 @@ func TestSend_ParallelSendsRespectTheRateLimit(t *testing.T) {
 }
 
 func TestSend_RoomHourlyChunkCap(t *testing.T) {
-	w := newWorld(t, func(c *configTools) { c.RoomChunksPerHour = 4 })
+	w := newWorld(t, func(c *configTools) { c.Limits.Agent.RoomChunksPerHour = 4 })
 	a, b := w.session("a"), w.session("b")
 	home(w, roomA)
 	w.bind(roomA, a)
@@ -443,7 +443,7 @@ func firstInbound(w *world, room string) string {
 }
 
 func TestSend_ParallelSessionsRespectTheRoomCap(t *testing.T) {
-	w := newWorld(t, func(c *configTools) { c.RoomChunksPerHour = 1 })
+	w := newWorld(t, func(c *configTools) { c.Limits.Agent.RoomChunksPerHour = 1 })
 	var tokens []string
 	for n := range 4 {
 		token := fmt.Sprint("t", n)

@@ -10,6 +10,7 @@ import (
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/prompt"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -51,11 +52,12 @@ type rulesPage struct {
 
 func (s *Server) handleRules(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	rows, _, err := s.rules(ctx)
+	snap, err := s.st.Current(ctx)
 	if err != nil {
 		s.failed(w, r, "rules", err)
 		return
 	}
+	rows := snap.Rules()
 	titles, err := s.roomTitles(ctx)
 	if err != nil {
 		s.failed(w, r, "rooms", err)
@@ -113,12 +115,12 @@ func (s *Server) handleRuleAdd(w http.ResponseWriter, r *http.Request) {
 		}
 		stored.Preamble = &pre
 	}
-	added, err := store.AddRule(r.Context(), s.p, stored)
+	added, err := s.st.AddRule(r.Context(), stored)
 	switch {
-	case errors.Is(err, store.ErrRuleExists):
+	case errors.Is(err, settings.ErrRuleExists):
 		back(w, r, rulesHome, "rule_exists")
 	case err != nil:
-		s.failed(w, r, "add rule", err)
+		s.writeFailed(w, r, "add rule", rulesHome, err)
 	default:
 		s.log.Info("rule added", "rule", added.ID, "list", added.List, "kind", added.Kind, "by", subjectOf(r))
 		back(w, r, rulesHome, "rule_added")
@@ -141,12 +143,12 @@ func (s *Server) handleRuleDeleteAsk(w http.ResponseWriter, r *http.Request) {
 		s.notFound(w, r, "That rule does not exist.")
 		return
 	}
-	rows, _, err := s.rules(r.Context())
+	snap, err := s.st.Current(r.Context())
 	if err != nil {
 		s.failed(w, r, "rules", err)
 		return
 	}
-	for _, rule := range rows {
+	for _, rule := range snap.Rules() {
 		if rule.ID == id {
 			row := ruleRow{ID: rule.ID, List: rule.List, Kind: ruleKindWord(rule.Kind), Value: safe(rule.Value), Note: safe(deref(rule.Note)), Preamble: safe(deref(rule.Preamble)), Seen: ruleToken(rule)}
 			s.render(w, r, http.StatusOK, "ruledelete", "rules", "Delete this rule?", deletePage{Rule: row})
@@ -169,11 +171,12 @@ func (s *Server) handleRuleDelete(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, rulesHome+"/"+strconv.FormatInt(id, 10)+"/delete", http.StatusSeeOther)
 		return
 	}
-	rows, _, err := s.rules(r.Context())
+	snap, err := s.st.Current(r.Context())
 	if err != nil {
 		s.failed(w, r, "rules", err)
 		return
 	}
+	rows := snap.Rules()
 	i := slices.IndexFunc(rows, func(a store.AccessRule) bool { return a.ID == id })
 	switch {
 	case i < 0:
@@ -183,10 +186,10 @@ func (s *Server) handleRuleDelete(w http.ResponseWriter, r *http.Request) {
 		back(w, r, rulesHome, "rule_changed")
 		return
 	}
-	deleted, err := store.DeleteRule(r.Context(), s.p, id)
+	deleted, err := s.st.DeleteRule(r.Context(), id)
 	switch {
 	case err != nil:
-		s.failed(w, r, "delete rule", err)
+		s.writeFailed(w, r, "delete rule", rulesHome, err)
 	case !deleted:
 		back(w, r, rulesHome, "rule_gone")
 	default:
@@ -212,10 +215,10 @@ func (s *Server) handleRulePreamble(w http.ResponseWriter, r *http.Request) {
 		}
 		pre = &text
 	}
-	found, err := store.SetRulePreamble(r.Context(), s.p, id, pre)
+	found, err := s.st.SetRulePreamble(r.Context(), id, pre)
 	switch {
 	case err != nil:
-		s.failed(w, r, "rule preamble", err)
+		s.writeFailed(w, r, "rule preamble", rulesHome, err)
 	case !found:
 		back(w, r, rulesHome, "rule_gone")
 	default:

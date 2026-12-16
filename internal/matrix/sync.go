@@ -22,6 +22,7 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/crash"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -107,6 +108,7 @@ type effect struct {
 type Syncer struct {
 	c   *Client
 	p   *pgxpool.Pool
+	src settings.Source
 	in  Intake
 	w   contract.Wake
 	m   contract.SyncMetrics
@@ -131,9 +133,9 @@ type Syncer struct {
 func (s *Syncer) Skipped() int64 { return s.skipped.Load() }
 
 // NewSyncer makes the sync loop. w is rung when a message waits for a turn.
-func NewSyncer(c *Client, p *pgxpool.Pool, in Intake, w contract.Wake, m contract.SyncMetrics) *Syncer {
+func NewSyncer(c *Client, p *pgxpool.Pool, src settings.Source, in Intake, w contract.Wake, m contract.SyncMetrics) *Syncer {
 	return &Syncer{
-		c: c, p: p, in: in, w: w, m: m, cfg: c.cfg, log: slog.Default(),
+		c: c, p: p, src: src, in: in, w: w, m: m, cfg: c.cfg, log: slog.Default(),
 		now: time.Now, sleep: sleepFor, backfillPage: backfillPage,
 		aliasPending: map[string]bool{}, unverifiedLog: map[[2]string]bool{},
 	}
@@ -644,7 +646,11 @@ func (s *Syncer) applyEvent(ctx context.Context, tx pgx.Tx, roomID string, e raw
 		if at.IsZero() {
 			at = s.now()
 		}
-		_, err := store.ApplyEdit(ctx, tx, roomID, edit.Target, edit.Sender, truncate(edit.Body, s.cfg.MaxInboundChars), at)
+		snap, err := s.src.Current(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = store.ApplyEdit(ctx, tx, roomID, edit.Target, edit.Sender, truncate(edit.Body, snap.Limits().Turns.MaxInboundChars), at)
 		return err
 	}
 	m, err := ParseMessage(e.Raw)
@@ -697,23 +703,22 @@ func (s *Syncer) intake(ctx context.Context, tx pgx.Tx, roomID string, e rawEven
 	if err != nil {
 		return err
 	}
-	verdict, err := s.in.Decide(ctx, tx, room, m)
+	snap, err := s.src.Current(ctx) // the one snapshot of this decision
+	if err != nil {
+		return err
+	}
+	maxChars := snap.Limits().Turns.MaxInboundChars
+	verdict, err := s.in.Decide(ctx, tx, snap, room, m)
 	if err != nil {
 		return err
 	}
 	bundledBody, bundledAt, bundled := BundledEdit(e.Raw)
 	if policy.StoresBody(verdict.Reason) {
-		m.Body = truncate(m.Body, s.cfg.MaxInboundChars)
-		if m.Media != nil {
-			anonymized, err := s.anonymized(ctx, tx, roomID)
-			if err != nil {
-				return err
-			}
-			if anonymized {
-				media := *m.Media
-				media.Name = ""
-				m.Media = &media
-			}
+		m.Body = truncate(m.Body, maxChars)
+		if m.Media != nil && snap.Room(roomID).AnonymizeNames {
+			media := *m.Media
+			media.Name = ""
+			m.Media = &media
 		}
 	}
 	in := store.NewInbound{Message: m, Mentioned: verdict.Mentioned, Status: verdict.Status, Reason: verdict.Reason, RuleID: verdict.RuleID, NoBody: !policy.StoresBody(verdict.Reason)}
@@ -724,18 +729,9 @@ func (s *Syncer) intake(ctx context.Context, tx pgx.Tx, roomID string, e rawEven
 	s.pend = append(s.pend, effect{status: in.Status, reason: in.Reason})
 	if bundled && policy.StoresBody(verdict.Reason) {
 		at := bundledAt
-		_, err = store.ApplyEdit(ctx, tx, roomID, m.EventID, m.Sender, truncate(bundledBody, s.cfg.MaxInboundChars), at)
+		_, err = store.ApplyEdit(ctx, tx, roomID, m.EventID, m.Sender, truncate(bundledBody, maxChars), at)
 	}
 	return err
-}
-
-func (s *Syncer) anonymized(ctx context.Context, tx pgx.Tx, roomID string) (bool, error) {
-	var anonymize bool
-	err := tx.QueryRow(ctx, "SELECT anonymize_names FROM room_settings WHERE room_id = $1", roomID).Scan(&anonymize)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	return anonymize, err
 }
 
 // checkForeign counts a message from the bot's own account that the connector did not send: a
@@ -758,7 +754,11 @@ func (s *Syncer) checkForeign(ctx context.Context, tx pgx.Tx, roomID string, e r
 			return err
 		}
 	}
-	reason, err := s.in.AgentMaySend(ctx, tx, roomID)
+	snap, err := s.src.Current(ctx)
+	if err != nil {
+		return err
+	}
+	reason, err := s.in.AgentMaySend(ctx, tx, snap, roomID)
 	if err != nil || reason != "" {
 		return err
 	}

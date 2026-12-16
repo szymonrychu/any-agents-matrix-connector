@@ -1,5 +1,43 @@
 # Changelog
 
+## v0.2.0
+
+### Added
+
+- A JSON API for any-agents on `API_ADDR` (`:8082`), on only when `API_CALLERS` is set: chats and requests that wait, allow, block, approve, reject, and `POST /alerts`. The caller is a ServiceAccount token (audience `kagent-matrix-connector-api`, exact subject, checked offline with the cluster keys); the actor is proven from `X-Actor-Token` alone, a Keycloak person token or a kagent session token (with `X-Actor-Started-By`). A session may not allow a chat or approve a request when it, one that started it, or its agent serves, has served or asked for another chat; the owner's room is the only exception.
+- Alerts: migration 0005 (`alerts`), one outbound notice per key, a limit per hour; agents read only "Alert from any-agents" and the link, the owner reads the text. Settings `API_*` are in the README.
+- `internal/roomactions` (the four decisions, shared with the page), `internal/jwtkeys`, `internal/safetext`.
+- `serve` reads its settings from the `MatrixConnector`, `MatrixRoom` and `MatrixAccessRule` objects (`POD_NAMESPACE`, `CONNECTOR_NAME`): not ready, and nothing answered, until the first snapshot; no fallback to the tables; it refuses to start while the old tables hold configuration that was not moved.
+- The working process writes the status and conditions of every object (only differences, `observedGeneration` from the snapshot in use) and events `TurnTimedOut`, `TurnFailed`, `AgentMissing`, `AccessDenied`, `Paused`, `Resumed` on changes only; metric `kmc_config_age_seconds`.
+- Chart: its own ServiceAccount with a projected token (one hour), one Role in the release namespace (`get, list, watch, create, update, patch, delete` on the three kinds, `get, update, patch` on their status, `create, patch` on `events.k8s.io` events; no Secrets, no ClusterRole) and its RoleBinding; `CONNECTOR_NAME` and `POD_NAMESPACE` in the pod.
+- Chart: `connector.spec` renders the `MatrixConnector` object named like the release, always, as given and with no default added.
+- Chart: init container `config-migrate` (`config migrate`) after `migrate`, with the same ServiceAccount, settings and hardening.
+- Chart: `api.enabled` opens port 8082 and its Service port; `API_CALLERS`, `API_PERSON_CLIENTS`, `API_ALERT_LINK_PREFIX` and `API_ALERTS_PER_HOUR` are settings, `API_ADDR` is fixed.
+- Chart: `networkPolicy.enabled` (off by default) renders Cilium policies for the API server and port 8082; the lists for everything else are required.
+- `release.yml` also publishes `kagent-matrix-connector-crds`, with the same version as the connector chart.
+- `scripts/check-chart.sh` proves rights, object, init containers, refusals, API port, network policies and the release steps; `internal/chartrbac` applies the rendered objects to envtest and checks what the ServiceAccount may do.
+- Runbook: install order, dry run, move, compare, the way back to 0.1.2, restore from `config export`, and a table of every condition.
+- `config migrate [--dry-run] [--show-values] [--again]` moves rules, rooms, default agent, preamble and agent rights from the tables into the cluster objects (migration 0004, table `config_migration`, holds the mark). It holds the lock of the working process, keeps the number of every rule, never overwrites an object with other content, and sets the mark only after every field was compared. `--dry-run` takes no lock and writes nothing.
+- `config export` writes the objects as YAML; `config export-to-database` is the way back to release 0.1.2 (lists what 0.1.2 cannot hold).
+- The time limit of a turn can be set per room and per agent in the settings source: the room's, else the agent's, else the connector's, fixed when the turn starts and stored as the deadline when kagent takes the message. The tables and the environment give no per-room or per-agent value yet, so every turn takes the connector's.
+- `settingstest.Run`, one conformance suite that every settings implementation passes, and a test that keeps the configuration tables named only in `internal/settings`, `internal/store` and the migrations.
+- `internal/settings/kube`, a third `settings.Store` that keeps the configuration in the cluster objects: a cache of the three kinds in one namespace, the whole snapshot rebuilt and swapped on a change (the snapshot before the first build says `ErrUnavailable`, afterwards the last good one, also when the API server is away), findings per object (duplicate, preamble that does not render, limits that contradict, a connector object that is not the instance's) and the generation seen per object for the status of the next release. It is not used by `serve` yet.
+- Writes to the objects read the object fresh, update it with its resourceVersion as field manager `kagent-matrix-connector`, find it by `spec.roomID` or by list, kind and value, wait up to 5 seconds until the own snapshot has the change, refuse fields that git (server-side apply) owns with `ErrManagedElsewhere` (pausing and adding a deny rule always work), and record `changed-by` and `changed-from` annotations from `settings.WithActor`.
+- Migration 0003 adds `access_rule_ids`, the number of each rule object (above every number that `access_rules` gave, never used again), and `store.RuleNumber`.
+- The page says "This value is set in git. Change it there." for a value that git owns, answers 503 "Not saved" when the cluster cannot be reached, and passes the login's subject as the actor of each change. Its tests that change settings now run on both settings stores.
+- API types `v1alpha1` of three CRDs in group `matrix.szymonrychu.github.io`: `MatrixConnector` (`mxc`), `MatrixRoom` (`mxr`) and `MatrixAccessRule` (`mxa`), with validation by markers and CEL (value format per kind as `policy.ValidateRule`, fixed fields, time limits 1m to 24h, notes limits), helpers `RoomName` and `RuleName`.
+- Chart `kagent-matrix-connector-crds` with the generated CRDs (`helm.sh/resource-policy: keep`); `mise run generate` writes them and the deepcopy code, `mise run check:generate` (in the lint job) fails when they are stale.
+- Schema tests against a real API server (envtest 1.37.0, `internal/crdtest`); `mise run test` fetches the server binaries through setup-envtest.
+
+### Changed
+
+- The moved environment variables are gone from the configuration; `serve` logs one warning with the names of those still set. The room commands use the objects, and `room pause` waits up to 10 seconds for `observedGeneration` before it empties the queue.
+- The chart refuses the settings that moved into `connector.spec` (`MATRIX_DEFAULT_POLICY`, `MATRIX_GROUP_TRIGGER`, `MATRIX_OWNER_ROOM`, `MATRIX_RUN_TIMEOUT_SECONDS` and the rest of the list in the runbook) and names the new field.
+- Configuration is read through one seam, `internal/settings`: a `Source` gives an immutable `Snapshot` (connector values, room settings, access rules, agent rights, turn time limits) and a `Writer` changes it. The tables and the environment values stay the only backing; nothing in the schema or the settings changed, and the page keeps its addresses, forms and texts.
+- A decision takes one snapshot and uses it to its end, and the limits are read from it at each decision instead of being copied at start (the retention is read at each daily pass).
+- Writes that shared a transaction with state are ordered so that a crash in between never opens a chat too early and never answers in a paused room: allow sets the room settings first, the allow rule last, then the accept request; pause stores the pause before it ignores the waiting messages; take-over and import store the settings before the messages and the notes. Each step can be repeated.
+- Unblocking a chat checks the rule and deletes it in two steps, without the room lock.
+
 ## v0.1.2 - 2026-12-15
 
 Migration 0002 only adds a table, so v0.1.1 still runs on the migrated database (rollback is safe).
@@ -63,3 +101,4 @@ First release: the repository skeleton.
 - `kagent-matrix-connector serve` listens on `METRICS_ADDR` (default `:9090`) and answers `/healthz` and `/readyz`; `migrate` is a placeholder that does nothing yet; `version` prints the build.
 - Helm chart `kagent-matrix-connector`: one replica with the `Recreate` strategy, a `migrate` init container, ports `tools` (8080), `page` (8081) and `metrics` (9090), probes on 9090, a hardened pod (non-root, read-only root filesystem, no capabilities, `RuntimeDefault` seccomp, no service account token), settings from `env` and `secretEnv`, `DATABASE_URL` from `databaseUrl`, an optional ServiceMonitor.
 - CI (lint, test and race on Linux and macOS against a mise-built Postgres 16, licenses, release dry run, chart, hygiene, gitleaks), and tag and release workflows publishing zips, SBOMs, the image and the chart to GHCR.
+- Kube settings: a rule whose number the database cannot give counts at once and gets the number later; `AddRule` returns the stored rule (number 0) when the number cannot be read, and takes another object name when the standard one belongs to another rule; an allow rule that is being deleted stops counting; the cache watches are no longer cut by the call timeout; `Close` waits for the cache. `room import` refuses an agent that is not namespace/name.

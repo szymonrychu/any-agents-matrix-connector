@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -34,19 +35,16 @@ func msgtype(mime string) string {
 // invalid_request (more than MATRIX_AGENT_FILES_PER_SEND), file_not_found (unknown, used,
 // expired, of another session or another room, or named twice) and room_file_bytes_limit. The
 // caller holds LockSession; the send exists.
-func (f *Files) Claim(ctx context.Context, tx pgx.Tx, c contract.Caller, roomID string, sendID int64, ids []uuid.UUID) ([]store.SendFile, error) {
+func (f *Files) Claim(ctx context.Context, tx pgx.Tx, snap *settings.Snapshot, c contract.Caller, roomID string, sendID int64, ids []uuid.UUID) ([]store.SendFile, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	settings, err := store.RoomSettingsFor(ctx, tx, roomID)
-	if err != nil {
-		return nil, err
-	}
-	if !settings.AgentsMaySendFiles {
+	limits := snap.Limits().Agent
+	if !snap.Room(roomID).AgentsMaySendFiles {
 		return nil, refused("files_not_allowed", "this room does not accept files from agents (agents_may_send_files)", nil)
 	}
-	if len(ids) > f.cfg.FilesPerSend {
-		return nil, refused("invalid_request", "file_ids: too many files in one message", map[string]any{"max_files": f.cfg.FilesPerSend})
+	if len(ids) > limits.FilesPerSend {
+		return nil, refused("invalid_request", "file_ids: too many files in one message", map[string]any{"max_files": limits.FilesPerSend})
 	}
 	if err := store.LockRoom(ctx, tx, roomID); err != nil {
 		return nil, err
@@ -70,7 +68,7 @@ func (f *Files) Claim(ctx context.Context, tx pgx.Tx, c contract.Caller, roomID 
 	if err != nil {
 		return nil, err
 	}
-	if used+total > f.cfg.RoomFileBytesPerHour {
+	if used+total > limits.RoomFileBytesPerHour {
 		return nil, refused("room_file_bytes_limit", "room: the file bytes per hour to one room are used up", nil)
 	}
 	out := make([]store.SendFile, len(ids))

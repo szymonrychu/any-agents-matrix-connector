@@ -15,6 +15,8 @@ import (
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
 func sum(b []byte) string { s := sha256.Sum256(b); return hex.EncodeToString(s[:]) }
@@ -37,7 +39,7 @@ func TestUpload_AnswerShape(t *testing.T) {
 	if !found || len(token) != 43 || strings.ContainsAny(token, "+/=") {
 		t.Errorf("url = %q, want <public>/files/<43 base64url characters>", url)
 	}
-	if out["method"] != "PUT" || out["max_bytes"].(float64) != float64(r.cfg.FileMaxBytes) {
+	if out["method"] != "PUT" || out["max_bytes"].(float64) != float64(r.vals.Limits.Agent.FileMaxBytes) {
 		t.Errorf("answer = %v", out)
 	}
 	exp, err := time.Parse(time.RFC3339, out["expires_at"].(string))
@@ -252,7 +254,9 @@ func TestUpload_TypeFromBytes(t *testing.T) {
 }
 
 func TestUpload_SizeLimits(t *testing.T) {
-	r := newRig(t, func(c *config.Files) { c.FileMaxBytes, c.ImageMaxBytes = 1000, 500 })
+	r := newRig(t, func(_ *config.Files, v *settings.Values) {
+		v.Limits.Agent.FileMaxBytes, v.Limits.Agent.ImageMaxBytes = 1000, 500
+	})
 	s := r.session(roomA, true)
 	cs := r.agent(s)
 	code, _ := refusal(t, call(t, cs, "chat_upload", map[string]any{"name": "a.txt", "size": 1001}))
@@ -290,7 +294,7 @@ func TestUpload_SizeLimits(t *testing.T) {
 }
 
 func TestUpload_StopsReadingAtTheLimit(t *testing.T) {
-	r := newRig(t, func(c *config.Files) { c.FileMaxBytes = 1000 })
+	r := newRig(t, func(_ *config.Files, v *settings.Values) { v.Limits.Agent.FileMaxBytes = 1000 })
 	s := r.session(roomA, true)
 	_, url := r.upload(r.agent(s), "a.txt", 10)
 	// A declared length over the limit is refused before a byte is read.
@@ -341,7 +345,7 @@ func TestUpload_UndecodablePictureIsRefused(t *testing.T) {
 }
 
 func TestClaim_RoomByteBudget(t *testing.T) {
-	r := newRig(t, func(c *config.Files) { c.RoomFileBytesPerHour = 100 })
+	r := newRig(t, func(_ *config.Files, v *settings.Values) { v.Limits.Agent.RoomFileBytesPerHour = 100 })
 	s := r.session(roomA, true)
 	other := r.session(roomB, true)
 	cs := r.agent(s)
@@ -379,7 +383,7 @@ func TestClaim_RoomByteBudget(t *testing.T) {
 }
 
 func TestClaim_Rules(t *testing.T) {
-	r := newRig(t, func(c *config.Files) { c.FilesPerSend = 2 })
+	r := newRig(t, func(_ *config.Files, v *settings.Values) { v.Limits.Agent.FilesPerSend = 2 })
 	s := r.session(roomA, true)
 	cs := r.agent(s)
 	var ids []string
@@ -405,7 +409,7 @@ func TestClaim_Rules(t *testing.T) {
 		t.Errorf("claim of nothing = %v %v", got, err)
 	}
 	// A room that stopped taking files refuses the claim.
-	r.exec("UPDATE room_settings SET agents_may_send_files = false WHERE room_id = $1", roomA)
+	r.patch(roomA, store.RoomSettingsPatch{AgentsMaySendFiles: store.Put(false)})
 	if _, err := claim(t, r, s, roomA, r.newSend(s, roomA), ids[2]); err == nil || toolErr(t, err).Code != "files_not_allowed" {
 		t.Errorf("claim without the flag = %v, want files_not_allowed", err)
 	}
@@ -414,11 +418,11 @@ func TestClaim_Rules(t *testing.T) {
 func TestUpload_PseudonymInNameIsRefusedInAnonymizedRoom(t *testing.T) {
 	r := newRig(t)
 	s := r.session(roomA, true)
-	r.exec("UPDATE room_settings SET anonymize_names = true WHERE room_id = $1", roomA)
+	r.patch(roomA, store.RoomSettingsPatch{AnonymizeNames: store.Put(true)})
 	code, _ := refusal(t, call(t, r.agent(s), "chat_upload", map[string]any{"name": "user-0123456789ab.txt", "size": 1}))
 	if code != "pseudonym_disclosed" {
 		t.Errorf("code = %s, want pseudonym_disclosed", code)
 	}
-	r.exec("UPDATE room_settings SET anonymize_names = false WHERE room_id = $1", roomA)
+	r.patch(roomA, store.RoomSettingsPatch{AnonymizeNames: store.Put(false)})
 	ok(t, call(t, r.agent(s), "chat_upload", map[string]any{"name": "user-0123456789ab.txt", "size": 1}))
 }

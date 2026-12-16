@@ -1,0 +1,309 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+    helm.sh/resource-policy: keep
+  name: matrixrooms.matrix.szymonrychu.github.io
+spec:
+  group: matrix.szymonrychu.github.io
+  names:
+    kind: MatrixRoom
+    listKind: MatrixRoomList
+    plural: matrixrooms
+    shortNames:
+    - mxr
+    singular: matrixroom
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .status.effective.agentRef.name
+      name: Agent
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].reason
+      name: Reason
+      type: string
+    - jsonPath: .spec.paused
+      name: Paused
+      type: boolean
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: MatrixRoom holds the settings of one chat that has settings of
+          its own.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: MatrixRoomSpec holds the settings of one chat.
+            properties:
+              agentAliases:
+                description: AgentAliases are extra names that count as a mention.
+                items:
+                  maxLength: 64
+                  type: string
+                maxItems: 10
+                type: array
+              agentRef:
+                description: AgentRef answers in the room (the connector's default
+                  agent when unset).
+                properties:
+                  name:
+                    maxLength: 63
+                    pattern: ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$
+                    type: string
+                  namespace:
+                    maxLength: 63
+                    pattern: ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$
+                    type: string
+                required:
+                - name
+                - namespace
+                type: object
+              agentsMayInitiate:
+                description: AgentsMayInitiate lets agents write without being asked.
+                type: boolean
+              agentsMaySendFiles:
+                description: AgentsMaySendFiles lets agents send files.
+                type: boolean
+              anonymizeNames:
+                description: AnonymizeNames shows the agent pseudonyms.
+                type: boolean
+              description:
+                description: Description is the owner's own label; the only name a
+                  reader of the object sees.
+                maxLength: 200
+                type: string
+              paused:
+                description: Paused stops all answers; messages are kept.
+                type: boolean
+              roomID:
+                description: RoomID is `!id:server`, or `!id` for room version 12.
+                  It cannot change.
+                maxLength: 255
+                pattern: ^![^:\p{Z}\p{Cc}]+(:[^\p{Z}\p{Cc}]+)?$
+                type: string
+                x-kubernetes-validations:
+                - message: roomID cannot change
+                  rule: self == oldSelf
+              runTimeout:
+                description: RunTimeout is the longest turn in this room (the agent's,
+                  then the connector's).
+                maxLength: 32
+                pattern: ^[0-9]+(\.[0-9]+)?(ns|us|ms|s|m|h)([0-9]+(\.[0-9]+)?(ns|us|ms|s|m|h))*$
+                type: string
+                x-kubernetes-validations:
+                - message: must be from 1m to 24h
+                  rule: duration(self) >= duration('1m') && duration(self) <= duration('24h')
+              trigger:
+                description: Trigger is when the bot answers (the connector's group
+                  trigger in groups, All in direct chats).
+                enum:
+                - All
+                - Mention
+                type: string
+            required:
+            - roomID
+            type: object
+          status:
+            description: MatrixRoomStatus is written only by the connector.
+            properties:
+              chat:
+                description: Chat is what the connector knows of the chat.
+                properties:
+                  encrypted:
+                    type: boolean
+                  kind:
+                    description: ChatKind is what the connector knows a chat to be.
+                    enum:
+                    - Direct
+                    - Group
+                    - Matrix
+                    - Infrastructure
+                    type: string
+                  membership:
+                    description: Membership is the bot's membership of a chat.
+                    enum:
+                    - Join
+                    - Invite
+                    - Leave
+                    type: string
+                  messageRequest:
+                    type: boolean
+                type: object
+              conditions:
+                description: Conditions are Ready, AccessAllowed, AgentReady and LastTurnSucceeded.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              effective:
+                description: Effective is what the connector uses after all defaults.
+                properties:
+                  agentRef:
+                    description: |-
+                      AgentRef names a kagent agent. Namespace and name are as contract.ParseAgentRef reads them: a DNS
+                      label of 1 to 63 characters each.
+                    properties:
+                      name:
+                        maxLength: 63
+                        pattern: ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$
+                        type: string
+                      namespace:
+                        maxLength: 63
+                        pattern: ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$
+                        type: string
+                    required:
+                    - name
+                    - namespace
+                    type: object
+                  agentSource:
+                    description: AgentSource is where the effective agent of a room
+                      comes from.
+                    enum:
+                    - Room
+                    - Connector
+                    - None
+                    type: string
+                  runTimeout:
+                    type: string
+                  runTimeoutSource:
+                    description: RunTimeoutSource is where the effective time limit
+                      of a turn comes from.
+                    enum:
+                    - Room
+                    - Agent
+                    - Connector
+                    - BuiltIn
+                    type: string
+                  trigger:
+                    description: Trigger is when the bot answers in a chat.
+                    enum:
+                    - All
+                    - Mention
+                    type: string
+                type: object
+              lastTurn:
+                description: LastTurn is how the last turn ended.
+                properties:
+                  agentRef:
+                    description: |-
+                      AgentRef names a kagent agent. Namespace and name are as contract.ParseAgentRef reads them: a DNS
+                      label of 1 to 63 characters each.
+                    properties:
+                      name:
+                        maxLength: 63
+                        pattern: ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$
+                        type: string
+                      namespace:
+                        maxLength: 63
+                        pattern: ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$
+                        type: string
+                    required:
+                    - name
+                    - namespace
+                    type: object
+                  finishedAt:
+                    format: date-time
+                    type: string
+                  outcome:
+                    description: TurnOutcome is how the last turn of a room ended.
+                    enum:
+                    - Done
+                    - Failed
+                    type: string
+                  reason:
+                    type: string
+                type: object
+              observedGeneration:
+                description: ObservedGeneration is the generation of the spec the
+                  connector works with.
+                format: int64
+                type: integer
+              pageURL:
+                description: PageURL is the chat on the connector's page.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

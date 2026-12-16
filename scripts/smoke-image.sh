@@ -22,6 +22,8 @@ docker run -d --name "$name" -p "127.0.0.1:$port:9090" \
   -e MATRIX_HOMESERVER_URL=https://matrix.example.com \
   -e MATRIX_USER_ID=@bot:example.com \
   -e MATRIX_ACCESS_TOKEN=smoke \
+  -e POD_NAMESPACE=smoke \
+  -e CONNECTOR_NAME=smoke \
   -e KAGENT_URL=http://kagent.example.com \
   -e KAGENT_OWNER_ISSUER=https://sso.example.com/realms/example \
   -e KAGENT_OWNER_SUBJECT=owner \

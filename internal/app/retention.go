@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -45,11 +46,20 @@ func prune(ctx context.Context, db *pgxpool.Pool, cutoff time.Time) (int64, erro
 	return n, err
 }
 
+// pruneOld deletes what is older than the retention of the current settings.
+func pruneOld(ctx context.Context, db *pgxpool.Pool, src settings.Source) (int64, error) {
+	snap, err := src.Current(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("retention: %w", err)
+	}
+	return prune(ctx, db, time.Now().AddDate(0, 0, -snap.Limits().History.RetentionDays))
+}
+
 // retain prunes at the start and then once a day until ctx ends. A failed pass is logged and
-// tried again on the next day.
-func retain(ctx context.Context, db *pgxpool.Pool, days int, log *slog.Logger) error {
+// tried again on the next day. The retention is read from the settings at each pass.
+func retain(ctx context.Context, db *pgxpool.Pool, src settings.Source, log *slog.Logger) error {
 	for {
-		n, err := prune(ctx, db, time.Now().AddDate(0, 0, -days))
+		n, err := pruneOld(ctx, db, src)
 		switch {
 		case ctx.Err() != nil:
 			return nil

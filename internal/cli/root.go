@@ -47,7 +47,7 @@ func Root() *cobra.Command {
 		_, _ = fmt.Fprint(cmd.ErrOrStderr(), cmd.UsageString())
 		return &UsageError{Err: err}
 	})
-	root.AddCommand(newServeCmd(), newMigrateCmd(), newVersionCmd(), newRoomCmd())
+	root.AddCommand(newServeCmd(), newMigrateCmd(), newVersionCmd(), newRoomCmd(), newConfigCmd())
 	return root
 }
 

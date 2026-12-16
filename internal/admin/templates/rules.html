@@ -31,13 +31,14 @@
 <li class="card">
 <p><strong>{{.Kind}}</strong>: {{.Value}}{{if .Room}} ({{.Room}}){{end}}</p>
 {{if .Note}}<p>Note: {{.Note}}</p>{{end}}
-<p class="meta">Rule #{{.ID}}, added {{.CreatedAt | when}}</p>
+{{if not .ID}}<p class="meta">Rule with no number yet (the database could not give one), added {{.CreatedAt | when}}. It counts already; it can be changed or deleted when it has a number.</p>
+{{else}}<p class="meta">Rule #{{.ID}}, added {{.CreatedAt | when}}</p>
 <form method="post" action="/matrix/rules/{{.ID}}/preamble">
 <label>Text for the agent (may hold placeholders)
 <textarea name="preamble" rows="2">{{.Preamble}}</textarea></label>
 <button type="submit">Save the text</button>
 </form>
-<p class="apart"><a href="/matrix/rules/{{.ID}}/delete">Delete this rule...</a></p>
+<p class="apart"><a href="/matrix/rules/{{.ID}}/delete">Delete this rule...</a></p>{{end}}
 </li>
 {{end}}
 </ul>

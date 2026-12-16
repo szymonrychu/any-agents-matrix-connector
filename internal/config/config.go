@@ -32,6 +32,7 @@ type Config struct {
 	Bridge       Bridge
 	RoomRequests RoomRequests
 	Page         Page
+	API          API
 	Metrics      Metrics
 }
 
@@ -40,6 +41,10 @@ type Service struct {
 	DatabaseURL   Secret        `env:"DATABASE_URL,required,notEmpty"`
 	LogLevel      slog.Level    `env:"MATRIX_LOG_LEVEL" envDefault:"INFO"`
 	ShutdownGrace time.Duration `env:"MATRIX_SHUTDOWN_GRACE_SECONDS" envDefault:"20s" min:"0s"`
+	// ConnectorName is the name of the one MatrixConnector object that counts: the release name.
+	ConnectorName string `env:"CONNECTOR_NAME" envDefault:"kagent-matrix-connector"`
+	// Namespace is the only namespace whose objects are read; the pod's own.
+	Namespace string `env:"POD_NAMESPACE,required,notEmpty"`
 }
 
 // Identity tells the own accounts and the bridge's accounts from people.
@@ -73,20 +78,6 @@ func (i Identity) FacebookID(userID string) string {
 	return match[i.PuppetPattern.SubexpIndex("id")]
 }
 
-// RoomPolicy applies where neither a rule nor the settings of the room decide.
-type RoomPolicy struct {
-	DefaultPolicy string `env:"MATRIX_DEFAULT_POLICY" envDefault:"deny"`   // deny or allow
-	GroupTrigger  string `env:"MATRIX_GROUP_TRIGGER" envDefault:"mention"` // mention or all
-}
-
-// InboundLimits are the limits for media that people send; larger media is refused.
-type InboundLimits struct {
-	InboundMaxBytes       int64 `env:"MATRIX_INBOUND_MEDIA_MAX_BYTES" envDefault:"26214400" min:"1"`
-	InboundImageMaxEdge   int   `env:"MATRIX_INBOUND_IMAGE_MAX_EDGE" envDefault:"2576" min:"1"` // images are scaled down to it
-	InboundImageMaxPixels int   `env:"MATRIX_INBOUND_IMAGE_MAX_PIXELS" envDefault:"16000000" min:"1"`
-	InboundAttachMaxBytes int64 `env:"MATRIX_INBOUND_ATTACH_MAX_BYTES" envDefault:"6291456" min:"1"` // after conversion
-}
-
 // Matrix is the homeserver connection.
 type Matrix struct {
 	Identity
@@ -94,17 +85,12 @@ type Matrix struct {
 	AccessToken       Secret        `env:"MATRIX_ACCESS_TOKEN,required,notEmpty"` // or the content of MATRIX_ACCESS_TOKEN_FILE
 	DeviceID          string        `env:"MATRIX_DEVICE_ID" envDefault:"agents-matrix-connector"`
 	SyncTimeout       time.Duration `env:"MATRIX_SYNC_TIMEOUT_SECONDS" envDefault:"30s" min:"1s" max:"120s"`
-	MaxInboundChars   int           `env:"MATRIX_MAX_INBOUND_CHARS" envDefault:"8000" min:"100"`
 	BackfillMaxEvents int           `env:"MATRIX_BACKFILL_MAX_EVENTS" envDefault:"500" min:"1"`
 }
 
 // Policy decides about incoming messages.
 type Policy struct {
 	Identity
-	RoomPolicy
-	MaxQueuedPerRoom int `env:"MATRIX_MAX_QUEUED_PER_ROOM" envDefault:"20" min:"1"`
-	// MediaMentionWindow is how close to a mention media of the same sender joins it.
-	MediaMentionWindow time.Duration `env:"MATRIX_MEDIA_MENTION_WINDOW_SECONDS" envDefault:"120s" min:"1s"`
 }
 
 // Kagent is the connection to the kagent controller, as its owner.
@@ -118,48 +104,25 @@ type Kagent struct {
 // Turns runs the agents.
 type Turns struct {
 	Identity
-	InboundLimits
-	ReplyChunkChars int           `env:"MATRIX_REPLY_CHUNK_CHARS" envDefault:"4000" min:"100" max:"20000"`
-	MaxNewSessions  int           `env:"MATRIX_MAX_NEW_SESSIONS" envDefault:"3" min:"1"`
-	RunTimeout      time.Duration `env:"MATRIX_RUN_TIMEOUT_SECONDS" envDefault:"1800s" min:"60s"`
-	MemoryRule      string        `env:"MATRIX_ROOM_MEMORY_RULE"` // replaces the built-in rule unless empty
 }
 
 // Tools is the MCP server for the agents.
 type Tools struct {
 	Identity
-	RoomPolicy
-	Addr              string `env:"TOOLS_ADDR" envDefault:":8080"`
-	Audience          string `env:"TOOLS_AUDIENCE" envDefault:"kagent-matrix-connector"`
-	ReplyChunkChars   int    `env:"MATRIX_REPLY_CHUNK_CHARS" envDefault:"4000" min:"100" max:"20000"`
-	RatePerMinute     int    `env:"MATRIX_AGENT_RATE_PER_MINUTE" envDefault:"20" min:"1"`
-	RoomChunksPerHour int    `env:"MATRIX_AGENT_ROOM_CHUNKS_PER_HOUR" envDefault:"60" min:"1"`
-	NotesMaxChars     int    `env:"MATRIX_ROOM_NOTES_MAX_CHARS" envDefault:"20000" min:"100" max:"32000"` // all sections of a room together
-	// NotesSectionMaxChars is at most NotesMaxChars.
-	NotesSectionMaxChars int    `env:"MATRIX_ROOM_NOTES_SECTION_MAX_CHARS" envDefault:"4000" min:"100" max:"32000"`
-	MemoryRule           string `env:"MATRIX_ROOM_MEMORY_RULE"` // replaces the built-in rule unless empty
+	Addr     string `env:"TOOLS_ADDR" envDefault:":8080"`
+	Audience string `env:"TOOLS_AUDIENCE" envDefault:"kagent-matrix-connector"`
 }
 
 // Files moves files between rooms and agents.
 type Files struct {
 	Identity
-	InboundLimits
-	PublicURL                   string `env:"TOOLS_PUBLIC_URL,required,notEmpty"` // base of upload and download addresses
-	InlineMaxBytes              int64  `env:"TOOLS_INLINE_MAX_BYTES" envDefault:"5242880" min:"1"`
-	FilesPerSend                int    `env:"MATRIX_AGENT_FILES_PER_SEND" envDefault:"4" min:"1"`
-	ImageMaxBytes               int64  `env:"MATRIX_AGENT_IMAGE_MAX_BYTES" envDefault:"8000000" min:"1"` // under the 8 MB of the bridge
-	FileMaxBytes                int64  `env:"MATRIX_AGENT_FILE_MAX_BYTES" envDefault:"25000000" min:"1"` // under the 25 MB of the bridge
-	RoomFileBytesPerHour        int64  `env:"MATRIX_AGENT_ROOM_FILE_BYTES_PER_HOUR" envDefault:"209715200" min:"1"`
-	AttachmentRequestsPer10Mins int    `env:"MATRIX_AGENT_ATTACHMENT_REQUESTS_PER_10MIN" envDefault:"10" min:"1"`
+	PublicURL      string `env:"TOOLS_PUBLIC_URL,required,notEmpty"` // base of upload and download addresses
+	InlineMaxBytes int64  `env:"TOOLS_INLINE_MAX_BYTES" envDefault:"5242880" min:"1"`
 }
 
 // History reads old messages of bound rooms and deletes old rows.
 type History struct {
 	Identity
-	RoomPolicy
-	CrawlMaxEvents  int `env:"MATRIX_HISTORY_CRAWL_MAX_EVENTS" envDefault:"2000" min:"0"` // per room, 0 turns the crawler off
-	MaxInboundChars int `env:"MATRIX_MAX_INBOUND_CHARS" envDefault:"8000" min:"100"`
-	RetentionDays   int `env:"MATRIX_RETENTION_DAYS" envDefault:"30" min:"1"`
 }
 
 // Bridge is the provisioning API of the Facebook bridge. An empty ProvisioningURL turns it off.
@@ -172,15 +135,12 @@ type Bridge struct {
 // RoomRequests lets agents ask for new rooms.
 type RoomRequests struct {
 	Identity
-	PerHour       int    `env:"MATRIX_ROOM_REQUESTS_PER_HOUR" envDefault:"10" min:"1"`
-	OwnerRoom     string `env:"MATRIX_OWNER_ROOM"`
 	PagePublicURL string `env:"PAGE_PUBLIC_URL,required,notEmpty"` // ends with a slash
 }
 
 // Page is the admin page.
 type Page struct {
 	Identity
-	RoomPolicy
 	Addr          string        `env:"PAGE_ADDR" envDefault:":8081"`
 	PublicURL     string        `env:"PAGE_PUBLIC_URL,required,notEmpty"` // ends with a slash
 	OIDCIssuer    string        `env:"PAGE_OIDC_ISSUER,required,notEmpty"`
@@ -188,6 +148,24 @@ type Page struct {
 	OIDCGroup     string        `env:"PAGE_OIDC_GROUP" envDefault:"kagent"`
 	HomeserverURL string        `env:"MATRIX_HOMESERVER_URL,required,notEmpty"`
 	SyncTimeout   time.Duration `env:"MATRIX_SYNC_TIMEOUT_SECONDS" envDefault:"30s" min:"1s" max:"120s"`
+}
+
+// API is the JSON API for any-agents. It is off without Callers.
+type API struct {
+	Addr     string   `env:"API_ADDR" envDefault:":8082"`
+	Callers  []string `env:"API_CALLERS"`
+	Audience string   `env:"API_AUDIENCE" envDefault:"kagent-matrix-connector-api"`
+	// The cluster that signs the ServiceAccount tokens of the callers.
+	CallerIssuer  string `env:"API_CALLER_ISSUER" envDefault:"https://kubernetes.default.svc.cluster.local"`
+	JWKSURL       string `env:"API_JWKS_URL" envDefault:"https://kubernetes.default.svc.cluster.local/openid/v1/jwks"`
+	JWKSCAFile    string `env:"API_JWKS_CA_FILE" envDefault:"/var/run/secrets/kubernetes.io/serviceaccount/ca.crt"`
+	JWKSTokenFile string `env:"API_JWKS_TOKEN_FILE" envDefault:"/var/run/secrets/kubernetes.io/serviceaccount/token"`
+	// Persons are proven with the login server of the page: its issuer and group, and these clients (azp).
+	PersonClients   []string `env:"API_PERSON_CLIENTS"`
+	OIDCIssuer      string   `env:"PAGE_OIDC_ISSUER,required,notEmpty"`
+	OIDCGroup       string   `env:"PAGE_OIDC_GROUP" envDefault:"kagent"`
+	AlertLinkPrefix string   `env:"API_ALERT_LINK_PREFIX"`
+	AlertsPerHour   int      `env:"API_ALERTS_PER_HOUR" envDefault:"30" min:"1"`
 }
 
 // Metrics is the listener of /metrics, /healthz and /readyz.
@@ -265,9 +243,12 @@ func Load() (Config, error) {
 			return Config{}, err
 		}
 	}
-	const total, section = "MATRIX_ROOM_NOTES_MAX_CHARS", "MATRIX_ROOM_NOTES_SECTION_MAX_CHARS"
-	if problems[total] == "" && problems[section] == "" && cfg.Tools.NotesSectionMaxChars > cfg.Tools.NotesMaxChars {
-		problems[section] = "must not exceed " + total
+	if len(cfg.API.Callers) > 0 {
+		for name, empty := range map[string]bool{"API_ALERT_LINK_PREFIX": cfg.API.AlertLinkPrefix == "", "API_PERSON_CLIENTS": len(cfg.API.PersonClients) == 0} {
+			if empty && problems[name] == "" {
+				problems[name] = "required when API_CALLERS is set"
+			}
+		}
 	}
 	if len(problems) > 0 {
 		return Config{}, &Error{Problems: problems}
@@ -281,6 +262,22 @@ func LoadDatabaseURL() (Secret, error) {
 		return Secret(url), nil
 	}
 	return "", &Error{Problems: map[string]string{"DATABASE_URL": missing}}
+}
+
+// LoadService reads the settings of the process itself only: the commands that use the cluster
+// objects need no other setting.
+func LoadService() (Service, error) {
+	vars := env.ToMap(os.Environ())
+	delete(vars, "MATRIX_SHUTDOWN_GRACE_SECONDS")
+	problems := map[string]string{}
+	var svc Service
+	if err := parse(reflect.ValueOf(&svc).Elem(), vars, problems); err != nil {
+		return Service{}, err
+	}
+	if len(problems) > 0 {
+		return Service{}, &Error{Problems: problems}
+	}
+	return svc, nil
 }
 
 // parse fills one part of Config and adds what is wrong to problems, unless the variable has one.

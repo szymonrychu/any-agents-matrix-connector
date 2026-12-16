@@ -1,15 +1,13 @@
 package admin
 
 import (
-	"context"
 	"net/http"
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/prompt"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -32,20 +30,16 @@ type settingsPage struct {
 
 func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	global, err := store.GetSettings(ctx, s.p)
+	snap, err := s.st.Current(ctx)
 	if err != nil {
 		s.failed(w, r, "settings", err)
 		return
 	}
-	perms, err := s.permissions(ctx)
-	if err != nil {
-		s.failed(w, r, "permissions", err)
-		return
-	}
+	global, perms := snap.Connector(), snap.AgentRights()
 	agents := s.agents(ctx)
 	page := settingsPage{
-		AgentsOK: agents.OK, DefaultAgent: deref(global.DefaultAgent), Choices: agents.choices(deref(global.DefaultAgent)),
-		Preamble: deref(global.Preamble), DefaultPreamble: prompt.DefaultPreamble,
+		AgentsOK: agents.OK, DefaultAgent: global.DefaultAgent, Choices: agents.choices(global.DefaultAgent),
+		Preamble: global.Preamble, DefaultPreamble: prompt.DefaultPreamble,
 	}
 	if page.DefaultAgent != "" {
 		page.DefaultStatus = agents.status(page.DefaultAgent)
@@ -67,36 +61,24 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 	s.render(w, r, http.StatusOK, "settings", "settings", "Settings", page)
 }
 
-func (s *Server) permissions(ctx context.Context) (map[string]bool, error) {
-	rows, err := s.p.Query(ctx, "SELECT agent, may_request_rooms FROM agent_permissions")
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]bool{}
-	var agent string
-	var may bool
-	_, err = pgx.ForEachRow(rows, []any{&agent, &may}, func() error { out[agent] = may; return nil })
-	return out, err
-}
-
 func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 	if !s.form(w, r) {
 		return
 	}
 	ctx := r.Context()
-	var patch store.SettingsPatch
+	var patch settings.ConnectorPatch
 	key := "saved"
 	if !r.PostForm.Has("default_agent") && !r.PostForm.Has("preamble") {
 		back(w, r, settingsHome, "nothing_to_save")
 		return
 	}
 	if r.PostForm.Has("default_agent") {
-		global, err := store.GetSettings(ctx, s.p)
+		snap, err := s.st.Current(ctx)
 		if err != nil {
 			s.failed(w, r, "settings", err)
 			return
 		}
-		agent, k, warn := s.checkAgent(ctx, r.PostForm.Get("default_agent"), deref(global.DefaultAgent), s.onceAgents(ctx))
+		agent, k, warn := s.checkAgent(ctx, r.PostForm.Get("default_agent"), snap.Connector().DefaultAgent, s.onceAgents(ctx))
 		if k != "" {
 			back(w, r, settingsHome, k)
 			return
@@ -117,8 +99,8 @@ func (s *Server) handleSettingsSave(w http.ResponseWriter, r *http.Request) {
 		patch.Preamble = store.Put(text)
 		key = "preamble_saved"
 	}
-	if _, err := store.SetSettings(ctx, s.p, patch); err != nil {
-		s.failed(w, r, "save settings", err)
+	if err := s.st.PatchConnector(ctx, patch); err != nil {
+		s.writeFailed(w, r, "save settings", settingsHome, err)
 		return
 	}
 	back(w, r, settingsHome, key)
@@ -146,8 +128,8 @@ func (s *Server) handlePermission(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := store.SetAgentPermission(ctx, s.p, ref.String(), on); err != nil {
-		s.failed(w, r, "permission", err)
+	if err := s.st.SetAgentRight(ctx, ref.String(), on); err != nil {
+		s.writeFailed(w, r, "permission", settingsHome, err)
 		return
 	}
 	s.log.Info("agent permission", "agent", ref.String(), "may_request_rooms", on, "by", subjectOf(r))

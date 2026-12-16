@@ -20,6 +20,7 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/crash"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -76,6 +77,7 @@ type searchState struct {
 type Outbox struct {
 	p      *pgxpool.Pool
 	m      contract.Matrix
+	src    settings.Source
 	sp     contract.SendPolicy
 	w      contract.Wake
 	sm     contract.SendMetrics
@@ -99,11 +101,11 @@ func (o *Outbox) SetClock(now func() time.Time) { o.now = now }
 // 24 hours ago may have been posted without us knowing, and is looked for among the messages
 // from that id before it is posted again. Without a user id no such row is ever posted again.
 // It runs when w rings and every 3 seconds.
-func New(p *pgxpool.Pool, m contract.Matrix, sp contract.SendPolicy, w contract.Wake, sm contract.SendMetrics, userID string) (*Outbox, error) {
+func New(p *pgxpool.Pool, m contract.Matrix, src settings.Source, sp contract.SendPolicy, w contract.Wake, sm contract.SendMetrics, userID string) (*Outbox, error) {
 	if userID == "" {
 		return nil, errors.New("outbox: the Matrix user id of the bot is empty")
 	}
-	return &Outbox{p: p, m: m, sp: sp, w: w, sm: sm, now: time.Now, user: userID, log: slog.Default(), period: idle,
+	return &Outbox{p: p, m: m, src: src, sp: sp, w: w, sm: sm, now: time.Now, user: userID, log: slog.Default(), period: idle,
 		searches: map[int64]*searchState{}}, nil
 }
 
@@ -189,8 +191,14 @@ func (o *Outbox) post(ctx context.Context, row store.Outbound) (wait, refusedSen
 	if row.EventType != typeMessage && row.EventType != typeReaction && row.EventType != AcceptEvent {
 		return false, false, o.fail(ctx, row, reasonUnknownType)
 	}
+	var snap *settings.Snapshot
 	if row.Kind != "notice" {
-		reason, err := o.sp.AgentMaySend(ctx, o.p, row.RoomID)
+		var err error
+		if snap, err = o.src.Current(ctx); err != nil {
+			o.log.Warn("settings failed", slog.Int64("outbound", row.ID), slog.String("error_kind", errKind(err)))
+			return true, false, nil
+		}
+		reason, err := o.sp.AgentMaySend(ctx, o.p, snap, row.RoomID)
 		if err != nil {
 			o.log.Warn("send policy failed", slog.Int64("outbound", row.ID), slog.String("error_kind", errKind(err)))
 			return true, false, nil
@@ -204,12 +212,7 @@ func (o *Outbox) post(ctx context.Context, row store.Outbound) (wait, refusedSen
 	if row.Kind == "agent" {
 		// The flag or a name can change while a row waits: ask again right before the post, and
 		// before a file is uploaded. The body of a file row is its name.
-		refused, err := o.disclosesNames(ctx, row)
-		if err != nil {
-			o.log.Warn("room settings failed", slog.Int64("outbound", row.ID), slog.String("error_kind", errKind(err)))
-			return true, false, nil
-		}
-		if refused {
+		if o.disclosesNames(snap, row) {
 			return false, true, o.refuse(ctx, row, anonymize.Refusal)
 		}
 	}
@@ -352,12 +355,8 @@ func sendID(row store.Outbound) int64 {
 
 // disclosesNames says that the room hides names and the text, caption or file name of the row has
 // a pseudonym in it.
-func (o *Outbox) disclosesNames(ctx context.Context, row store.Outbound) (bool, error) {
-	settings, err := store.RoomSettingsFor(ctx, o.p, row.RoomID)
-	if err != nil || !settings.AnonymizeNames {
-		return false, err
-	}
-	return len(anonymize.Disclosed(row.Body)) > 0, nil
+func (o *Outbox) disclosesNames(snap *settings.Snapshot, row store.Outbound) bool {
+	return snap.Room(row.RoomID).AnonymizeNames && len(anonymize.Disclosed(row.Body)) > 0
 }
 
 // findPosted looks for a post of the row in its room, paging back from the newest message to the

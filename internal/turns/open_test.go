@@ -10,11 +10,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/anonymize"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent/fakekagent"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/prompt"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -43,7 +43,7 @@ const tail = "\n\n" + prompt.AdminTrustRule + "\n\n" + prompt.ReplyRule + "\n\n"
 // Port of test_first_dispatch_batches_room and test_first_run_binds_room.
 func TestFirstTurn_OneBatchPerRoom(t *testing.T) {
 	r := newRig(t)
-	r.exec("INSERT INTO room_settings (room_id, agent) VALUES ($1, $2)", roomB, other.String())
+	r.patch(roomB, store.RoomSettingsPatch{Agent: store.Put(other.String())})
 	r.message(roomA, "hello one")
 	r.message(roomA, "hello <two>")
 	r.message(roomB, "hi")
@@ -82,7 +82,7 @@ func TestFirstTurn_OneBatchPerRoom(t *testing.T) {
 // Port of test_new_session_cap and test_reuse_running_session_bypasses_cap.
 func TestMaxNewSessions(t *testing.T) {
 	r := newRig(t)
-	r.cfg.MaxNewSessions = 1
+	r.change(func(v *settings.Values) { v.Limits.Turns.MaxNewSessions = 1 })
 	r.message(roomC, "known room")
 	r.start()
 	r.untilEnded(roomC, 1)
@@ -139,8 +139,8 @@ func TestMessagesDuringATurn_WaitAsOneBatch(t *testing.T) {
 // Port of test_no_and_unknown_preset: a room without an agent, or with a name that cannot be one, is silent.
 func TestNoAgent_IsSilent(t *testing.T) {
 	r := newRig(t)
-	r.exec("UPDATE settings SET default_agent = NULL")
-	r.exec("INSERT INTO room_settings (room_id, agent) VALUES ($1, 'agents/Not A Name')", roomB)
+	r.connector(settings.ConnectorPatch{DefaultAgent: store.Put("")})
+	r.patch(roomB, store.RoomSettingsPatch{Agent: store.Put("agents/Not A Name")})
 	r.message(roomA, "no agent")
 	r.message(roomB, "no such name")
 	r.start()
@@ -158,7 +158,7 @@ func TestNoAgent_IsSilent(t *testing.T) {
 // Messages that were stored a moment before the room was paused start nothing.
 func TestPausedRoom_StartsNothing(t *testing.T) {
 	r := newRig(t)
-	r.exec("INSERT INTO room_settings (room_id, paused) VALUES ($1, true)", roomA)
+	r.patch(roomA, store.RoomSettingsPatch{Paused: store.Put(true)})
 	r.message(roomA, "late")
 	r.start()
 	r.untilStates(roomA, "late: ignored paused")
@@ -175,7 +175,7 @@ func TestAgentChanged_NextTurnUsesNewAgent(t *testing.T) {
 	r.start()
 	first := r.untilEnded(roomA, 1)[0]
 	r.untilEnded(roomB, 1)
-	r.exec("UPDATE settings SET default_agent = $1", other.String())
+	r.connector(settings.ConnectorPatch{DefaultAgent: store.Put(other.String())})
 	r.message(roomA, "two")
 	r.message(roomB, "again")
 	runs := r.untilEnded(roomA, 2)
@@ -197,7 +197,7 @@ func TestAgentRemoved_BoundSessionGoesOn(t *testing.T) {
 	r.message(roomA, "one")
 	r.start()
 	first := r.untilEnded(roomA, 1)[0]
-	r.exec("UPDATE settings SET default_agent = NULL")
+	r.connector(settings.ConnectorPatch{DefaultAgent: store.Put("")})
 	r.message(roomA, "two")
 	if run := r.untilEnded(roomA, 2)[1]; *run.SessionID != *first.SessionID || run.Agent != chat.String() {
 		t.Errorf("run = %+v", run)
@@ -231,7 +231,7 @@ func TestPreamble_ForASessionNewToTheRoom(t *testing.T) {
 // and test_memory_rule_override_in_prompt.
 func TestFirstPrompt_RoomNotes(t *testing.T) {
 	r := newRig(t)
-	r.cfg.MemoryRule = "CUSTOM RULE"
+	r.change(func(v *settings.Values) { v.Limits.Turns.MemoryRule = "CUSTOM RULE" })
 	for section, body := range map[string]string{"work-in-progress": "- building deck", "preferences": "- tea", "provided-information": "DECKLIST-BODY " + strings.Repeat("x", 86), "repeatable-workflows": ""} {
 		r.exec("INSERT INTO room_note_sections (room_id, section, body, version) VALUES ($1, $2, $3, 1)", roomA, section, body)
 	}
@@ -271,8 +271,13 @@ func TestFirstPrompt_Preamble(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			r := newRig(t)
-			r.exec("UPDATE settings SET preamble = nullif($1, '')", tt.global)
-			rule := query[int64](r, "INSERT INTO access_rules (list, kind, value, note, preamble) VALUES ('allow', 'room', $1, 'family', nullif($2, '')) RETURNING id", roomA, tt.rule)[0]
+			r.connector(settings.ConnectorPatch{Preamble: store.Put(tt.global)})
+			family := "family"
+			stored := store.AccessRule{List: "allow", Kind: "room", Value: roomA, Note: &family}
+			if tt.rule != "" {
+				stored.Preamble = &tt.rule
+			}
+			rule := r.addRule(stored).ID
 			r.message(roomA, "hello", func(in *store.NewInbound) { in.RuleID = &rule })
 			if text := r.onePrompt(); !strings.HasPrefix(text, tt.want+tail) {
 				t.Errorf("prompt = %s", text)
@@ -305,11 +310,11 @@ func TestFirstPrompt_HiddenNames(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			r := newRig(t)
 			r.cfg.AnonymizeAdmins = tt.admins
-			r.exec("UPDATE settings SET preamble = '{{.RoomName}} / {{.Sender}}'")
+			r.connector(settings.ConnectorPatch{Preamble: store.Put("{{.RoomName}} / {{.Sender}}")})
 			r.exec("UPDATE rooms SET name = 'Alice A' WHERE room_id = $1", roomA)
 			r.exec("INSERT INTO users (user_id, display_name) VALUES ($1, 'Alice A'), ($2, 'Agents')", alice, bot)
 			r.exec("INSERT INTO room_members (room_id, user_id, membership, display_name) VALUES ($1, $2, 'join', 'Alice A'), ($1, $3, 'join', 'Agents')", roomA, alice, bot)
-			r.exec("INSERT INTO room_settings (room_id, anonymize_names) VALUES ($1, $2)", roomA, tt.hidden)
+			r.patch(roomA, store.RoomSettingsPatch{AnonymizeNames: store.Put(tt.hidden)})
 			r.message(roomA, "I am Alice A", func(in *store.NewInbound) {
 				in.Media = &store.Media{Kind: "image", URL: "mxc://example.com/pass", Mime: "image/jpeg", Name: "Alice_passport.jpg"}
 			})
@@ -382,10 +387,7 @@ func TestClaim_NewerRuleWins(t *testing.T) {
 	r.message(roomA, "before the rule")
 	r.message(roomA, "from bob", func(in *store.NewInbound) { in.Sender = bob })
 	r.message(roomB, "only alice")
-	rule, err := store.AddRule(t.Context(), r.db, store.AccessRule{List: "deny", Kind: "user", Value: alice})
-	if err != nil {
-		t.Fatal(err)
-	}
+	rule := r.addRule(store.AccessRule{List: "deny", Kind: "user", Value: alice})
 	r.start()
 	r.untilStates(roomA, "before the rule: ignored denied: user", "from bob: handled")
 	r.untilStates(roomB, "only alice: ignored denied: user")
@@ -426,13 +428,10 @@ func TestBatch_HasAnUpperBound(t *testing.T) {
 // let in is refused when that rule is gone.
 func TestClaim_DeletedAllowRule(t *testing.T) {
 	r := newRig(t)
-	r.policy = "deny"
-	rule, err := store.AddRule(t.Context(), r.db, store.AccessRule{List: "allow", Kind: "user", Value: alice})
-	if err != nil {
-		t.Fatal(err)
-	}
+	r.change(func(v *settings.Values) { v.DefaultPolicy = "deny" })
+	rule := r.addRule(store.AccessRule{List: "allow", Kind: "user", Value: alice})
 	r.message(roomA, "let in by the rule")
-	if _, err := store.DeleteRule(t.Context(), r.db, rule.ID); err != nil {
+	if _, err := r.sets.DeleteRule(t.Context(), rule.ID); err != nil {
 		t.Fatal(err)
 	}
 	r.start()
@@ -449,18 +448,17 @@ func TestClaim_DisplayNameRuleLikeTheSync(t *testing.T) {
 	r := newRig(t)
 	r.message(roomA, "before the new name") // stored as from "Alice A"
 	r.exec("UPDATE users SET display_name = 'Mallory' WHERE user_id = $1", alice)
-	if _, err := store.AddRule(t.Context(), r.db, store.AccessRule{List: "deny", Kind: "display_name", Value: "Mallory"}); err != nil {
+	r.addRule(store.AccessRule{List: "deny", Kind: "display_name", Value: "Mallory"})
+	intake := policy.NewIntake(r.cfg)
+	snap, err := r.sets.Current(t.Context())
+	if err != nil {
 		t.Fatal(err)
 	}
-	intake := policy.NewIntake(config.Policy{
-		Identity: r.cfg.Identity, RoomPolicy: config.RoomPolicy{DefaultPolicy: r.policy, GroupTrigger: "all"},
-		MaxQueuedPerRoom: 20, MediaMentionWindow: time.Minute,
-	})
 	var verdict contract.Verdict
-	err := store.InTx(t.Context(), r.db, func(tx pgx.Tx) error {
+	err = store.InTx(t.Context(), r.db, func(tx pgx.Tx) error {
 		room, err := store.RoomByID(t.Context(), tx, roomA)
 		if err == nil {
-			verdict, err = intake.Decide(t.Context(), tx, room, store.Message{EventID: "$sync", RoomID: roomA, Sender: alice, Body: "now", At: t0})
+			verdict, err = intake.Decide(t.Context(), tx, snap, room, store.Message{EventID: "$sync", RoomID: roomA, Sender: alice, Body: "now", At: t0})
 		}
 		return err
 	})

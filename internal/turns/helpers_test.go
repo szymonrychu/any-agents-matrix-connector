@@ -23,6 +23,8 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent/fakekagent"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 )
@@ -282,8 +284,10 @@ type rig struct {
 	m             *fakeMatrix
 	tm            *turnMetrics
 	log           *syncBuffer
-	cfg           config.Turns
-	policy        string // the default policy of the access rules
+	cfg           config.Identity
+	values        settings.Values
+	sets          *settings.Tables
+	src           settings.Source // when set, the engine reads this instead of sets
 	inbox, outbox contract.Wake
 	noOutbox      bool // the questions stay unposted
 	noTime        bool // until does not move the clock
@@ -304,14 +308,14 @@ func newRig(t *testing.T) *rig {
 	t.Cleanup(func() { _ = k.Close() })
 	r := &rig{
 		t: t, db: storetest.New(t), srv: srv, clk: clk, k: &probe{Kagent: k}, m: &fakeMatrix{typing: map[string]bool{}},
-		tm: &turnMetrics{}, log: &syncBuffer{}, inbox: contract.NewWake(), outbox: contract.NewWake(), policy: "allow",
-		cfg: config.Turns{
-			Identity:        config.Identity{UserID: bot, PuppetPattern: regexp.MustCompile(`^@facebook_(?P<id>[0-9]+):`)},
-			InboundLimits:   config.InboundLimits{InboundMaxBytes: 1000, InboundImageMaxEdge: 2576, InboundImageMaxPixels: 16000000, InboundAttachMaxBytes: 1000},
-			ReplyChunkChars: 4000, MaxNewSessions: 3, RunTimeout: 1800 * time.Second,
-		},
+		tm: &turnMetrics{}, log: &syncBuffer{}, inbox: contract.NewWake(), outbox: contract.NewWake(),
+		cfg: config.Identity{UserID: bot, PuppetPattern: regexp.MustCompile(`^@facebook_(?P<id>[0-9]+):`)},
 	}
-	r.exec("UPDATE settings SET default_agent = $1", chat.String())
+	r.values = settings.DefaultValues()
+	r.values.DefaultPolicy = "allow"
+	r.values.Limits.InboundMedia = settings.InboundMediaLimits{MaxBytes: 1000, ImageMaxEdge: 2576, ImageMaxPixels: 16000000, AttachMaxBytes: 1000}
+	r.sets = settingstest.Tables(t, r.db, r.values)
+	r.connector(settings.ConnectorPatch{DefaultAgent: store.Put(chat.String())})
 	for _, id := range []string{roomA, roomB, roomC} {
 		r.exec("INSERT INTO rooms (room_id, kind, name, membership, member_count) VALUES ($1, 'dm', 'Alice', 'join', 2)", id)
 	}
@@ -323,7 +327,11 @@ func newRig(t *testing.T) *rig {
 func (r *rig) start() {
 	r.t.Helper()
 	r.stop()
-	e := New(r.db, r.k, r.m, r.cfg, r.policy, r.inbox, r.outbox, r.tm)
+	var src settings.Source = r.sets
+	if r.src != nil {
+		src = r.src
+	}
+	e := New(r.db, r.k, r.m, r.cfg, src, r.inbox, r.outbox, r.tm)
 	e.clk = testClock{r.clk}
 	e.log = slog.New(slog.NewTextHandler(r.log, nil))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -344,6 +352,37 @@ func (r *rig) stop() {
 		<-r.done
 		r.cancel = nil
 	}
+}
+
+// change replaces the connector values and the store that reads them. The engine that starts
+// afterwards reads the new ones.
+func (r *rig) change(f func(*settings.Values)) {
+	r.t.Helper()
+	f(&r.values)
+	r.sets = settingstest.Tables(r.t, r.db, r.values)
+}
+
+func (r *rig) patch(room string, p store.RoomSettingsPatch) {
+	r.t.Helper()
+	if err := r.sets.PatchRoom(context.Background(), room, p, nil); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *rig) connector(p settings.ConnectorPatch) {
+	r.t.Helper()
+	if err := r.sets.PatchConnector(context.Background(), p); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *rig) addRule(rule store.AccessRule) store.AccessRule {
+	r.t.Helper()
+	added, err := r.sets.AddRule(context.Background(), rule)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return added
 }
 
 func (r *rig) exec(sql string, args ...any) {

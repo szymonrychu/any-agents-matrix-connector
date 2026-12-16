@@ -171,7 +171,16 @@ func (s Subject) matches(r Rule) bool {
 	return false
 }
 
-// first returns the matching rule of the list with the lowest id, restricted to kinds.
+// lowerID says whether the rule number a is named before b: a rule without a number yet (0) is
+// named after every numbered one.
+func lowerID(a, b int64) bool {
+	if (a == 0) != (b == 0) {
+		return b == 0
+	}
+	return a < b
+}
+
+// first returns the matching rule of the list with the lowest number, restricted to kinds.
 func first(rules []Rule, list string, kinds []string, s Subject) (Rule, bool) {
 	var found Rule
 	ok := false
@@ -179,7 +188,7 @@ func first(rules []Rule, list string, kinds []string, s Subject) (Rule, bool) {
 		if r.List != list || !slices.Contains(kinds, r.Kind) || !s.matches(r) {
 			continue
 		}
-		if !ok || r.ID < found.ID {
+		if !ok || lowerID(r.ID, found.ID) {
 			found, ok = r, true
 		}
 	}
@@ -238,7 +247,7 @@ func EvaluateAgentRoom(room Subject, members []Subject, rules []Rule, def string
 	deny, found := first(rules, listDeny, roomKinds, room)
 	if !found {
 		for _, m := range members {
-			if r, ok := first(rules, listDeny, memberDenyKinds, m); ok && (!found || r.ID < deny.ID) {
+			if r, ok := first(rules, listDeny, memberDenyKinds, m); ok && (!found || lowerID(r.ID, deny.ID)) {
 				deny, found = r, true
 			}
 		}

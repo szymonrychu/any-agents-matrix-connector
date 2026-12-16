@@ -78,7 +78,7 @@ func (c *Chat) storeReactionIn(ctx context.Context, tx pgx.Tx, caller contract.C
 	if dup != nil {
 		return sendOut{ID: "s" + strconv.FormatInt(dup.ID, 10), Status: dup.Status}, nil
 	}
-	if err := c.limits(ctx, tx, caller, t.roomID, 1); err != nil {
+	if err := c.limits(ctx, tx, t.snap, caller, t.roomID, 1); err != nil {
 		return sendOut{}, err
 	}
 	id, err := store.InsertSend(ctx, tx, s)

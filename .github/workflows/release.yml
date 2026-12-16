@@ -69,14 +69,16 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: goreleaser release --clean --release-notes "$RUNNER_TEMP/notes.md"
-      # Chart version and appVersion equal the release version. The chart
-      # is the one in charts/kagent-matrix-connector; pushing needs only GITHUB_TOKEN.
-      - name: Publish chart to GHCR (OCI)
+      # Chart version and appVersion equal the release version. Both charts get the same version:
+      # kagent-matrix-connector-crds (install it first) and kagent-matrix-connector; pushing needs only GITHUB_TOKEN.
+      - name: Publish charts to GHCR (OCI)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
         run: |
           version=${GITHUB_REF_NAME#v}
-          helm package charts/kagent-matrix-connector --version "$version" --app-version "$version" --destination "$RUNNER_TEMP"
           echo "$GITHUB_TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
-          helm push "$RUNNER_TEMP/kagent-matrix-connector-$version.tgz" oci://ghcr.io/szymonrychu/charts
+          for chart in kagent-matrix-connector-crds kagent-matrix-connector; do
+            helm package "charts/$chart" --version "$version" --app-version "$version" --destination "$RUNNER_TEMP"
+            helm push "$RUNNER_TEMP/$chart-$version.tgz" oci://ghcr.io/szymonrychu/charts
+          done

@@ -29,6 +29,7 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/media"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/tools"
 )
@@ -50,7 +51,7 @@ type Files struct {
 	p      *pgxpool.Pool
 	m      contract.Matrix
 	cfg    config.Files
-	limits media.Limits
+	src    settings.Source
 	server string // the homeserver's name: media of another server is refused
 	now    func() time.Time
 	log    *slog.Logger
@@ -64,9 +65,9 @@ var (
 )
 
 // New makes the module. The uploads and downloads are in p, the media of Matrix comes through m.
-func New(p *pgxpool.Pool, m contract.Matrix, cfg config.Files) *Files {
+func New(p *pgxpool.Pool, m contract.Matrix, cfg config.Files, src settings.Source) *Files {
 	_, server, _ := strings.Cut(cfg.UserID, ":")
-	return &Files{p: p, m: m, cfg: cfg, limits: media.LimitsFrom(cfg), server: server, now: time.Now, log: slog.Default(), prepare: media.PrepareInbound}
+	return &Files{p: p, m: m, cfg: cfg, src: src, server: server, now: time.Now, log: slog.Default(), prepare: media.PrepareInbound}
 }
 
 // Register adds chat_upload and chat_attachment to srv, and PUT and GET /files/{token} to mux.
@@ -170,12 +171,16 @@ func (f *Files) upload(ctx context.Context, _ *mcp.CallToolRequest, in uploadArg
 		if err := store.LockRoom(ctx, tx, roomID); err != nil {
 			return err
 		}
-		if err := f.checkUpload(ctx, tx, c, roomID, in, now); err != nil {
+		snap, err := f.src.Current(ctx) // under the locks: the one snapshot of this decision
+		if err != nil {
+			return err
+		}
+		if err := f.checkUpload(ctx, tx, snap, c, roomID, in, now); err != nil {
 			return err
 		}
 		name := media.SafeName(in.Name)
 		id, err := store.InsertUpload(ctx, tx, store.NewUpload{TokenSHA256: hash, SessionID: c.SessionID, RoomID: roomID, Name: name, Size: in.Size, ExpiresAt: now.Add(addressTTL)})
-		out = uploadAnswer{FileID: id, URL: f.address(token), Method: http.MethodPut, ExpiresAt: now.Add(addressTTL).UTC(), MaxBytes: f.cfg.FileMaxBytes, Headers: placeholderHeaders}
+		out = uploadAnswer{FileID: id, URL: f.address(token), Method: http.MethodPut, ExpiresAt: now.Add(addressTTL).UTC(), MaxBytes: snap.Limits().Agent.FileMaxBytes, Headers: placeholderHeaders}
 		return err
 	})
 	if err != nil {
@@ -186,20 +191,18 @@ func (f *Files) upload(ctx context.Context, _ *mcp.CallToolRequest, in uploadArg
 }
 
 // checkUpload refuses an upload that could never be sent.
-func (f *Files) checkUpload(ctx context.Context, tx pgx.Tx, c contract.Caller, roomID string, in uploadArgs, now time.Time) error {
+func (f *Files) checkUpload(ctx context.Context, tx pgx.Tx, snap *settings.Snapshot, c contract.Caller, roomID string, in uploadArgs, now time.Time) error {
+	limits := snap.Limits().Agent
 	if reason, ended, err := store.TurnEnded(ctx, tx, c.SessionID, roomID); err != nil {
 		return err
 	} else if ended {
 		return refused("turn_ended", "the turn of this session ended ("+reason+"); nothing can be uploaded for it", nil)
 	}
-	settings, err := store.RoomSettingsFor(ctx, tx, roomID)
-	if err != nil {
-		return err
-	}
-	if !settings.AgentsMaySendFiles {
+	room := snap.Room(roomID)
+	if !room.AgentsMaySendFiles {
 		return refused("files_not_allowed", "this room does not accept files from agents (agents_may_send_files)", nil)
 	}
-	if settings.AnonymizeNames {
+	if room.AnonymizeNames {
 		if found := anonymize.Disclosed(in.Name); len(found) > 0 {
 			return refused(anonymize.Refusal, "name: "+anonymize.DisclosureMessage(found), nil)
 		}
@@ -207,8 +210,8 @@ func (f *Files) checkUpload(ctx context.Context, tx pgx.Tx, c contract.Caller, r
 	if in.Size < 0 {
 		return refused("invalid_request", "size: must not be negative", nil)
 	}
-	if in.Size > f.cfg.FileMaxBytes {
-		return refused("file_too_large", "size: larger than the limit of a file", map[string]any{"max_bytes": f.cfg.FileMaxBytes})
+	if in.Size > limits.FileMaxBytes {
+		return refused("file_too_large", "size: larger than the limit of a file", map[string]any{"max_bytes": limits.FileMaxBytes})
 	}
 	if _, err := store.DeleteExpiredUploads(ctx, tx, now); err != nil {
 		return err
@@ -220,7 +223,7 @@ func (f *Files) checkUpload(ctx context.Context, tx pgx.Tx, c contract.Caller, r
 	if pending.SessionCount >= maxPendingPerSession || pending.RoomCount >= maxPendingPerRoom {
 		return refused("rate_limited", "too many uploads wait to be sent; send them with chat_send or wait until they expire", nil)
 	}
-	if pending.SessionBytes+in.Size > int64(f.cfg.FilesPerSend)*f.cfg.FileMaxBytes {
+	if pending.SessionBytes+in.Size > int64(limits.FilesPerSend)*limits.FileMaxBytes {
 		return refused("room_file_bytes_limit", "size: the uploads of this session that wait to be sent are too large together", nil)
 	}
 	// The hour's budget counts what was sent and what waits (stored, or promised by an open address); a claim moves
@@ -229,7 +232,7 @@ func (f *Files) checkUpload(ctx context.Context, tx pgx.Tx, c contract.Caller, r
 	if err != nil {
 		return err
 	}
-	if used+pending.RoomBytes+in.Size > f.cfg.RoomFileBytesPerHour {
+	if used+pending.RoomBytes+in.Size > limits.RoomFileBytesPerHour {
 		return refused("room_file_bytes_limit", "room: the file bytes per hour to one room are used up", nil)
 	}
 	return nil
@@ -264,7 +267,13 @@ func (f *Files) put(w http.ResponseWriter, r *http.Request) {
 		notFound(w)
 		return
 	}
-	limit := f.cfg.FileMaxBytes
+	snap, err := f.src.Current(r.Context())
+	if err != nil {
+		f.log.Error("settings failed", slog.String("error_kind", errkind.Of(err)))
+		reply(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
+		return
+	}
+	limit := snap.Limits().Agent.FileMaxBytes
 	if r.ContentLength > limit {
 		w.Header().Set("Connection", "close")
 		reply(w, http.StatusRequestEntityTooLarge, map[string]any{"error": "file_too_large", "max_bytes": limit})
@@ -296,7 +305,7 @@ func (f *Files) put(w http.ResponseWriter, r *http.Request) {
 		reply(w, http.StatusBadRequest, map[string]any{"error": "size_mismatch", "declared": *u.Size})
 		return
 	}
-	prepared, err := media.PrepareOutbound(body, u.Name, f.limits)
+	prepared, err := media.PrepareOutbound(body, u.Name, media.LimitsFrom(snap.Limits()))
 	var rej *media.Refused
 	if errors.As(err, &rej) {
 		status := http.StatusUnprocessableEntity

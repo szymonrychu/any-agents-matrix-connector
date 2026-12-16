@@ -16,6 +16,8 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/roomops"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/kube"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -49,6 +51,37 @@ func openDB(ctx context.Context) (*pgxpool.Pool, error) {
 	return store.Open(ctx, url.Value())
 }
 
+// settingsWait is how long a command waits for the first read of the settings objects.
+const settingsWait = 30 * time.Second
+
+// openSettings opens the settings objects of the pod's namespace and waits until they are read.
+// The commands that use it read and write the settings of rooms only.
+func openSettings(ctx context.Context, db store.DB) (*kube.Store, error) {
+	svc, err := config.LoadService()
+	if err != nil {
+		return nil, err
+	}
+	rc, err := kube.RestConfig()
+	if err != nil {
+		return nil, fmt.Errorf("kubernetes: %w", err)
+	}
+	st, err := kube.Open(ctx, kube.Options{Config: rc, Namespace: svc.Namespace, Instance: svc.ConnectorName, Pool: db, Values: settings.DefaultValues()})
+	if err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(settingsWait)
+	for {
+		if _, err := st.Current(ctx); err == nil {
+			return st, nil
+		}
+		if time.Now().After(deadline) || ctx.Err() != nil {
+			st.Close()
+			return nil, fmt.Errorf("the settings objects cannot be read: %w", settings.ErrUnavailable)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
 // roomFlag adds the required --room flag.
 func roomFlag(cmd *cobra.Command, room *string) {
 	cmd.Flags().StringVar(room, "room", "", "the Matrix room id (required)")
@@ -74,7 +107,12 @@ func newRoomListCmd() *cobra.Command {
 				return err
 			}
 			defer db.Close()
-			rooms, err := roomops.List(cmd.Context(), db)
+			cfg, err := openSettings(cmd.Context(), db)
+			if err != nil {
+				return err
+			}
+			defer cfg.Close()
+			rooms, err := roomops.List(cmd.Context(), db, cfg)
 			if err != nil {
 				return err
 			}
@@ -110,7 +148,8 @@ func newRoomImportCmd() *cobra.Command {
 		Short: "Set the settings and notes of a room from the JSON on stdin, and its agent",
 		Long: `Read {"settings": {trigger, agent_aliases, anonymize_names, agents_may_initiate, agents_may_send_files},
 "notes": [{section, body, version}]} from stdin and store it in one transaction: the notes of the room are
-replaced by those of the file, and the agent of the room is --agent.`,
+replaced by those of the file, and the agent of the room is --agent. The settings are stored first and the
+notes after them, so a command that stops half way is run again.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if _, err := contract.ParseAgentRef(agent); err != nil {
@@ -130,7 +169,12 @@ replaced by those of the file, and the agent of the room is --agent.`,
 				return err
 			}
 			defer db.Close()
-			if err := roomops.Import(cmd.Context(), db, room, agent, t); err != nil {
+			cfg, err := openSettings(cmd.Context(), db)
+			if err != nil {
+				return err
+			}
+			defer cfg.Close()
+			if err := roomops.Import(cmd.Context(), db, cfg, room, agent, t); err != nil {
 				return inputError(err)
 			}
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "imported %d note sections into %s\n", len(t.Notes), room)
@@ -155,7 +199,12 @@ func newRoomExportCmd() *cobra.Command {
 				return err
 			}
 			defer db.Close()
-			t, err := roomops.Export(cmd.Context(), db, room)
+			cfg, err := openSettings(cmd.Context(), db)
+			if err != nil {
+				return err
+			}
+			defer cfg.Close()
+			t, err := roomops.Export(cmd.Context(), db, cfg, room)
 			if err != nil {
 				return inputError(err)
 			}
@@ -173,10 +222,11 @@ func newRoomTakeOverCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "take-over --room <id> --after-event <event id>",
 		Short: "Allow a room, end its pause and answer every message after the given one",
-		Long: `In one transaction: add an allow rule for the room, end its pause, and decide again by the normal
-rules each unanswered message that came after --after-event (the last message the old connector
+		Long: `Add an allow rule for the room, end its pause, and then decide again, in one transaction, by the
+normal rules each unanswered message that came after --after-event (the last message the old connector
 accepted), with no limit of waiting messages. An event id that is no message of the room changes
-nothing and exits with 2. Needs the settings of serve, for the rules of the room.`,
+nothing and exits with 2. A command that stops half way is run again. Needs the settings of serve,
+for the rules of the room.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := config.Load()
@@ -188,7 +238,12 @@ nothing and exits with 2. Needs the settings of serve, for the rules of the room
 				return err
 			}
 			defer db.Close()
-			res, err := roomops.TakeOver(cmd.Context(), db, cfg.Policy, room, after)
+			st, err := openSettings(cmd.Context(), db)
+			if err != nil {
+				return err
+			}
+			defer st.Close()
+			res, err := roomops.TakeOver(cmd.Context(), db, st, cfg.Policy.Identity, room, after)
 			if err != nil {
 				return inputError(err)
 			}
@@ -221,7 +276,12 @@ and event id of each message the pause left without an answer; the text only wit
 				return err
 			}
 			defer db.Close()
-			res, err := roomops.Pause(cmd.Context(), db, room)
+			cfg, err := openSettings(cmd.Context(), db)
+			if err != nil {
+				return err
+			}
+			defer cfg.Close()
+			res, err := roomops.Pause(cmd.Context(), db, cfg, room)
 			if err != nil {
 				return inputError(err)
 			}

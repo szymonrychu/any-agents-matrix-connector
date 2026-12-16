@@ -19,6 +19,7 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -42,7 +43,8 @@ var crawlTypes = []string{"m.room.message", "m.sticker", "m.room.redaction"}
 type Crawler struct {
 	p       *pgxpool.Pool
 	m       contract.Matrix
-	cfg     config.History
+	id      config.Identity
+	src     settings.Source
 	now     func() time.Time
 	log     *slog.Logger
 	skipped atomic.Int64
@@ -51,8 +53,8 @@ type Crawler struct {
 }
 
 // NewCrawler returns a crawler; CrawlMaxEvents 0 turns it off.
-func NewCrawler(p *pgxpool.Pool, m contract.Matrix, cfg config.History) *Crawler {
-	return &Crawler{p: p, m: m, cfg: cfg, now: time.Now, log: slog.Default(), dbFailures: map[int64]int{}}
+func NewCrawler(p *pgxpool.Pool, m contract.Matrix, id config.Identity, src settings.Source) *Crawler {
+	return &Crawler{p: p, m: m, id: id, src: src, now: time.Now, log: slog.Default(), dbFailures: map[int64]int{}}
 }
 
 // Skipped counts the events that Postgres refused for their own data.
@@ -80,7 +82,11 @@ func (c *Crawler) Run(ctx context.Context) error {
 // tick moves the oldest crawl that may run by one page. Only ErrMatrixAuth and the end of ctx are
 // errors: every other failure ends or defers that one crawl and leaves the others alone.
 func (c *Crawler) tick(ctx context.Context) error {
-	if c.cfg.CrawlMaxEvents <= 0 {
+	snap, err := c.src.Current(ctx) // the one snapshot of this step
+	if err != nil {
+		return c.dbFailure(ctx, err)
+	}
+	if snap.Limits().History.CrawlMaxEvents <= 0 {
 		return nil
 	}
 	if _, err := store.EnqueueBoundCrawls(ctx, c.p); err != nil {
@@ -93,7 +99,7 @@ func (c *Crawler) tick(ctx context.Context) error {
 	if crawl == nil {
 		return nil
 	}
-	reason, err := c.advance(ctx, crawl)
+	reason, err := c.advance(ctx, snap, crawl)
 	return c.settle(ctx, crawl, reason, err)
 }
 
@@ -199,7 +205,8 @@ func (c *Crawler) startToken(ctx context.Context, roomID string) (token string, 
 }
 
 // advance reads and stores one page. A reason says the crawl is over.
-func (c *Crawler) advance(ctx context.Context, crawl *store.HistoryCrawl) (string, error) {
+func (c *Crawler) advance(ctx context.Context, snap *settings.Snapshot, crawl *store.HistoryCrawl) (string, error) {
+	crawlMax := snap.Limits().History.CrawlMaxEvents
 	token := ""
 	if crawl.Token != nil {
 		token = *crawl.Token
@@ -219,7 +226,7 @@ func (c *Crawler) advance(ctx context.Context, crawl *store.HistoryCrawl) (strin
 	if err != nil {
 		return "", err
 	}
-	limit := min(pageMax, c.cfg.CrawlMaxEvents-crawl.Events)
+	limit := min(pageMax, crawlMax-crawl.Events)
 	if limit <= 0 {
 		return reasonCap, nil
 	}
@@ -227,11 +234,17 @@ func (c *Crawler) advance(ctx context.Context, crawl *store.HistoryCrawl) (strin
 	if err != nil {
 		return "", err
 	}
+	// The rules and the room settings that judge the page are those of the moment it is stored, not
+	// of the moment the fetch began; the cap above was decided before the call.
+	stored, err := db(c.src.Current(ctx))
+	if err != nil {
+		return "", err
+	}
 	raws := slices.Clone(page.Events)
 	slices.Reverse(raws) // oldest first
 	inserted := 0
 	err = dberr(store.InTx(ctx, c.p, func(tx pgx.Tx) error {
-		n, err := c.intake(ctx, tx, room, raws)
+		n, err := c.intake(ctx, tx, stored, room, raws)
 		if err != nil {
 			return err
 		}
@@ -248,7 +261,7 @@ func (c *Crawler) advance(ctx context.Context, crawl *store.HistoryCrawl) (strin
 	switch {
 	case page.End == "":
 		return reasonComplete, nil
-	case crawl.Events >= c.cfg.CrawlMaxEvents:
+	case crawl.Events >= crawlMax:
 		return reasonCap, nil
 	}
 	return "", nil
@@ -274,22 +287,16 @@ func refused(err error) (string, bool) {
 
 // intake stores the events, oldest first, each in a savepoint: data that Postgres refuses is
 // logged by id and SQLSTATE, counted and skipped, and the rest of the page is still stored.
-func (c *Crawler) intake(ctx context.Context, tx pgx.Tx, room store.Room, raws []json.RawMessage) (int, error) {
-	rules, err := c.rules(ctx, tx)
-	if err != nil {
-		return 0, err
-	}
-	settings, err := store.RoomSettingsFor(ctx, tx, room.RoomID)
-	if err != nil {
-		return 0, err
-	}
+func (c *Crawler) intake(ctx context.Context, tx pgx.Tx, snap *settings.Snapshot, room store.Room, raws []json.RawMessage) (int, error) {
+	rules := policy.RulesOf(snap)
+	anonymized := snap.Room(room.RoomID).AnonymizeNames
 	inserted := 0
 	for _, raw := range raws {
 		sp, err := tx.Begin(ctx)
 		if err != nil {
 			return inserted, err
 		}
-		n, id, err := c.event(ctx, sp, room, settings.AnonymizeNames, rules, raw)
+		n, id, err := c.event(ctx, sp, snap, room, anonymized, rules, raw)
 		if err != nil {
 			_ = sp.Rollback(ctx)
 			code, ok := refused(err)
@@ -308,20 +315,9 @@ func (c *Crawler) intake(ctx context.Context, tx pgx.Tx, room store.Room, raws [
 	return inserted, nil
 }
 
-func (c *Crawler) rules(ctx context.Context, db store.DB) ([]policy.Rule, error) {
-	rows, err := store.Rules(ctx, db)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]policy.Rule, len(rows))
-	for n, r := range rows {
-		out[n] = policy.Rule{ID: r.ID, List: r.List, Kind: r.Kind, Value: r.Value}
-	}
-	return out, nil
-}
-
 // event stores one event and returns how many rows are new and the event's id for the log.
-func (c *Crawler) event(ctx context.Context, tx pgx.Tx, room store.Room, anonymized bool, rules []policy.Rule, raw json.RawMessage) (int, string, error) {
+func (c *Crawler) event(ctx context.Context, tx pgx.Tx, snap *settings.Snapshot, room store.Room, anonymized bool, rules []policy.Rule, raw json.RawMessage) (int, string, error) {
+	maxChars := snap.Limits().Turns.MaxInboundChars
 	if red, ok := matrix.ParseRedaction(raw); ok {
 		_, err := store.ApplyRedaction(ctx, tx, room.RoomID, red.Target)
 		return 0, red.EventID, err
@@ -334,7 +330,7 @@ func (c *Crawler) event(ctx context.Context, tx pgx.Tx, room store.Room, anonymi
 		if at.IsZero() {
 			at = c.now()
 		}
-		_, err := store.ApplyEdit(ctx, tx, room.RoomID, edit.Target, edit.Sender, truncate(edit.Body, c.cfg.MaxInboundChars), at)
+		_, err := store.ApplyEdit(ctx, tx, room.RoomID, edit.Target, edit.Sender, truncate(edit.Body, maxChars), at)
 		return 0, edit.EventID, err
 	}
 	m, perr := matrix.ParseMessage(raw)
@@ -357,14 +353,14 @@ func (c *Crawler) event(ctx context.Context, tx pgx.Tx, room store.Room, anonymi
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return 0, m.EventID, err
 		}
-		d := policy.Evaluate(subject(room, m.Sender, name, c.cfg.FacebookID(m.Sender)), rules, c.cfg.DefaultPolicy)
+		d := policy.Evaluate(subject(room, m.Sender, name, c.id.FacebookID(m.Sender)), rules, snap.Connector().DefaultPolicy)
 		if !d.Allowed {
 			reason = d.Reason
 		}
 	}
 	keep := reason == store.ReasonHistory || policy.StoresBody(reason)
 	if keep {
-		m.Body = truncate(m.Body, c.cfg.MaxInboundChars)
+		m.Body = truncate(m.Body, maxChars)
 		if anonymized && m.Media != nil {
 			media := *m.Media
 			media.Name = ""
@@ -376,7 +372,7 @@ func (c *Crawler) event(ctx context.Context, tx pgx.Tx, room store.Room, anonymi
 		return 0, m.EventID, err
 	}
 	if body, at, ok := matrix.BundledEdit(raw); ok && keep {
-		if _, err := store.ApplyEdit(ctx, tx, room.RoomID, m.EventID, m.Sender, truncate(body, c.cfg.MaxInboundChars), at); err != nil {
+		if _, err := store.ApplyEdit(ctx, tx, room.RoomID, m.EventID, m.Sender, truncate(body, maxChars), at); err != nil {
 			return 1, m.EventID, err
 		}
 	}
@@ -385,7 +381,7 @@ func (c *Crawler) event(ctx context.Context, tx pgx.Tx, room store.Room, anonymi
 
 // skipSender tells the senders whose messages are not history: the bot, its other accounts and the bridge's.
 func (c *Crawler) skipSender(sender string) bool {
-	return slices.Contains(c.cfg.SelfIDs(), sender) || slices.Contains(c.cfg.BridgeBots, sender)
+	return slices.Contains(c.id.SelfIDs(), sender) || slices.Contains(c.id.BridgeBots, sender)
 }
 
 func subject(room store.Room, sender, name, facebookID string) policy.Subject {

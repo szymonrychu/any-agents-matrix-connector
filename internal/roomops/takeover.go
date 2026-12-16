@@ -15,6 +15,7 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
+	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
@@ -31,34 +32,42 @@ type TakeOverResult struct {
 
 // TakeOver allows the room, ends its pause and decides again, by the normal rules, every message
 // that arrived after the marker and was not answered. The limit of waiting messages per room
-// does not apply: the gap of a switch is answered whole. It is one transaction: an unknown
-// marker changes nothing.
-func TakeOver(ctx context.Context, p *pgxpool.Pool, cfg config.Policy, roomID, afterEvent string) (TakeOverResult, error) {
-	cfg.MaxQueuedPerRoom = math.MaxInt32
-	intake := policy.NewIntake(cfg)
+// does not apply: the gap of a switch is answered whole. An unknown marker changes nothing: the
+// marker and the room are checked before anything is written.
+//
+// The settings come first (the allow rule, then the end of the pause), and the messages are
+// decided again in one transaction afterwards. A crash in between leaves a room that answers what
+// comes next, and running the command again decides the messages that are still waiting.
+func TakeOver(ctx context.Context, p *pgxpool.Pool, st settings.Store, id config.Identity, roomID, afterEvent string) (TakeOverResult, error) {
+	intake := policy.NewIntake(id)
 	var res TakeOverResult
-	err := store.InTx(ctx, p, func(tx pgx.Tx) error {
-		var markerID int64
-		var markerAt time.Time
-		err := tx.QueryRow(ctx, "SELECT id, COALESCE(origin_ts, received_at) FROM inbound WHERE event_id = $1 AND room_id = $2",
-			afterEvent, roomID).Scan(&markerID, &markerAt)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("%s: %w %s", afterEvent, ErrUnknownMarker, roomID)
-		}
-		if err != nil {
-			return fmt.Errorf("take-over: %w", err)
-		}
-		room, err := roomOf(ctx, tx, roomID)
-		if err != nil {
-			return err
-		}
-		if _, err := store.AddRule(ctx, tx, store.AccessRule{List: "allow", Kind: "room", Value: roomID}); err != nil && !errors.Is(err, store.ErrRuleExists) {
-			return fmt.Errorf("take-over: allow rule: %w", err)
-		}
-		if _, err := store.SetRoomSettings(ctx, tx, roomID, store.RoomSettingsPatch{Paused: store.Put(false)}); err != nil {
-			return fmt.Errorf("take-over: %w", err)
-		}
-		if err := decideAgain(ctx, tx, intake, room, markerAt, markerID); err != nil {
+	var markerID int64
+	var markerAt time.Time
+	err := p.QueryRow(ctx, "SELECT id, COALESCE(origin_ts, received_at) FROM inbound WHERE event_id = $1 AND room_id = $2",
+		afterEvent, roomID).Scan(&markerID, &markerAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return res, fmt.Errorf("%s: %w %s", afterEvent, ErrUnknownMarker, roomID)
+	}
+	if err != nil {
+		return res, fmt.Errorf("take-over: %w", err)
+	}
+	room, err := roomOf(ctx, p, roomID)
+	if err != nil {
+		return res, err
+	}
+	if _, err := st.AddRule(ctx, store.AccessRule{List: "allow", Kind: "room", Value: roomID}); err != nil && !errors.Is(err, settings.ErrRuleExists) {
+		return res, fmt.Errorf("take-over: allow rule: %w", err)
+	}
+	if err := st.PatchRoom(ctx, roomID, store.RoomSettingsPatch{Paused: store.Put(false)}, nil); err != nil {
+		return res, fmt.Errorf("take-over: %w", err)
+	}
+	snap, err := st.Current(ctx)
+	if err != nil {
+		return res, fmt.Errorf("take-over: %w", err)
+	}
+	snap = snap.WithLimits(func(l *settings.Limits) { l.Turns.MaxQueuedPerRoom = math.MaxInt32 })
+	err = store.InTx(ctx, p, func(tx pgx.Tx) error {
+		if err := decideAgain(ctx, tx, intake, snap, room, markerAt, markerID); err != nil {
 			return err
 		}
 		return tx.QueryRow(ctx, `SELECT count(*) FROM inbound WHERE room_id = $1 AND status = 'new'
@@ -69,7 +78,7 @@ func TakeOver(ctx context.Context, p *pgxpool.Pool, cfg config.Policy, roomID, a
 
 // decideAgain judges each unanswered message of the sync after the marker, oldest first. A
 // message whose new reason withholds its text loses its text and its raw event together.
-func decideAgain(ctx context.Context, tx pgx.Tx, intake *policy.Intake, room store.Room, markerAt time.Time, markerID int64) error {
+func decideAgain(ctx context.Context, tx pgx.Tx, intake *policy.Intake, snap *settings.Snapshot, room store.Room, markerAt time.Time, markerID int64) error {
 	rows, err := tx.Query(ctx, `SELECT id, event_id, COALESCE(body, ''), raw FROM inbound
 		WHERE room_id = $1 AND source = 'sync' AND status = 'ignored' AND raw IS NOT NULL
 		AND (COALESCE(origin_ts, received_at), id) > ($2, $3)
@@ -96,7 +105,7 @@ func decideAgain(ctx context.Context, tx pgx.Tx, intake *policy.Intake, room sto
 			continue // stored before a change of the parser; it stays as it is
 		}
 		m.EventID, m.RoomID, m.Body = r.event, room.RoomID, r.body
-		v, err := intake.Decide(ctx, tx, room, m)
+		v, err := intake.Decide(ctx, tx, snap, room, m)
 		if err != nil {
 			return fmt.Errorf("take-over: decide %s: %w", r.event, err)
 		}
