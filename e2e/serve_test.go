@@ -12,9 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/app"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
 // holdLock takes the lock of the working process on a connection of its own.
@@ -206,21 +203,5 @@ func TestServe_BridgeWhoamiFailureStillStarts(t *testing.T) {
 	waitFor(t, "the warning", func() bool { return strings.Contains(p.out.String(), "management room is not auto-joined") })
 	if strings.Contains(p.out.String(), r.hs.Token) {
 		t.Error("the log holds the token")
-	}
-}
-
-// Rules in the old tables and no mark of the move: serve answers nothing and ends as a wrong setting.
-func TestServe_ConfigurationNotMovedDoesNotStart(t *testing.T) {
-	r := newRig(t)
-	old := settingstest.Tables(t, r.pool, settings.DefaultValues())
-	if _, err := old.AddRule(t.Context(), store.AccessRule{List: "allow", Kind: "room", Value: "!old:example.com"}); err != nil {
-		t.Fatal(err)
-	}
-	p := r.serve(nil)
-	if code := p.exited(); code != 78 {
-		t.Errorf("exit code = %d, want 78:\n%s", code, p.out.String())
-	}
-	if n := r.syncCalls(); n != 0 {
-		t.Errorf("%d /sync calls, want 0", n)
 	}
 }

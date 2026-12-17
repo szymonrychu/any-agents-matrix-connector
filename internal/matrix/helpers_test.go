@@ -16,7 +16,6 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 )
@@ -122,7 +121,7 @@ type rig struct {
 	t   *testing.T
 	f   *fakesynapse.Server
 	db  *pgxpool.Pool
-	cfg *settings.Tables
+	cfg *settings.Memory
 	in  *fakeIntake
 	met *metrics
 	w   contract.Wake
@@ -148,7 +147,7 @@ func newRig(t *testing.T, allow ...string) *rig {
 	db := storetest.New(t)
 	values := settings.DefaultValues()
 	values.Limits.Turns.MaxInboundChars = 100
-	r := &rig{t: t, f: f, db: db, cfg: settingstest.Tables(t, db, values), in: newIntake(allow...), met: &metrics{}, w: contract.NewWake()}
+	r := &rig{t: t, f: f, db: db, cfg: settings.NewMemory(values), in: newIntake(allow...), met: &metrics{}, w: contract.NewWake()}
 	c := newClient(t, f)
 	r.s = NewSyncer(c, db, r.cfg, r.in, r.w, r.met)
 	lb := &lockedBuilder{}

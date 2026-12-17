@@ -3,8 +3,7 @@
 # a hardened single replica with the three ports, probes on the metrics port and a config checksum; no Secret,
 # Ingress or PersistentVolumeClaim; unknown values and settings, the fixed addresses and missing required settings
 # fail. Rights: one Role (three kinds, their status, events) and a RoleBinding, no ClusterRole, own ServiceAccount
-# with a projected token. connector.spec is the MatrixConnector object, as given. Init containers migrate and
-# config migrate. The settings that moved to connector.spec are refused with the new field. api.enabled opens 8082.
+# with a projected token. connector.spec is the MatrixConnector object, as given. Init container migrate. The settings that moved to connector.spec are refused with the new field. api.enabled opens 8082.
 # Network policies are off and, when on, need the lists that keep everything else alive. release.yml publishes both
 # charts with one version. The CRD chart is linted and rendered: three kept CustomResourceDefinitions, nothing else.
 # Needs helm only (no cluster). The server-side apply and the rights run against envtest in internal/chartrbac.
@@ -167,28 +166,13 @@ grep -Eq '^automountServiceAccountToken: false$' <<<"$(render -s templates/servi
 has '^ *expirationSeconds: 3600$' 'projected token with a limited life'
 has '^ *name: kube-root-ca.crt$' 'projected CA'
 lacks '^ *tokenRequest' 'tokenRequest'
-# Both init containers and the service know their object and namespace and mount the token (the first one needs no API server).
+# The service knows its object and namespace and mounts the token.
 vol=$(section "$deploy" 6 'volumes:')
 grep -Eq '^ *- name: kube-api-access$' <<<"$vol" || bad "volume kube-api-access"
-for c in main cm; do
-  blk=$main
-  [ "$c" = cm ] && blk=$(section "$deploy" 8 '- name: config-migrate')
-  [ -n "$blk" ] || bad "container $c not found"
-  grep -Eq '^ *- name: CONNECTOR_NAME$' <<<"$blk" && grep -Eq '^ *value: "rel"$' <<<"$blk" || bad "$c: CONNECTOR_NAME must be the release name"
-  grep -Eq '^ *fieldPath: metadata.namespace$' <<<"$blk" || bad "$c: POD_NAMESPACE from the downward API"
-  grep -Eq '^ *mountPath: /var/run/secrets/kubernetes.io/serviceaccount$' <<<"$blk" || bad "$c: mounts the projected token"
-done
-# Init containers: migrate, then config migrate with the same settings, image and hardening.
-cm=$(section "$deploy" 8 '- name: config-migrate')
-grep -Eq '^ *args: \[config, migrate\]$' <<<"$cm" || bad "init container config-migrate runs config migrate"
-order=$(grep -E '^        - name: (migrate|config-migrate)$' <<<"$deploy" | tr -d ' \n')
-[ "$order" = "-name:migrate-name:config-migrate" ] || bad "init order must be migrate, then config-migrate ($order)"
-[ "$(grep -E '^ *image: ' <<<"$cm")" = "$(grep -E '^ *image: ' <<<"$init")" ] || bad "init containers use different images"
-grep -Eq '^ *- name: DATABASE_URL$' <<<"$cm" || bad "config-migrate needs the DATABASE_URL"
-sc=$(section "$cm" 10 'securityContext:')
-for want in 'runAsNonRoot: true' 'readOnlyRootFilesystem: true' 'allowPrivilegeEscalation: false' 'type: RuntimeDefault'; do
-  grep -Eq "^ *${want}$" <<<"$sc" || bad "config-migrate securityContext lacks $want"
-done
+grep -Eq '^ *- name: CONNECTOR_NAME$' <<<"$main" && grep -Eq '^ *value: "rel"$' <<<"$main" || bad "CONNECTOR_NAME must be the release name"
+grep -Eq '^ *fieldPath: metadata.namespace$' <<<"$main" || bad "POD_NAMESPACE from the downward API"
+grep -Eq '^ *mountPath: /var/run/secrets/kubernetes.io/serviceaccount$' <<<"$main" || bad "mounts the projected token"
+[ "$(grep -cE '^        - name: ' <<<"$(sed -n '/initContainers:/,/containers:/p' <<<"$deploy")")" = 1 ] || bad "migrate must be the only init container"
 
 # connector.spec becomes the MatrixConnector object, named like the release, always rendered.
 mc=$(render -s templates/matrixconnector.yaml)

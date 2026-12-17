@@ -13,7 +13,6 @@ import (
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 )
@@ -21,13 +20,13 @@ import (
 type toolRig struct {
 	t    *testing.T
 	db   *pgxpool.Pool
-	sets *settings.Tables
+	sets *settings.Memory
 }
 
 func newToolRig(t *testing.T) *toolRig {
 	t.Helper()
 	db := storetest.New(t)
-	r := &toolRig{t: t, db: db, sets: settingstest.Tables(t, db, testValues())}
+	r := &toolRig{t: t, db: db, sets: settings.NewMemory(testValues())}
 	for _, room := range []string{dm, otherDM} {
 		exec(t, r.db, "INSERT INTO rooms (room_id, kind, membership) VALUES ($1, 'dm', 'join')", room)
 	}

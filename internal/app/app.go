@@ -43,7 +43,6 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/roomreq"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/configmove"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/kube"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/status"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
@@ -132,12 +131,6 @@ func start(ctx context.Context, cfg config.Config, g *group, m *metrics.Metrics,
 	}
 	g.onEnd(func() { _ = lock.Close(context.Background()) })
 	g.loop(ctx, "lock", func(ctx context.Context) error { return watchLock(ctx, lock) })
-	if err := configmove.CheckMoved(ctx, url); err != nil {
-		if errors.Is(err, configmove.ErrNotMoved) {
-			return &config.Error{Problems: map[string]string{"database": err.Error()}}
-		}
-		return fmt.Errorf("move check: %w", err)
-	}
 
 	// Nothing is answered without a snapshot: there is no fallback and no default that lets people in.
 	first := make(chan struct{})

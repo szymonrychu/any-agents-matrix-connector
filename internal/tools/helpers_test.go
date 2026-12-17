@@ -18,7 +18,6 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/tools"
@@ -121,7 +120,7 @@ type world struct {
 	files  *fakeFiles
 	wake   contract.Wake
 	cfg    config.Tools
-	sets   *settings.Tables
+	sets   *settings.Memory
 	srv    *httptest.Server
 	agents map[string]contract.Caller
 }
@@ -156,7 +155,7 @@ func newWorldWith(t *testing.T, cfg config.Tools, mutate ...func(*settings.Value
 		t: t, pool: pool, auth: &fakeAuth{callers: map[string]contract.Caller{}},
 		policy: &fakePolicy{db: pool, deny: map[string]bool{}},
 		files:  &fakeFiles{uploads: map[uuid.UUID]store.SendFile{}, owner: map[uuid.UUID]uuid.UUID{}},
-		wake:   contract.NewWake(), cfg: cfg, sets: settingstest.Tables(t, pool, values), agents: map[string]contract.Caller{},
+		wake:   contract.NewWake(), cfg: cfg, sets: settings.NewMemory(values), agents: map[string]contract.Caller{},
 	}
 	chat := tools.NewChat(pool, cfg, w.sets, w.policy, w.files, w.wake)
 	w.srv = httptest.NewServer(tools.NewServer(w.auth, chat))

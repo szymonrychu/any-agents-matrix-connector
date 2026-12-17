@@ -23,7 +23,6 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/tools"
@@ -131,7 +130,7 @@ type crawlRig struct {
 	clock *clock
 	logs  *logbuf
 	id    config.Identity
-	sets  *settings.Tables
+	sets  *settings.Memory
 }
 
 func newCrawlRig(t *testing.T, edit ...func(*settings.Values)) *crawlRig {
@@ -149,7 +148,7 @@ func newCrawlRig(t *testing.T, edit ...func(*settings.Values)) *crawlRig {
 	cl.SetBackoff(time.Millisecond)
 	r := &crawlRig{t: t, db: storetest.New(t), hs: hs, mx: &failing{Matrix: cl}, clock: &clock{at: t0}, logs: &logbuf{}, id: id}
 	exec(t, r.db, "UPDATE sync_state SET next_batch = $1", "s1000000") // the sync has run
-	r.sets = settingstest.Tables(t, r.db, values)
+	r.sets = settings.NewMemory(values)
 	r.c = NewCrawler(r.db, r.mx, id, r.sets)
 	r.c.now = r.clock.now
 	r.c.log = slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))

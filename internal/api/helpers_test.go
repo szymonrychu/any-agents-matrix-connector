@@ -24,7 +24,6 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent/fakekagent"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 )
@@ -132,7 +131,7 @@ func newWorld(t *testing.T, ownerRoom string) *world {
 	w.pool = storetest.New(t)
 	v := settings.DefaultValues()
 	v.OwnerRoom = ownerRoom
-	w.sets = settingstest.Tables(t, w.pool, v)
+	w.sets = settings.NewMemory(v)
 	w.fk = fakekagent.New(t)
 	kc, err := kagent.New(config.Kagent{URL: w.fk.URL, OwnerIssuer: "https://sso.example.com/realms/test", OwnerSubject: "owner-1", SendTimeout: 90 * time.Second})
 	if err != nil {

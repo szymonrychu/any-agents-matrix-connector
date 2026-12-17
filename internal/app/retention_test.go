@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 )
@@ -107,7 +106,7 @@ func TestRetention(t *testing.T) {
 	releasedNew := bind("!c:example.com", &s3, 3, &now)
 	bind("!d:example.com", nil, 4, &old)
 
-	sets := settingstest.Tables(t, db, settings.DefaultValues())
+	sets := settings.NewMemory(settings.DefaultValues())
 	if _, err := sets.AddRule(ctx, store.AccessRule{List: "allow", Kind: "room", Value: "!r:example.com"}); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +119,6 @@ func TestRetention(t *testing.T) {
 	if err := sets.PatchConnector(ctx, settings.ConnectorPatch{DefaultAgent: store.Put("kagent/chat")}); err != nil {
 		t.Fatal(err)
 	}
-	settingstest.Backdate(t, db, old) // a clean-up by age must keep what is configured, however old
 
 	if _, err := prune(ctx, db, cutoff); err != nil {
 		t.Fatal(err)
