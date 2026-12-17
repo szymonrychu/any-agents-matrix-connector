@@ -22,7 +22,7 @@ func newServeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			setupLogging(cfg.LogLevel)
+			logLevel.Set(cfg.LogLevel)
 			if names := config.RemovedSet(); len(names) > 0 {
 				slog.Warn("settings that the MatrixConnector object replaced are still set and have no effect", slog.Any("names", names))
 			}

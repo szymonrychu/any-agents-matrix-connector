@@ -9,10 +9,11 @@ import (
 	ctrllog "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
-func setupLogging(level slog.Level) {
-	h := slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: level})
+var logLevel slog.LevelVar
+
+func setupLogging() {
+	h := slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: &logLevel})
 	slog.SetDefault(slog.New(h))
-	l := logr.FromSlogHandler(h)
-	ctrllog.SetLogger(l)
+	ctrllog.SetLogger(logr.FromSlogHandler(h))
 	klog.SetSlogLogger(slog.New(h))
 }

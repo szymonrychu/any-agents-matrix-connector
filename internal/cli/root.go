@@ -4,7 +4,6 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 
 	"github.com/spf13/cobra"
 
@@ -32,7 +31,7 @@ func Root() *cobra.Command {
 		Short:            "Connect Matrix rooms to kagent agents",
 		SilenceUsage:     true,
 		SilenceErrors:    true,
-		PersistentPreRun: func(*cobra.Command, []string) { setupLogging(slog.LevelInfo) },
+		PersistentPreRun: func(*cobra.Command, []string) { setupLogging() },
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
 				_, _ = fmt.Fprint(cmd.ErrOrStderr(), cmd.UsageString())
