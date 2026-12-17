@@ -10,7 +10,7 @@ Commands for the operator. Placeholders:
 | `<event>` | Matrix event id, `$abc` |
 | `<agent>` | kagent agent, `namespace/name` |
 | `<release>` | helm release of the connector; it is also the name of the `MatrixConnector` object (`CONNECTOR_NAME`) |
-| `<old-rev>` | helm revision of the old version (`helm -n <ns> history <release>`) |
+| `<rev-of-0.2.0>`, `<rev-of-0.1.2>` | helm revision of that version (`helm -n <ns> history <release>`) |
 
 The room commands run in the pod, which has every setting of `serve`:
 
@@ -198,16 +198,37 @@ init container for the move.
 
 ## The way back after 0.3.0
 
-The migration has no way down: the four tables are gone, and `helm rollback` alone does not bring them back.
-The way back is the backup:
+Migration 0006 has no way down. The four tables are gone, and the backup is the only copy of them.
+
+**To 0.2.0: `helm rollback` only, no restore, nothing lost.** 0.2.0 reads its settings from the cluster
+objects and never queries the four tables outside the move. Checked with the v0.2.0 code: its `migrate`
+accepts a database at schema 6 and changes nothing, its start check skips missing tables, `config migrate`
+ends at once on the mark, and its end-to-end tests pass on such a database.
+
+    helm -n <ns> rollback <release> <rev-of-0.2.0> --wait --timeout 5m
+
+**To 0.1.2: only with the backup.** 0.1.2 reads the four tables, so they must come back. Use the dump made
+before 0.3.0: it holds the tables as they were at the move to 0.2.0. Every change of a rule, a room, the
+default agent or an agent right since then exists only in the objects (0.2.0 and 0.3.0 write nowhere else),
+so 0.1.2 starts without it, and it knows nothing of the objects or of the fields that only they hold (time
+limits, `description`). Write down the objects first (`kc config export > connector-objects.yaml`) and apply
+the changes by hand afterwards. 0.1.2 accepts a database whose migrations it does not know (proven for
+schema 4; schema 5 and 6 rows were not tried with the 0.1.2 binary).
 
 1. Stop the connector: `kubectl -n <ns> scale deploy/<deploy> --replicas=0`, and wait until the pod is gone.
-2. Restore the backup into the database (drop and recreate the database, or restore into a new one and point
-   `databaseUrl` at it): `pg_restore -d "$DATABASE_URL" --clean --if-exists --no-owner kmc-before-0.3.0.dump`.
-3. Install the old version: `helm -n <ns> rollback <release> <old-rev> --wait --timeout 5m`.
+2. Restore: `pg_restore -d "$DATABASE_URL" --clean --if-exists --no-owner kmc-before-0.3.0.dump`.
+3. `helm -n <ns> rollback <release> <rev-of-0.1.2> --wait --timeout 5m`.
 
-What is lost is everything written since the backup: messages, queues, notes, requests and bindings. The sync
-position goes back too, so the old version fetches the messages of that time again.
+**Every restore loses what was written after the backup** (messages, queues, notes, requests, bindings) and
+sets the sync position back. The connector then fetches the messages of that time again, and because their
+event ids are kept only in the database (`inbound.event_id`), the ones that were already answered are new to
+it and may be answered a second time. To avoid that, pause every room before the restored database is used:
+for 0.2.0 set `spec.paused: true` on every `MatrixRoom` (the objects are not in the dump, so the pause
+survives), start, wait until the sync has caught up (`kmc_sync_last_success_timestamp_seconds` moves, the
+page shows the old messages as paused), then set `paused: false`. Do not use `room take-over` for that: it
+decides the kept messages again. For 0.1.2 the pause is the column `paused` of `room_settings`
+(`UPDATE room_settings SET paused = true` after the restore, before the scale-up); a room without a row there
+is not covered, and this path was not tried.
 
 Pods and Jobs that you run by hand from the image need `runAsUser: 65532` and `runAsGroup: 65532`: the image's
 user is the name `nonroot`, which Kubernetes cannot check against `runAsNonRoot` without a number. A private
