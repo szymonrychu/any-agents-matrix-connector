@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.3.0
+
+### Removed
+
+- Migration 0006 drops the tables `access_rules`, `room_settings`, `settings` and `agent_permissions`. It stops with "install 0.2.0 first" and drops nothing when one of them holds settings (a `settings` row with no default agent and no preamble counts as empty) and the mark in `config_migration` is missing, so whoever comes from 0.1.2 installs 0.2.0 first. `access_rule_ids` and `config_migration` stay. There is no way down: the way back is the `pg_dump -Fc` backup taken before the upgrade (runbook).
+- The commands `config migrate` and `config export-to-database`, the check at the start of `serve` for configuration that was not moved, the init container `config-migrate` of the chart, `internal/settings/configmove` and the tables store of `internal/settings`. `config export` stays.
+
+### Changed
+
+- Runbook: the sections on the dry run, the move, the compare and the way back to 0.1.2 are replaced by the upgrade path (through 0.2.0, backup checked by a restore) and the way back after 0.3.0; Jobs run by hand need `runAsUser` and `runAsGroup` 65532.
+
 ## v0.2.0
 
 ### Added

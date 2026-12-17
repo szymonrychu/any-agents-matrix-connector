@@ -10,9 +10,7 @@ Commands for the operator. Placeholders:
 | `<event>` | Matrix event id, `$abc` |
 | `<agent>` | kagent agent, `namespace/name` |
 | `<release>` | helm release of the connector; it is also the name of the `MatrixConnector` object (`CONNECTOR_NAME`) |
-| `<cm>` | ConfigMap of the release (`kubectl -n <ns> get cm`), with the plain settings |
-| `<image>` | the image of the version in question, `ghcr.io/szymonrychu/kagent-matrix-connector:<version>` |
-| `<old-rev>` | helm revision of 0.1.2 (`helm -n <ns> history <release>`) |
+| `<old-rev>` | helm revision of the old version (`helm -n <ns> history <release>`) |
 
 The room commands run in the pod, which has every setting of `serve`:
 
@@ -144,11 +142,11 @@ and a chart cannot create a kind and an object of it in one install. The CRDs ca
 `helm.sh/resource-policy: keep`, so removing the CRD release leaves them in the cluster.
 
     helm upgrade --install kagent-matrix-connector-crds oci://ghcr.io/szymonrychu/charts/kagent-matrix-connector-crds \
-      --version 0.2.0 -n <ns>
+      --version 0.3.0 -n <ns>
     kubectl get crd matrixconnectors.matrix.szymonrychu.github.io matrixrooms.matrix.szymonrychu.github.io \
       matrixaccessrules.matrix.szymonrychu.github.io
     helm upgrade --install <release> oci://ghcr.io/szymonrychu/charts/kagent-matrix-connector \
-      --version 0.2.0 -n <ns> -f values.yaml
+      --version 0.3.0 -n <ns> -f values.yaml
 
 A new CRD version comes with a new CRD chart version: upgrade it first, the same command. Never delete a CRD
 by hand: that deletes every object of its kind. Export first (see "Restore the objects").
@@ -177,187 +175,53 @@ Optional: `api.enabled: true` with `env.API_CALLERS` and `env.API_ALERT_LINK_PRE
 `networkPolicy.enabled: true` needs the two lists described in the README (egress and ingress), or the pod
 loses the database, the homeserver, kagent and DNS.
 
-## Dry run before the upgrade
+## Upgrade
 
-Runs `config migrate --dry-run` of the new image against the live database and the API server. It sends
-every object with `dryRun=All`, so the real validation runs, and writes nothing: no object, no database
-row. The running 0.1.2 is not touched. It needs the CRDs (install order above) and a ServiceAccount that may
-create the objects, which the new release does not have yet, so use a throwaway one:
+From 0.1.2 go through 0.2.0 first: 0.2.0 moves the configuration of the database tables into the cluster
+objects, and 0.3.0 drops the tables. A 0.3.0 migration that finds settings in the tables and no mark of the
+move stops with "install 0.2.0 first" and drops nothing; install 0.2.0, let its `config-migrate` finish
+(`kubectl -n <ns> logs deploy/<deploy> -c config-migrate`), then install 0.3.0. Empty tables without a mark
+(a fresh install) are dropped without a word. The tables `access_rule_ids` and `config_migration` stay.
 
-    kubectl -n <ns> create serviceaccount kmc-dry-run
-    kubectl -n <ns> create role kmc-dry-run --verb=get,list,watch,create,update,patch,delete \
-      --resource=matrixconnectors.matrix.szymonrychu.github.io,matrixrooms.matrix.szymonrychu.github.io,matrixaccessrules.matrix.szymonrychu.github.io
-    kubectl -n <ns> create rolebinding kmc-dry-run --role=kmc-dry-run --serviceaccount=<ns>:kmc-dry-run
-    kubectl -n <ns> apply -f - <<'EOF'
-    apiVersion: batch/v1
-    kind: Job
-    metadata:
-      name: kmc-dry-run
-    spec:
-      backoffLimit: 0
-      ttlSecondsAfterFinished: 3600
-      template:
-        spec:
-          restartPolicy: Never
-          serviceAccountName: kmc-dry-run
-          containers:
-            - name: dry-run
-              image: <image>
-              args: [config, migrate, --dry-run]
-              envFrom:
-                - configMapRef: {name: <cm>}
-              env:
-                - {name: CONNECTOR_NAME, value: <release>}
-                - name: POD_NAMESPACE
-                  valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
-                - name: DATABASE_URL
-                  valueFrom: {secretKeyRef: {name: connector-db, key: uri}}
-                - name: MATRIX_ACCESS_TOKEN
-                  valueFrom: {secretKeyRef: {name: matrix, key: token}}
-              securityContext:
-                runAsNonRoot: true
-                readOnlyRootFilesystem: true
-                allowPrivilegeEscalation: false
-                capabilities: {drop: [ALL]}
-                seccompProfile: {type: RuntimeDefault}
-    EOF
-    kubectl -n <ns> wait --for=condition=complete --timeout=180s job/kmc-dry-run || kubectl -n <ns> logs job/kmc-dry-run
-    kubectl -n <ns> logs job/kmc-dry-run
+Before 0.3.0, make a backup and prove it. A backup that was never restored is a hope:
 
-Each line gives kind, object name, action (`create`, `same`, `different`) and field names; values only with
-`--show-values` in `args`. Exit code 0 means nothing stops the move; 1 means a difference (an object of that
-name already holds other content) or a rule the API server refuses. A difference stops the rollout:
-look at the object, then decide. Nothing is ever overwritten.
+    pg_dump -Fc "$DATABASE_URL" -f kmc-before-0.3.0.dump
+    createdb kmc_restore_check
+    pg_restore -d kmc_restore_check --no-owner kmc-before-0.3.0.dump
+    psql kmc_restore_check -c 'SELECT count(*) FROM inbound' -c 'SELECT count(*) FROM access_rules'
+    dropdb kmc_restore_check
 
-Clean up afterwards:
+The counts must match the live database. Restore only into a throwaway database. Keep the dump until 0.3.0 has run for as long as you want a way back.
 
-    kubectl -n <ns> delete job/kmc-dry-run rolebinding/kmc-dry-run role/kmc-dry-run serviceaccount/kmc-dry-run
+Then upgrade the CRD chart and the release (install order above, `--version 0.3.0`). The pod no longer has an
+init container for the move.
 
-## The move
+## The way back after 0.3.0
 
-The init container `config-migrate` does it, after `migrate` and while no other process works (the
-Deployment is `Recreate`): it creates the objects, keeps the numbers of the rules, reads everything back,
-compares every field with the tables and sets the mark in table `config_migration` in the same transaction
-that checked the tables. An object that exists with the same content is fine; one with other content stops
-it before the mark. A run after the mark ends at once and needs no API server.
+The migration has no way down: the four tables are gone, and `helm rollback` alone does not bring them back.
+The way back is the backup:
 
-    helm upgrade <release> oci://ghcr.io/szymonrychu/charts/kagent-matrix-connector --version 0.2.0 -n <ns> -f values.yaml
-    kubectl -n <ns> rollout status deploy/<deploy> --timeout=300s
-    kubectl -n <ns> logs deploy/<deploy> -c migrate
-    kubectl -n <ns> logs deploy/<deploy> -c config-migrate
+1. Stop the connector: `kubectl -n <ns> scale deploy/<deploy> --replicas=0`, and wait until the pod is gone.
+2. Restore the backup into the database (drop and recreate the database, or restore into a new one and point
+   `databaseUrl` at it): `pg_restore -d "$DATABASE_URL" --clean --if-exists --no-owner kmc-before-0.3.0.dump`.
+3. Install the old version: `helm -n <ns> rollback <release> <old-rev> --wait --timeout 5m`.
 
-While the Deployment restarts, Matrix keeps the messages; the sync fetches them afterwards. If
-`config-migrate` fails the pod stays in `Init:Error` and the old pod is already gone (`Recreate`): fix the
-cause from the log and the pod retries, or take the way back below.
+What is lost is everything written since the backup: messages, queues, notes, requests and bindings. The sync
+position goes back too, so the old version fetches the messages of that time again.
 
-Do it again on purpose (after fixing an object by hand, or after the way back): run the dry-run Job above
-with `args: [config, migrate, --again]` and the ServiceAccount `<deploy>` of the release.
+Pods and Jobs that you run by hand from the image need `runAsUser: 65532` and `runAsGroup: 65532`: the image's
+user is the name `nonroot`, which Kubernetes cannot check against `runAsNonRoot` without a number. A private
+registry needs the same `imagePullSecrets` as the release (`spec.imagePullSecrets`, a list of `{name: ...}`);
+the chart's own pod gets them from `imagePullSecrets` in the values.
 
-## Compare
-
-    kubectl -n <ns> get mxc,mxr,mxa
-    kubectl -n <ns> get mxa -o custom-columns=NAME:.metadata.name,LIST:.spec.list,KIND:.spec.kind,ID:.status.ruleID
-    kubectl -n <ns> get mxr -o custom-columns=NAME:.metadata.name,READY:.status.conditions[0].status,REASON:.status.conditions[0].reason
-
-and in the database (`psql "$DATABASE_URL"`, the tables are kept until the owner has accepted):
-
-    SELECT count(*) FROM access_rules;      -- equals the number of mxa objects
-    SELECT count(*) FROM room_settings;     -- equals the number of mxr objects
-    SELECT id, list, kind FROM access_rules ORDER BY id;   -- ids equal status.ruleID
-    SELECT * FROM config_migration;         -- one row: when and with which version
-
-Field by field, as often as you like, with the move's own comparison (exit 0 when every object says `same`):
-the dry-run Job above with `args: [config, migrate, --dry-run, --again]` and ServiceAccount `<deploy>`.
-
-## The way back to 0.1.2
-
-Use it on any doubt. The old tables are untouched until the owner has accepted the result, and 0.1.2 reads
-them with its own queries. Fields that 0.1.2 does not know (time limits, `description`) are listed as lost in
-the output of step 2.
-
-1. Stop the service, so that nobody writes and the advisory lock is free:
-
-       kubectl -n <ns> scale deploy/<deploy> --replicas=0
-       kubectl -n <ns> wait --for=delete pod -l app.kubernetes.io/instance=<release> --timeout=120s
-
-2. Write the objects into the old tables, in one transaction, keeping the rule numbers, and remove the mark.
-   A Job with the same ServiceAccount, ConfigMap and Secrets as the Deployment, the new image:
-
-       kubectl -n <ns> apply -f - <<'EOF'
-       apiVersion: batch/v1
-       kind: Job
-       metadata:
-         name: kmc-export-to-database
-       spec:
-         backoffLimit: 0
-         ttlSecondsAfterFinished: 86400
-         template:
-           spec:
-             restartPolicy: Never
-             serviceAccountName: <deploy>
-             containers:
-               - name: export
-                 image: <image>
-                 args: [config, export-to-database]
-                 envFrom:
-                   - configMapRef: {name: <cm>}
-                 env:
-                   - {name: CONNECTOR_NAME, value: <release>}
-                   - name: POD_NAMESPACE
-                     valueFrom: {fieldRef: {fieldPath: metadata.namespace}}
-                   - name: DATABASE_URL
-                     valueFrom: {secretKeyRef: {name: connector-db, key: uri}}
-                   - name: MATRIX_ACCESS_TOKEN
-                     valueFrom: {secretKeyRef: {name: matrix, key: token}}
-                 securityContext:
-                   runAsNonRoot: true
-                   readOnlyRootFilesystem: true
-                   allowPrivilegeEscalation: false
-                   capabilities: {drop: [ALL]}
-                   seccompProfile: {type: RuntimeDefault}
-       EOF
-       kubectl -n <ns> wait --for=condition=complete --timeout=180s job/kmc-export-to-database
-       kubectl -n <ns> logs job/kmc-export-to-database
-
-   Not complete: read the log, do not go on. The service is still stopped and nothing has changed in the
-   tables (one transaction).
-
-3. Save the objects as well (see "Restore the objects"; the pod is gone, so run `kubectl get ... -o yaml`):
-
-       kubectl -n <ns> get mxc,mxr,mxa -o yaml > connector-objects-$(date +%Y%m%d).yaml
-
-4. Roll back to 0.1.2. Helm removes the ServiceAccount, Role and the `MatrixConnector` object of the chart;
-   the CRDs and the page's `MatrixRoom` and `MatrixAccessRule` objects stay:
-
-       helm -n <ns> history <release>
-       helm -n <ns> rollback <release> <old-rev> --wait --timeout 5m
-
-5. Check: `kubectl -n <ns> rollout status deploy/<deploy>`, `kc room list`, and one message in a test room.
-   The page lists the rules and rooms of the tables again, with the same rule numbers.
-
-To go forward again, install 0.2.0 as above; the mark is gone, so the move runs again (dry run first).
-
-## Restore from a database backup
-
-After the old tables are dropped, `config export-to-database` has no tables to fill, and the backup is the way
-back to 0.1.2. Do not restore the whole database: that also brings back the sync position and the queues, and
-old messages would be handled again. Restore only the four configuration tables, from a `pg_dump -Fc` backup
-taken before the drop. No other table has a foreign key to them (checked in migrations 0001 to 0003), so
-nothing else is touched.
-
-1. Stop the service: `kubectl -n <ns> scale deploy/<deploy> --replicas=0`.
-2. Restore the four tables with their sequence, defaults and constraints (the list picks them from the dump):
-
-       pg_restore -l backup.dump | grep -E ' (access_rules|access_rules_id_seq|room_settings|settings|agent_permissions)( |$)' > tables.toc
-       psql "$DATABASE_URL" -c 'DROP TABLE IF EXISTS access_rules, room_settings, settings, agent_permissions'
-       pg_restore -d "$DATABASE_URL" -L tables.toc --no-owner backup.dump
-
-   With `-t` alone the table comes back without its id default; the list above keeps the sequence, so new rule
-   numbers go on above the old ones. Tried by hand against a temporary Postgres 16.
-3. The tables now hold the configuration of the backup. Bring them to the present one with the Job of step 2
-   of "The way back to 0.1.2" (`config export-to-database`, the 0.2.0 image, the same ServiceAccount, ConfigMap
-   and Secrets).
-4. Roll back: `helm -n <ns> rollback <release> <old-rev> --wait --timeout 5m`, and check as in step 5 there.
+    securityContext:
+      runAsNonRoot: true
+      runAsUser: 65532
+      runAsGroup: 65532
+      readOnlyRootFilesystem: true
+      allowPrivilegeEscalation: false
+      capabilities: {drop: [ALL]}
+      seccompProfile: {type: RuntimeDefault}
 
 ## Restore the objects
 
