@@ -15,7 +15,6 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 )
@@ -42,7 +41,7 @@ func identity() config.Identity {
 type world struct {
 	t      *testing.T
 	pool   *pgxpool.Pool
-	cfg    *settings.Tables
+	cfg    *settings.Memory
 	intake *policy.Intake
 	events int
 }
@@ -55,7 +54,7 @@ func newWorld(t *testing.T, mod ...func(*settings.Values)) *world {
 		f(&v)
 	}
 	pool := storetest.New(t)
-	return &world{t: t, pool: pool, cfg: settingstest.Tables(t, pool, v), intake: policy.NewIntake(identity())}
+	return &world{t: t, pool: pool, cfg: settings.NewMemory(v), intake: policy.NewIntake(identity())}
 }
 
 // snap is the snapshot of the configuration now; each decision of a test takes its own.

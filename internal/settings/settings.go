@@ -3,8 +3,8 @@
 // rights of the agents. A component asks a Source for an immutable Snapshot and decides with it;
 // the page and the room commands change the configuration through a Writer.
 //
-// The configuration lives in the cluster objects (settings/kube). Tables, the old tables of the
-// database, stay for the migration and the way back; Memory is the same without either, for tests.
+// The configuration lives in the cluster objects (settings/kube). Memory is the same without a
+// cluster, for tests.
 // Every implementation passes the suite of settingstest.
 package settings
 

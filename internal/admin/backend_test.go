@@ -19,15 +19,14 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/crdtest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/kube"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 )
 
 // backend is the settings store the tests of the page run against. The package runs twice, first
-// all tests on the tables and then the tests that write settings on the objects of the cluster, so
+// all tests on the in-memory store and then the tests that write settings on the objects of the cluster, so
 // that the page is proven to be the same on both. The whole package twice would take more than a
 // minute; the tests that only read messages, people and requests do not touch the settings store.
-var backend = "tables"
+var backend = "memory"
 
 // writingTests are the tests that change settings through the page or the store, or that prove the
 // page changes nothing.
@@ -52,8 +51,8 @@ func TestMain(m *testing.M) {
 func newStore(t *testing.T, pool *pgxpool.Pool) settings.Store {
 	t.Helper()
 	t.Logf("settings store: %s", backend)
-	if backend == "tables" {
-		return settingstest.Tables(t, pool, testValues())
+	if backend == "memory" {
+		return settings.NewMemory(testValues())
 	}
 	return openKube(t, crdtest.New(t), pool)
 }

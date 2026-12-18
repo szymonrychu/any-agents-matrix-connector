@@ -12,9 +12,7 @@ It syncs the Matrix account of a bot (bridged Messenger chats included), turns t
     kagent-matrix-connector room import --room <id> --agent <namespace/name> < room.json
     kagent-matrix-connector room export --room <id>
     kagent-matrix-connector room take-over --room <id> --after-event <event id>
-    kagent-matrix-connector config migrate [--dry-run] [--show-values] [--again]   # tables -> cluster objects
     kagent-matrix-connector config export                # all objects as YAML
-    kagent-matrix-connector config export-to-database    # way back to 0.1.2
     kagent-matrix-connector room pause --room <id> [--wait] [--wait-timeout 10m] [--show-text]
     kagent-matrix-connector version
 
@@ -26,7 +24,7 @@ Settings are environment variables; `internal/config/config.go` lists them with 
 | `CONNECTOR_NAME` | `kagent-matrix-connector` | the one `MatrixConnector` object that counts (the release name) |
 | `KUBECONFIG` | unset | for tests only; without it the pod's own token is used |
 
-The values of the old limits and defaults (`MATRIX_DEFAULT_POLICY`, `MATRIX_RUN_TIMEOUT_SECONDS` and the rest of the list in the chart) are fields of the `MatrixConnector` object now; `serve` ignores them and logs one warning that names those still set. `serve` is not ready, and answers nothing, until it has read the objects once, and it refuses to start while the old tables hold configuration that `config migrate` has not moved. The working process writes the `status` of every object (`kubectl get mxr`) and events (`Paused`, `Resumed`, `AccessDenied`, `AgentMissing`, `TurnFailed`, `TurnTimedOut`) on changes only. `room pause` empties the queue only after `status.observedGeneration` shows that the working process has the pause (10 seconds), else it changes no message.
+The values of the old limits and defaults (`MATRIX_DEFAULT_POLICY`, `MATRIX_RUN_TIMEOUT_SECONDS` and the rest of the list in the chart) are fields of the `MatrixConnector` object now; `serve` ignores them and logs one warning that names those still set. `serve` is not ready, and answers nothing, until it has read the objects once. The working process writes the `status` of every object (`kubectl get mxr`) and events (`Paused`, `Resumed`, `AccessDenied`, `AgentMissing`, `TurnFailed`, `TurnTimedOut`) on changes only. `room pause` empties the queue only after `status.observedGeneration` shows that the working process has the pause (10 seconds), else it changes no message.
 
 `serve` listens on `TOOLS_ADDR` (`:8080`, the MCP tools at `/mcp` and the file addresses), `PAGE_ADDR` (`:8081`, the page at `/matrix/`) and `METRICS_ADDR` (`:9090`, `/metrics`, `/healthz`, `/readyz`). Only one process works at a time: it holds a Postgres advisory lock, and a second one waits, alive but not ready, until the first one ends. `/readyz` is 200 while the process holds the lock and its last sync is newer than three sync timeouts (at least 30 s). The order at the start is: lock, check that the token belongs to `MATRIX_USER_ID` and `MATRIX_DEVICE_ID`, the open runs, then the sync. A refused token or a lost lock ends the process with 1; SIGTERM ends it with 0 after at most `MATRIX_SHUTDOWN_GRACE_SECONDS`. Settled rows older than `MATRIX_RETENTION_DAYS` are deleted once a day.
 

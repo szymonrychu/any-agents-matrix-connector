@@ -19,7 +19,6 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/outbox"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/tools"
@@ -84,7 +83,7 @@ func TestFileFromAgentToRoom(t *testing.T) {
 	vals := defaultValues()
 	vals.Limits.Turns.ReplyChunkChars, vals.Limits.Agent.SendsPerMinute, vals.Limits.Agent.RoomChunksPerHour = 100, 20, 60
 	vals.Limits.Notes.MaxChars, vals.Limits.Notes.SectionMaxChars = 20000, 4000
-	sets := settingstest.Tables(t, pool, vals)
+	sets := settings.NewMemory(vals)
 	if err := sets.PatchRoom(ctx, roomA, store.RoomSettingsPatch{AgentsMaySendFiles: store.Put(true)}, nil); err != nil {
 		t.Fatal(err)
 	}

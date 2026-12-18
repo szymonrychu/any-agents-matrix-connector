@@ -78,15 +78,13 @@ func TestRuleNumber_StartsAboveEveryNumberOfAccessRules(t *testing.T) {
 	defer pool.Close()
 	// Back to the schema before the migration, as a database of the release before this one.
 	exec(t, pool, "DROP TABLE alerts, access_rule_ids, config_migration")
-	exec(t, pool, "DELETE FROM goose_db_version WHERE version_id IN (3, 4, 5)")
+	exec(t, pool, "DELETE FROM goose_db_version WHERE version_id IN (3, 4, 5, 6)")
+	createOldTables(t, pool)
 	var last int64
 	for _, v := range []string{"!1:example.com", "!2:example.com", "!3:example.com"} {
-		r := addedRule(t, pool, "allow", "room", v, nil)
-		last = r.ID
+		last = scalar[int64](t, pool, "INSERT INTO access_rules (list, kind, value) VALUES ('allow', 'room', $1) RETURNING id", v)
 	}
-	if ok, err := store.DeleteRule(t.Context(), pool, last); err != nil || !ok {
-		t.Fatal(ok, err)
-	}
+	exec(t, pool, "DELETE FROM access_rules")
 	if err := store.Migrate(t.Context(), url); err != nil {
 		t.Fatal(err)
 	}

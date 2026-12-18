@@ -6,7 +6,6 @@ import (
 
 	"github.com/szymonrychu/kagent-matrix-connector/internal/cli"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 )
 
@@ -17,15 +16,6 @@ func TestMigrateCommand(t *testing.T) {
 	root.SetArgs([]string{"migrate"})
 	if err := root.ExecuteContext(t.Context()); err != nil {
 		t.Fatal(err)
-	}
-	sets, err := settings.OpenTables(t.Context(), url, settings.DefaultValues())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sets.Close()
-	// The settings of the connector are one row that the migration makes.
-	if _, err := sets.Current(t.Context()); err != nil {
-		t.Fatalf("the settings cannot be read after the migration: %v", err)
 	}
 }
 

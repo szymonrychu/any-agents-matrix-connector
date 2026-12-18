@@ -122,12 +122,6 @@ type Settings struct {
 	UpdatedAt    time.Time
 }
 
-// AgentPermissions is a row of agent_permissions.
-type AgentPermissions struct {
-	Agent           string
-	MayRequestRooms bool
-}
-
 // Inbound is a row of inbound: one received message.
 type Inbound struct {
 	ID             int64

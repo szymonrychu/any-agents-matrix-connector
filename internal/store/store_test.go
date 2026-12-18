@@ -35,7 +35,7 @@ func TestInTx(t *testing.T) {
 	db := storetest.New(t)
 	insert := func(roomID string) func(pgx.Tx) error {
 		return func(tx pgx.Tx) error {
-			_, err := tx.Exec(t.Context(), "INSERT INTO room_settings (room_id) VALUES ($1)", roomID)
+			_, err := tx.Exec(t.Context(), "INSERT INTO rooms (room_id, membership) VALUES ($1, 'join')", roomID)
 			return err
 		}
 	}
@@ -60,7 +60,7 @@ func TestInTx(t *testing.T) {
 			panic("boom")
 		})
 	}()
-	if got := scalar[string](t, db, "SELECT string_agg(room_id, ',') FROM room_settings"); got != "!kept" {
+	if got := scalar[string](t, db, "SELECT string_agg(room_id, ',') FROM rooms"); got != "!kept" {
 		t.Errorf("rows %q, want only !kept", got)
 	}
 }

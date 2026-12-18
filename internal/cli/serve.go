@@ -2,7 +2,6 @@ package cli
 
 import (
 	"log/slog"
-	"os"
 
 	"github.com/spf13/cobra"
 
@@ -23,7 +22,7 @@ func newServeCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: cfg.LogLevel})))
+			logLevel.Set(cfg.LogLevel)
 			if names := config.RemovedSet(); len(names) > 0 {
 				slog.Warn("settings that the MatrixConnector object replaced are still set and have no effect", slog.Any("names", names))
 			}

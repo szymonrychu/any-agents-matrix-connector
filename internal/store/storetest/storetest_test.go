@@ -24,11 +24,11 @@ func TestStartServer_UsesGivenURL(t *testing.T) {
 
 func TestNew_DatabasesAreSeparate(t *testing.T) {
 	a, b := New(t), New(t)
-	if _, err := a.Exec(t.Context(), "INSERT INTO room_settings (room_id) VALUES ('!r')"); err != nil {
+	if _, err := a.Exec(t.Context(), "INSERT INTO rooms (room_id, membership) VALUES ('!r', 'join')"); err != nil {
 		t.Fatal(err)
 	}
 	var n int
-	if err := b.QueryRow(t.Context(), "SELECT count(*) FROM room_settings").Scan(&n); err != nil || n != 0 {
+	if err := b.QueryRow(t.Context(), "SELECT count(*) FROM rooms").Scan(&n); err != nil || n != 0 {
 		t.Fatalf("the second database sees %d rows, err %v", n, err)
 	}
 }

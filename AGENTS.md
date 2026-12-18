@@ -12,10 +12,9 @@ All packages are under `internal/` except `cmd/` and `api/`.
 - `internal/config`: all settings, one struct per component
 - `internal/contract`: types and interfaces shared by the components; a component imports this, not another component
 - `internal/crash`: crash points for tests, no-ops without the build tag `crashtest`
-- `internal/settings`: the one seam to the configuration (`Source` gives an immutable `Snapshot`, `Writer` changes it); `Tables` (tables plus environment values) and `Memory` (tests); no other package names the configuration tables
+- `internal/settings`: the one seam to the configuration (`Source` gives an immutable `Snapshot`, `Writer` changes it); `Memory` (tests)
 - `internal/settings/kube`: the `settings.Store` on the cluster objects (`Open`, `Findings`, `Generations`); reading in `store.go` and `build.go`, writes in `write.go`, fields owned by git in `managed.go`, the enum conversions in `enums.go`
-- `internal/settings/configmove`: the one-time move of the tables into the cluster objects and the way back (`Migrate`, `Export`, `ExportToDatabase`); the only code besides `internal/settings` that names the configuration tables, so it lives under it
-- `internal/settings/settingstest`: the conformance suite `Run` that every implementation passes, and `Tables` for tests
+- `internal/settings/settingstest`: the conformance suite `Run` that every implementation passes
 - `internal/status`: the working process writes the status and events of the objects (`Reconciler`); conditions in `compute.go`
 - `internal/store`: schema (`migrations/`), one struct per table, shared queries (`RuleNumber` gives the number of a rule object); `storetest.New` gives a test its own database
 - `internal/roomactions`: allow, block, approve and reject of a chat or request, and the people that wait; the page and the API both call it

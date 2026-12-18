@@ -12,6 +12,7 @@ import (
 )
 
 func main() {
+	cli.SetupLogging()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := cli.Root().ExecuteContext(ctx)
 	stop()

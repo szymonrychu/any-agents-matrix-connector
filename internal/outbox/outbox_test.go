@@ -22,7 +22,6 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/outbox"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 )
@@ -79,7 +78,7 @@ type rig struct {
 	f   *fakesynapse.Server
 	db  *pgxpool.Pool
 	pol *policy
-	cfg *settings.Tables
+	cfg *settings.Memory
 	met *metrics
 	m   *spy
 	ob  *outbox.Outbox
@@ -101,7 +100,7 @@ func newRig(t *testing.T, rooms ...string) *rig {
 	}
 	c.SetBackoff(time.Millisecond)
 	db := storetest.New(t)
-	r := &rig{t: t, f: f, db: db, cfg: settingstest.Tables(t, db, settings.DefaultValues()), pol: &policy{deny: map[string]string{}}, met: &metrics{}, m: &spy{Matrix: c, db: db}, w: contract.NewWake()}
+	r := &rig{t: t, f: f, db: db, cfg: settings.NewMemory(settings.DefaultValues()), pol: &policy{deny: map[string]string{}}, met: &metrics{}, m: &spy{Matrix: c, db: db}, w: contract.NewWake()}
 	r.ob = mustNew(t, db, r.cfg, r.m, r.pol, r.w, r.met, bot)
 	return r
 }

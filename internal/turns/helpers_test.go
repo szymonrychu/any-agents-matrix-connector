@@ -24,7 +24,6 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent/fakekagent"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 )
@@ -286,7 +285,7 @@ type rig struct {
 	log           *syncBuffer
 	cfg           config.Identity
 	values        settings.Values
-	sets          *settings.Tables
+	sets          *settings.Memory
 	src           settings.Source // when set, the engine reads this instead of sets
 	inbox, outbox contract.Wake
 	noOutbox      bool // the questions stay unposted
@@ -314,7 +313,7 @@ func newRig(t *testing.T) *rig {
 	r.values = settings.DefaultValues()
 	r.values.DefaultPolicy = "allow"
 	r.values.Limits.InboundMedia = settings.InboundMediaLimits{MaxBytes: 1000, ImageMaxEdge: 2576, ImageMaxPixels: 16000000, AttachMaxBytes: 1000}
-	r.sets = settingstest.Tables(t, r.db, r.values)
+	r.sets = settings.NewMemory(r.values)
 	r.connector(settings.ConnectorPatch{DefaultAgent: store.Put(chat.String())})
 	for _, id := range []string{roomA, roomB, roomC} {
 		r.exec("INSERT INTO rooms (room_id, kind, name, membership, member_count) VALUES ($1, 'dm', 'Alice', 'join', 2)", id)
@@ -359,7 +358,7 @@ func (r *rig) stop() {
 func (r *rig) change(f func(*settings.Values)) {
 	r.t.Helper()
 	f(&r.values)
-	r.sets = settingstest.Tables(r.t, r.db, r.values)
+	r.sets.Update(func(d *settings.Data) { d.Connector.Values = r.values })
 }
 
 func (r *rig) patch(room string, p store.RoomSettingsPatch) {

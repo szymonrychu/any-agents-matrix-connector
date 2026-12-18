@@ -8,7 +8,6 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/roomactions"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 )
@@ -23,7 +22,7 @@ func newEnv(t *testing.T) roomactions.Env {
 	t.Helper()
 	pool := storetest.New(t)
 	v := settings.DefaultValues()
-	return roomactions.Env{Pool: pool, Settings: settingstest.Tables(t, pool, v),
+	return roomactions.Env{Pool: pool, Settings: settings.NewMemory(v),
 		Identity: config.Identity{UserID: bot, PuppetPattern: regexp.MustCompile(`^@facebook_(?P<id>[0-9]+):`)}}
 }
 

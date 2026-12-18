@@ -26,7 +26,6 @@ import (
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/settingstest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
 	"github.com/szymonrychu/kagent-matrix-connector/internal/tools"
@@ -72,7 +71,7 @@ type rig struct {
 	logs  *logs
 	cfg   config.Files
 	vals  settings.Values
-	sets  *settings.Tables
+	sets  *settings.Memory
 	http  *httptest.Server
 }
 
@@ -127,7 +126,7 @@ func newRig(t *testing.T, edit ...tune) *rig {
 	}
 	mx.SetBackoff(time.Millisecond)
 	db := storetest.New(t)
-	r := &rig{t: t, db: db, hs: hs, clock: &clock{at: t0}, logs: &logs{}, cfg: cfg, vals: vals, sets: settingstest.Tables(t, db, vals)}
+	r := &rig{t: t, db: db, hs: hs, clock: &clock{at: t0}, logs: &logs{}, cfg: cfg, vals: vals, sets: settings.NewMemory(vals)}
 	r.f = New(db, mx, cfg, r.sets)
 	r.f.now = r.clock.now
 	r.f.log = slog.New(slog.NewTextHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))

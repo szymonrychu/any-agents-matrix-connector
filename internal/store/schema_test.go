@@ -46,19 +46,6 @@ var schema = map[string][]string{
 	"room_members": {
 		"room_id text", "user_id text", "membership text", "display_name text null", "updated_at timestamptz =now()",
 	},
-	"access_rules": {
-		"id bigint =serial", "list text", "kind text", "value text", "note text null", "preamble text null",
-		"created_at timestamptz =now()",
-	},
-	"room_settings": {
-		"room_id text", "agent text null", "trigger text null", "agents_may_initiate boolean =false",
-		"agents_may_send_files boolean =false", "anonymize_names boolean =false", "agent_aliases text[] ='{}'::text[]",
-		"paused boolean =false", "updated_at timestamptz =now()",
-	},
-	"settings": {
-		"id smallint", "default_agent text null", "preamble text null", "updated_at timestamptz =now()",
-	},
-	"agent_permissions": {"agent text", "may_request_rooms boolean =false"},
 	"inbound": {
 		"id bigint =serial", "event_id text", "room_id text", "sender text", "sender_name text null", "body text null",
 		"mentioned boolean =false", "origin_ts timestamptz null", "received_at timestamptz =now()", "status text",
@@ -171,19 +158,19 @@ func TestMigrate_TwiceIsNoop(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	exec(t, db, "UPDATE settings SET default_agent = 'kagent/chat'")
+	exec(t, db, "INSERT INTO rooms (room_id, membership, name) VALUES ('!r', 'join', 'Kept')")
 	versions := func() int { return scalar[int](t, db, "SELECT count(*) FROM goose_db_version WHERE version_id > 0") }
-	if got := versions(); got != 5 {
-		t.Fatalf("%d migrations applied, want 5", got)
+	if got := versions(); got != 6 {
+		t.Fatalf("%d migrations applied, want 6", got)
 	}
 	if err := store.Migrate(ctx, url); err != nil {
 		t.Fatal(err)
 	}
-	if got := versions(); got != 5 {
-		t.Errorf("%d migrations after the second run, want 5", got)
+	if got := versions(); got != 6 {
+		t.Errorf("%d migrations after the second run, want 6", got)
 	}
-	if got := scalar[string](t, db, "SELECT default_agent FROM settings"); got != "kagent/chat" {
-		t.Errorf("default_agent = %q after the second run", got)
+	if got := scalar[string](t, db, "SELECT name FROM rooms"); got != "Kept" {
+		t.Errorf("name = %q after the second run", got)
 	}
 }
 
@@ -292,7 +279,6 @@ func TestSchema_Indexes(t *testing.T) {
 	}
 	for _, want := range []string{
 		"users (facebook_id)",
-		"UNIQUE access_rules (list, kind, value)",
 		"UNIQUE access_rule_ids (object_uid)",
 		"UNIQUE alerts (idem_key)",
 		"UNIQUE alerts (outbound_id)",
@@ -346,9 +332,6 @@ var enums = []struct {
 }{
 	{"rooms.kind", "INSERT INTO rooms (room_id, membership, kind) VALUES ('!r' || $2::int, 'join', $1)", []string{"dm", "group", "matrix", "infrastructure"}},
 	{"rooms.membership", "INSERT INTO rooms (room_id, membership) VALUES ('!r' || $2::int, $1)", []string{"invite", "join", "leave"}},
-	{"access_rules.list", "INSERT INTO access_rules (list, kind, value) VALUES ($1, 'user', $2::int::text)", []string{"allow", "deny"}},
-	{"access_rules.kind", "INSERT INTO access_rules (list, kind, value) VALUES ('deny', $1, $2::int::text)", []string{"user", "facebook", "room", "alias", "display_name"}},
-	{"room_settings.trigger", "INSERT INTO room_settings (room_id, trigger) VALUES ('!r' || $2::int, $1)", []string{"all", "mention"}},
 	{"inbound.status", "INSERT INTO inbound (event_id, room_id, sender, status) VALUES ('$e' || $2::int, '!r', '@u', $1)", []string{"new", "in-progress", "handled", "ignored", "failed"}},
 	{"inbound.media_kind", "INSERT INTO inbound (event_id, room_id, sender, status, media_kind) VALUES ('$e' || $2::int, '!r', '@u', 'new', $1)", []string{"image", "video", "audio", "file", "sticker"}},
 	{"inbound.media_status", "INSERT INTO inbound (event_id, room_id, sender, status, media_status) VALUES ('$e' || $2::int, '!r', '@u', 'new', $1)", []string{"attached", "not_attached"}},
@@ -397,12 +380,6 @@ func TestSchema_Enums(t *testing.T) {
 
 func TestSchema_Checks(t *testing.T) {
 	db := storetest.New(t)
-	const rule = "INSERT INTO access_rules (list, kind, value) VALUES ($1, $2, $3)"
-	violates(t, db, checkViolation, "", rule, "allow", "display_name", "a")
-	violates(t, db, checkViolation, "", rule, "deny", "user", "")
-	violates(t, db, checkViolation, "", rule, "deny", "user", strings.Repeat("x", 256))
-	exec(t, db, rule, "deny", "user", strings.Repeat("x", 255))
-
 	const note = "INSERT INTO room_note_sections (room_id, section, body, version) VALUES ('!r', 'requests', 'b', $1)"
 	violates(t, db, checkViolation, "", note, 0)
 	exec(t, db, note, 1)
@@ -426,12 +403,9 @@ func TestSchema_UniqueKeys(t *testing.T) {
 		exec(t, db, sql, args...)
 		violates(t, db, uniqueViolation, "", sql, args...)
 	}
-	twice("INSERT INTO access_rules (list, kind, value) VALUES ('deny', 'user', 'a')")
-	exec(t, db, "INSERT INTO access_rules (list, kind, value) VALUES ('allow', 'user', 'a')")
 	twice("INSERT INTO inbound (event_id, room_id, sender, status) VALUES ('$e', '!r', '@u', 'new')")
 	twice("INSERT INTO outbound (room_id, kind, body, txn_id, status) VALUES ('!r', 'agent', 'b', 't', 'pending')")
 	twice("INSERT INTO history_crawls (room_id, status) VALUES ('!r', 'queued')")
-	twice("INSERT INTO agent_permissions (agent) VALUES ('kagent/chat')")
 	twice("INSERT INTO room_note_sections (room_id, section, body, version) VALUES ('!r', 'requests', 'b', 1)")
 	twice("INSERT INTO uploads (token_sha256, session_id, room_id, name, expires_at) VALUES ('\\x01', gen_random_uuid(), '!r', 'a', now())")
 	twice("INSERT INTO downloads (token_sha256, session_id, room_id, name, mime, size, sha256, expires_at) VALUES ('\\x01', gen_random_uuid(), '!r', 'a', 'b', 1, 'ab', now())")
@@ -446,7 +420,7 @@ func TestSchema_UniqueKeys(t *testing.T) {
 
 func TestSchema_SingleRowTables(t *testing.T) {
 	db := storetest.New(t)
-	for _, table := range []string{"sync_state", "settings"} {
+	for _, table := range []string{"sync_state"} {
 		if got := scalar[[]int](t, db, "SELECT array_agg(id::int) FROM "+table); !slices.Equal(got, []int{1}) {
 			t.Errorf("%s ids = %v, want [1]", table, got)
 		}
@@ -523,10 +497,6 @@ func TestTypes_MatchTables(t *testing.T) {
 		"room_invites":       {"INSERT INTO room_invites (room_id, name) VALUES ('!r', 'n')", row[store.RoomInvite]("room_invites")},
 		"users":              {"INSERT INTO users (user_id) VALUES ('@u')", row[store.User]("users")},
 		"room_members":       {"INSERT INTO room_members (room_id, user_id, membership) VALUES ('!r', '@u', 'join')", row[store.RoomMember]("room_members")},
-		"access_rules":       {"INSERT INTO access_rules (list, kind, value) VALUES ('deny', 'user', 'a')", row[store.AccessRule]("access_rules")},
-		"room_settings":      {"INSERT INTO room_settings (room_id) VALUES ('!r')", row[store.RoomSettings]("room_settings")},
-		"settings":           {"", row[store.Settings]("settings")},
-		"agent_permissions":  {"INSERT INTO agent_permissions (agent) VALUES ('kagent/chat')", row[store.AgentPermissions]("agent_permissions")},
 		"inbound":            {"INSERT INTO inbound (event_id, room_id, sender, status) VALUES ('$e', '!r', '@u', 'new')", row[store.Inbound]("inbound")},
 		"runs":               {"INSERT INTO runs (room_id, agent, kind, status) VALUES ('!r', 'kagent/chat', 'first', 'starting')", row[store.Run]("runs")},
 		"questions":          {"INSERT INTO questions (run_id, ask_id, kind, payload) VALUES (1, 'ask', 'question', '{}')", row[store.Question]("questions")},
@@ -578,7 +548,8 @@ func TestMigrate_InviteTableOnRowsOfTheOldSchema(t *testing.T) {
 	}
 	defer db.Close()
 	exec(t, db, "DROP TABLE alerts, room_invites, access_rule_ids, config_migration")
-	exec(t, db, "DELETE FROM goose_db_version WHERE version_id IN (2, 3, 4, 5)")
+	exec(t, db, "DELETE FROM goose_db_version WHERE version_id IN (2, 3, 4, 5, 6)")
+	createOldTables(t, db)
 	exec(t, db, "INSERT INTO rooms (room_id, name, membership, inviter) VALUES ('!a', 'Kept', 'invite', '@x:example.com'), ('!b', NULL, 'join', NULL)")
 	if err := store.Migrate(ctx, url); err != nil {
 		t.Fatal(err)
