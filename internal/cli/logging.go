@@ -11,7 +11,7 @@ import (
 
 var logLevel slog.LevelVar
 
-func setupLogging() {
+func SetupLogging() {
 	h := slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: &logLevel})
 	slog.SetDefault(slog.New(h))
 	ctrllog.SetLogger(logr.FromSlogHandler(h))

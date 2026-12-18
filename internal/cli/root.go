@@ -27,11 +27,10 @@ func (e *UsageError) Unwrap() error { return e.Err }
 // Root builds the kagent-matrix-connector root command.
 func Root() *cobra.Command {
 	root := &cobra.Command{
-		Use:              "kagent-matrix-connector",
-		Short:            "Connect Matrix rooms to kagent agents",
-		SilenceUsage:     true,
-		SilenceErrors:    true,
-		PersistentPreRun: func(*cobra.Command, []string) { setupLogging() },
+		Use:           "kagent-matrix-connector",
+		Short:         "Connect Matrix rooms to kagent agents",
+		SilenceUsage:  true,
+		SilenceErrors: true,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
 				_, _ = fmt.Fprint(cmd.ErrOrStderr(), cmd.UsageString())
