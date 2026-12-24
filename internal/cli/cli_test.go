@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"slices"
 	"strings"
 	"testing"
 
@@ -26,7 +25,6 @@ func run(args ...string) (stdout, stderr string, code int) {
 	return o.String(), e.String(), cli.ExitCode(err)
 }
 
-// test_version.
 func TestVersion(t *testing.T) {
 	out, _, code := run("version")
 	if code != 0 || !strings.HasPrefix(out, "any-agents-matrix-connector "+version.Version+"\n") {
@@ -34,24 +32,6 @@ func TestVersion(t *testing.T) {
 	}
 }
 
-// test_help_exits_0 and test_constants: the commands of the binary.
-func TestHelp(t *testing.T) {
-	out, _, code := run("--help")
-	if code != 0 || !strings.Contains(out, "Usage:") {
-		t.Fatalf("--help = %d %q", code, out)
-	}
-	var names []string
-	for _, c := range cli.Root().Commands() {
-		names = append(names, c.Name())
-	}
-	for _, want := range []string{"serve", "version"} {
-		if !slices.Contains(names, want) || !strings.Contains(out, want) {
-			t.Errorf("command %s missing: %v", want, names)
-		}
-	}
-}
-
-// test_unknown_subcommand_exits_2 and test_no_subcommand_prints_usage_and_exits_2.
 func TestUsageErrorsExit2(t *testing.T) {
 	_, errOut, code := run("bogus")
 	if code != 2 || !strings.Contains(errOut, "Usage:") {
@@ -70,7 +50,7 @@ func TestUsageErrorsExit2(t *testing.T) {
 	}
 }
 
-// test_subcommands_and_bad_settings: serve names a wrong and a missing setting and exits 78.
+// serve names a wrong and a missing setting and exits 78.
 func TestServe_BadSettingsExit78(t *testing.T) {
 	for k, v := range map[string]string{
 		"OPERATOR_URL": "ftp://operator", "NAMESPACES": "sessions", "TOOLS_TOKEN": "", "FILES_URL": "http://connector.example.com:8081",

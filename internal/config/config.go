@@ -10,7 +10,6 @@ import (
 	"os"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -20,7 +19,7 @@ import (
 // Config is the settings of the process.
 type Config struct {
 	LogLevel      slog.Level    `env:"LOG_LEVEL" envDefault:"INFO"`
-	ShutdownGrace time.Duration `env:"SHUTDOWN_GRACE" envDefault:"20s" min:"0s"`
+	ShutdownGrace time.Duration `env:"SHUTDOWN_GRACE" envDefault:"20s"`
 	OperatorURL   string        `env:"OPERATOR_URL,required,notEmpty"`
 	Namespaces    []string      `env:"NAMESPACES,required,notEmpty"` // where the objects live
 	ToolsToken    Secret        `env:"TOOLS_TOKEN,required,notEmpty"`
@@ -83,6 +82,9 @@ func Load() (Config, error) {
 	if err := parse(reflect.ValueOf(&cfg).Elem(), vars, problems); err != nil {
 		return Config{}, err
 	}
+	if cfg.ShutdownGrace < 0 {
+		problems["SHUTDOWN_GRACE"] = "must be at least 0s"
+	}
 	if len(problems) > 0 {
 		return Config{}, &Error{Problems: problems}
 	}
@@ -117,40 +119,10 @@ func parse(cfg reflect.Value, vars, problems map[string]string) error {
 			return fmt.Errorf("config: %T", err)
 		}
 	}
-	for _, field := range reflect.VisibleFields(cfg.Type()) {
-		if name := envName(field); name != "" && problems[name] == "" {
-			if problem := outOfRange(field, cfg.FieldByIndex(field.Index)); problem != "" {
-				add(name, problem)
-			}
-		}
-	}
 	return nil
 }
 
 func envName(f reflect.StructField) string {
 	name, _, _ := strings.Cut(f.Tag.Get("env"), ",")
 	return name
-}
-
-// outOfRange checks a number or duration against the tags min and max.
-func outOfRange(f reflect.StructField, v reflect.Value) string {
-	limit := func(tag string) (int64, bool) {
-		text, ok := f.Tag.Lookup(tag)
-		if !ok {
-			return 0, false
-		}
-		if v.Type() == reflect.TypeFor[time.Duration]() {
-			d, err := time.ParseDuration(text)
-			return int64(d), err == nil
-		}
-		n, err := strconv.ParseInt(text, 10, 64)
-		return n, err == nil
-	}
-	if low, ok := limit("min"); ok && v.Int() < low {
-		return "must be at least " + f.Tag.Get("min")
-	}
-	if high, ok := limit("max"); ok && v.Int() > high {
-		return "must be at most " + f.Tag.Get("max")
-	}
-	return ""
 }

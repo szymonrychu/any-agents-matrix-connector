@@ -1,5 +1,5 @@
 // Package media looks at, converts and names the files that move between chat rooms and agents.
-// It is pure: no network, no database, no files. The type of a file never comes from a sender's
+// It is pure: no network, no files. The type of a file never comes from a sender's
 // mime type, file name or extension: Sniff reads the bytes, and everything PrepareInbound returns
 // is derived from the bytes it produced. Re-encoding never copies Exif, XMP, ICC or text chunks.
 package media
