@@ -4,11 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
 	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
 	"github.com/szymonrychu/any-agents-matrix-connector/internal/matrix/fakesynapse"
 )
@@ -140,7 +143,7 @@ func TestMarkReadJoin(t *testing.T) {
 	}
 }
 
-func TestMessages_BothDirections(t *testing.T) {
+func TestMessages_NewestFirst(t *testing.T) {
 	c, f := clientRig(t)
 	var ids []string
 	for _, b := range []string{"1", "2", "3", "4", "5"} {
@@ -148,7 +151,7 @@ func TestMessages_BothDirections(t *testing.T) {
 	}
 	f.PostType(roomA, alice, "m.reaction", map[string]any{"x": 1}, 0)
 	ctx := t.Context()
-	back, err := c.Messages(ctx, roomA, "", "b", 2, []string{"m.room.message"})
+	back, err := c.Messages(ctx, roomA, "", 2, []string{"m.room.message"})
 	if err != nil || len(back.Events) != 2 || back.End == "" {
 		t.Fatalf("back = %+v, %v", back, err)
 	}
@@ -156,20 +159,20 @@ func TestMessages_BothDirections(t *testing.T) {
 	if first.EventID != ids[4] || first.RoomID != roomA {
 		t.Errorf("newest first expected, got %s (room %q)", first.EventID, first.RoomID)
 	}
-	more, _ := c.Messages(ctx, roomA, back.End, "b", 10, []string{"m.room.message"})
+	more, _ := c.Messages(ctx, roomA, back.End, 10, []string{"m.room.message"})
 	if len(more.Events) != 3 || more.End != "" {
 		t.Errorf("rest = %d events, end %q", len(more.Events), more.End)
 	}
-	start, err := c.EventToken(ctx, roomA, ids[1])
+	start, err := c.EventToken(ctx, roomA, ids[2])
 	if err != nil || start == "" {
 		t.Fatal(start, err)
 	}
-	fwd, err := c.Messages(ctx, roomA, start, "f", 100, []string{"m.room.message"})
-	if err != nil || len(fwd.Events) != 4 {
-		t.Fatalf("forward = %d, %v", len(fwd.Events), err)
+	before, err := c.Messages(ctx, roomA, start, 100, []string{"m.room.message"})
+	if err != nil || len(before.Events) != 2 {
+		t.Fatalf("before the event = %d, %v", len(before.Events), err)
 	}
-	if e, _ := decodeEvent(fwd.Events[0]); e.EventID != ids[1] {
-		t.Errorf("forward from the token starts at %s, want %s", e.EventID, ids[1])
+	if e, _ := decodeEvent(before.Events[0]); e.EventID != ids[1] {
+		t.Errorf("backwards from the token starts at %s, want %s", e.EventID, ids[1])
 	}
 }
 
@@ -191,7 +194,7 @@ func TestEventToken(t *testing.T) {
 func TestMedia_UploadDownload(t *testing.T) {
 	c, f := clientRig(t)
 	ctx := t.Context()
-	mxc, err := c.Upload(ctx, []byte("data"), "text/plain", "a.txt")
+	mxc, err := c.UploadStream(ctx, strings.NewReader("data"), 4, "text/plain", "a.txt")
 	if err != nil || !strings.HasPrefix(mxc, "mxc://example.com/") {
 		t.Fatal(mxc, err)
 	}
@@ -266,5 +269,110 @@ func TestUnavailable_RateLimitedOnlyFor429(t *testing.T) {
 		if err := cl.MarkRead(t.Context(), roomA, "$x"); !errors.As(err, &u) || u.RateLimited != c.want {
 			t.Errorf("status %d: err = %v, want RateLimited %v", c.status, err, c.want)
 		}
+	}
+}
+
+func TestPositionRoundTrip(t *testing.T) {
+	_, f := clientRig(t)
+	named := func(name string) *Client {
+		c, err := New(contract.Connector{Namespace: "ns", Name: name, HomeserverURL: f.URL, UserID: bot, AccessToken: config.Secret(f.Token)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	one, two := named("one"), named("two")
+	if got, err := one.Position(t.Context()); err != nil || got != "" {
+		t.Fatalf("none saved: %q, %v", got, err)
+	}
+	for c, next := range map[*Client]string{one: "s1", two: "s2"} {
+		if err := c.SavePosition(t.Context(), next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for c, want := range map[*Client]string{one: "s1", two: "s2"} {
+		if got, err := c.Position(t.Context()); err != nil || got != want {
+			t.Errorf("position = %q, %v, want %s", got, err, want)
+		}
+	}
+	if got := f.AccountData("io.any-agents.matrix-connector.ns.one")["next_batch"]; got != "s1" {
+		t.Errorf("account data = %v", got)
+	}
+}
+
+func TestReceipt(t *testing.T) {
+	c, f := clientRig(t)
+	f.AddRoom(roomB, nil, map[string]string{bot: "Bot"})
+	f.Post(roomA, alice, text("1"))
+	e2 := f.Post(roomA, alice, text("2"))
+	f.Post(roomA, alice, text("3"))
+	f.SetReceipt(roomA, e2)
+	if got, err := c.Receipt(t.Context(), roomA); err != nil || got != e2 {
+		t.Errorf("receipt = %q, %v, want %s", got, err, e2)
+	}
+	if got, err := c.Receipt(t.Context(), roomB); err != nil || got != "" {
+		t.Errorf("room without a receipt = %q, %v", got, err)
+	}
+	// A later private receipt wins over the public one.
+	if err := c.request(t.Context(), http.MethodPost, []any{"v3", "rooms", roomA, "receipt", "m.read.private", "$later"}, nil, struct{}{}, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := c.Receipt(t.Context(), roomA); err != nil || got != "$later" {
+		t.Errorf("receipt = %q, %v, want the private one", got, err)
+	}
+}
+
+func TestEvent(t *testing.T) {
+	c, f := clientRig(t)
+	f.AddRoom(roomB, nil, map[string]string{bot: "Bot"})
+	const eventID = "$a/b+c"
+	f.PostID(roomA, alice, eventID, text("x"))
+	raw, err := c.Event(t.Context(), roomA, eventID)
+	if e, ok := decodeEvent(raw); err != nil || !ok || e.EventID != eventID || e.RoomID != roomA {
+		t.Errorf("event = %s, %v", raw, err)
+	}
+	if _, err := c.Event(t.Context(), roomB, eventID); !errors.Is(err, contract.ErrMatrixNotFound) {
+		t.Errorf("event of another room: %v", err)
+	}
+}
+
+func TestUploadStreams(t *testing.T) {
+	c, f := clientRig(t)
+	half := bytes.Repeat([]byte("x"), 64<<10)
+	r, w := io.Pipe()
+	done := make(chan error, 1)
+	go func() {
+		_, err := c.UploadStream(t.Context(), r, int64(2*len(half)), "application/octet-stream", "a.bin")
+		done <- err
+	}()
+	if _, err := w.Write(half); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); f.UploadedBytes() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("nothing arrived before the body was closed")
+		}
+	}
+	if _, err := w.Write(half); err != nil {
+		t.Fatal(err)
+	}
+	_ = w.Close()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if up := f.Uploads(); len(up) != 1 || !bytes.Equal(up[0].Data, append(half, half...)) {
+		t.Errorf("uploads = %d", len(up))
+	}
+}
+
+func TestUploadLimit(t *testing.T) {
+	c, f := clientRig(t)
+	f.SetUploadSize(100)
+	if got, err := c.UploadLimit(t.Context()); err != nil || got != 100 {
+		t.Errorf("limit = %d, %v", got, err)
+	}
+	_, err := c.UploadStream(t.Context(), strings.NewReader(strings.Repeat("x", 101)), 101, "text/plain", "a.txt")
+	if !errors.Is(err, contract.ErrTooLarge) {
+		t.Errorf("over the limit: %v", err)
 	}
 }

@@ -80,6 +80,17 @@ func decodeEvent(raw json.RawMessage) (rawEvent, bool) {
 	return e, true
 }
 
+// decodeEvents leaves out what is no event.
+func decodeEvents(raws []json.RawMessage) []rawEvent {
+	out := make([]rawEvent, 0, len(raws))
+	for _, raw := range raws {
+		if e, ok := decodeEvent(raw); ok {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
 // maxEventMS is the last millisecond of the year 9999. An origin_server_ts outside 1..maxEventMS
 // is no time the code can hold: it counts as none (the caller uses the arrival time).
 const maxEventMS = 253402300799000

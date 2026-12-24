@@ -8,6 +8,8 @@
 //   - Sync tokens are s<n> and pagination tokens t<n>, both meaning "after the n-th event". A
 //     timeline with more events than the limit keeps the newest and arrives limited with a
 //     prev_batch. /messages pages both ways. Sync events carry no room_id, /messages events do.
+//   - A sync without a position carries the bot's read receipt of a room in its ephemeral block.
+//   - An upload is read as it arrives; a cut body is no upload, one above the upload size is 413.
 //   - Media is only served to a caller with a token (/_matrix/client/v1/media/download); the old
 //     unauthenticated /_matrix/media/v3/download answers 404.
 //   - Errors are Matrix-shaped (errcode, error); a failure queued with FailNext may carry Retry-After.
@@ -31,7 +33,10 @@ import (
 	"time"
 )
 
-const baseTS = 1_700_000_000_000
+const (
+	baseTS     = 1_700_000_000_000
+	uploadPath = "/_matrix/media/v3/upload"
+)
 
 // Event is an event of a room. StateKey is nil for an event that is not state.
 type Event struct {
@@ -82,6 +87,11 @@ type room struct {
 	timeline []*Event
 }
 
+type receipt struct {
+	eventID string
+	ts      int64
+}
+
 type failure struct {
 	path       string
 	status     int
@@ -109,6 +119,9 @@ type Server struct {
 	account       map[string]map[string]any
 	typing        map[string]bool
 	receipts      map[string][]string
+	read          map[string]map[string]receipt // room to receipt type to the bot's latest
+	readSeq       int64
+	uploadedBytes int64
 	media         map[string][]byte
 	mediaFail     map[string]int
 	downloads     []string
@@ -130,7 +143,7 @@ func New(t testing.TB) *Server {
 		Token: "syt_fake_access_token", UserID: "@bot:example.com", DeviceID: "amc-test-device",
 		changed: make(chan struct{}), rooms: map[string]*room{}, aliases: map[string]string{},
 		txns: map[[3]string]string{}, sent: map[string][]Sent{}, account: map[string]map[string]any{},
-		typing: map[string]bool{}, receipts: map[string][]string{}, media: map[string][]byte{},
+		typing: map[string]bool{}, receipts: map[string][]string{}, read: map[string]map[string]receipt{}, media: map[string][]byte{},
 		mediaFail: map[string]int{}, tokenValid: true, uploadSize: 52428800,
 	}
 	s.srv = httptest.NewServer(http.HandlerFunc(s.serve))
@@ -191,6 +204,27 @@ func (s *Server) PostType(roomID, sender, eventType string, content map[string]a
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.append(s.room(roomID), eventType, sender, content, nil, ts).EventID
+}
+
+// PostID puts a message with this event id, for the ids of other room versions.
+func (s *Server) PostID(roomID, sender, eventID string, content map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.append(s.room(roomID), "m.room.message", sender, content, nil, 0).EventID = eventID
+}
+
+// SetReceipt sets the bot's public read receipt, as of an earlier life.
+func (s *Server) SetReceipt(roomID, eventID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.setRead(roomID, "m.read", eventID)
+}
+
+// UploadedBytes counts the bytes of every upload that have arrived, also of a running or cut one.
+func (s *Server) UploadedBytes() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.uploadedBytes
 }
 
 // PostRaw puts a message whose content is served exactly as given, for JSON that a Go map cannot
@@ -315,7 +349,8 @@ func (s *Server) FailMedia(mediaID string, status int) {
 	s.mu.Unlock()
 }
 
-// SetUploadSize sets the size /media/config reports; 0 reports none.
+// SetUploadSize sets the size /media/config reports and above which an upload is refused; 0
+// reports and refuses none.
 func (s *Server) SetUploadSize(n int64) { s.mu.Lock(); s.uploadSize = n; s.mu.Unlock() }
 
 // Read back what the bot did.
@@ -417,6 +452,14 @@ func clone(e Event) Event {
 	return c
 }
 
+func (s *Server) setRead(roomID, receiptType, eventID string) {
+	if s.read[roomID] == nil {
+		s.read[roomID] = map[string]receipt{}
+	}
+	s.readSeq++
+	s.read[roomID][receiptType] = receipt{eventID, baseTS + s.readSeq}
+}
+
 func (s *Server) room(id string) *room {
 	r := s.rooms[id]
 	if r == nil {
@@ -503,8 +546,11 @@ func (r *recorder) WriteHeader(status int)      { r.status = status }
 func (r *recorder) Write(b []byte) (int, error) { return r.body.Write(b) }
 
 func (s *Server) serve(w http.ResponseWriter, req *http.Request) {
-	body, _ := io.ReadAll(req.Body)
-	req.Body = io.NopCloser(bytes.NewReader(body))
+	var body []byte
+	if req.URL.Path != uploadPath { // an upload is read as it arrives
+		body, _ = io.ReadAll(req.Body)
+		req.Body = io.NopCloser(bytes.NewReader(body))
+	}
 	segments := strings.Split(req.URL.EscapedPath(), "/")
 	for i, seg := range segments {
 		if u, err := url.PathUnescape(seg); err == nil {
@@ -617,7 +663,7 @@ func (s *Server) dispatch(w http.ResponseWriter, req *http.Request, seg []string
 	if seg[2] == "media" { // the old, unauthenticated media paths
 		if len(seg) >= 5 && seg[3] == "v3" && seg[4] == "upload" && req.Method == http.MethodPost {
 			if s.checkToken(w, req) {
-				s.upload(w, req, body)
+				s.upload(w, req)
 			}
 			return
 		}
@@ -707,6 +753,8 @@ func (s *Server) dispatch(w http.ResponseWriter, req *http.Request, seg []string
 		}
 	case req.Method == http.MethodGet && matches(rest, "rooms", "*", "messages"):
 		s.messages(w, rest[1], q)
+	case req.Method == http.MethodGet && matches(rest, "rooms", "*", "event", "*"):
+		s.event(w, rest[1], rest[3])
 	case req.Method == http.MethodGet && matches(rest, "rooms", "*", "context", "*"):
 		s.context(w, rest[1], rest[3])
 	case req.Method == http.MethodPut && matches(rest, "rooms", "*", "send", "*", "*"):
@@ -732,6 +780,7 @@ func (s *Server) dispatch(w http.ResponseWriter, req *http.Request, seg []string
 	case req.Method == http.MethodPost && matches(rest, "rooms", "*", "receipt", "*", "*"):
 		if s.joined(w, rest[1]) != nil {
 			s.receipts[rest[1]] = append(s.receipts[rest[1]], rest[4])
+			s.setRead(rest[1], rest[3], rest[4])
 			writeJSON(w, 200, map[string]any{})
 		}
 	case req.Method == http.MethodGet && matches(rest, "directory", "room", "*"):
@@ -987,21 +1036,38 @@ func (s *Server) messages(w http.ResponseWriter, roomID string, q url.Values) {
 	writeJSON(w, 200, resp)
 }
 
+func (s *Server) find(r *room, eventID string) *Event {
+	if i := slices.IndexFunc(r.timeline, func(e *Event) bool { return e.EventID == eventID }); i >= 0 {
+		return r.timeline[i]
+	}
+	return nil
+}
+
+func (s *Server) event(w http.ResponseWriter, roomID, eventID string) {
+	r := s.joined(w, roomID)
+	if r == nil {
+		return
+	}
+	if e := s.find(r, eventID); e != nil {
+		writeJSON(w, 200, s.client(e, true))
+		return
+	}
+	matrixError(w, 404, "M_NOT_FOUND", "Event not found", nil)
+}
+
 func (s *Server) context(w http.ResponseWriter, roomID, eventID string) {
 	r := s.joined(w, roomID)
 	if r == nil {
 		return
 	}
-	for _, e := range r.timeline {
-		if e.EventID == eventID {
-			resp := map[string]any{"end": "t" + strconv.Itoa(e.pos), "event": s.client(e, true),
-				"events_before": []any{}, "events_after": []any{}, "state": []any{}}
-			if !s.noContext {
-				resp["start"] = "t" + strconv.Itoa(e.pos-1)
-			}
-			writeJSON(w, 200, resp)
-			return
+	if e := s.find(r, eventID); e != nil {
+		resp := map[string]any{"end": "t" + strconv.Itoa(e.pos), "event": s.client(e, true),
+			"events_before": []any{}, "events_after": []any{}, "state": []any{}}
+		if !s.noContext {
+			resp["start"] = "t" + strconv.Itoa(e.pos-1)
 		}
+		writeJSON(w, 200, resp)
+		return
 	}
 	matrixError(w, 404, "M_NOT_FOUND", "Event not found", nil)
 }
@@ -1022,10 +1088,34 @@ func (s *Server) download(w http.ResponseWriter, server, mediaID string) {
 	_, _ = w.Write(data)
 }
 
-func (s *Server) upload(w http.ResponseWriter, req *http.Request, body []byte) {
+func (s *Server) upload(w http.ResponseWriter, req *http.Request) {
+	s.mu.Lock()
+	limit := s.uploadSize
+	s.mu.Unlock()
+	if limit > 0 && req.ContentLength > limit {
+		_, _ = io.Copy(io.Discard, req.Body)
+		matrixError(w, 413, "M_TOO_LARGE", "Upload request body is too large", nil)
+		return
+	}
+	var data []byte
+	chunk := make([]byte, 32<<10)
+	for {
+		n, err := req.Body.Read(chunk)
+		data = append(data, chunk[:n]...)
+		s.mu.Lock()
+		s.uploadedBytes += int64(n)
+		s.mu.Unlock()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			matrixError(w, 400, "M_UNKNOWN", "Upload was cut", nil)
+			return
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.uploads = append(s.uploads, Upload{req.URL.Query().Get("filename"), req.Header.Get("Content-Type"), body})
+	s.uploads = append(s.uploads, Upload{req.URL.Query().Get("filename"), req.Header.Get("Content-Type"), data})
 	writeJSON(w, 200, map[string]any{"content_uri": fmt.Sprintf("mxc://%s/up%d", s.serverName(), len(s.uploads))})
 }
 
@@ -1039,6 +1129,9 @@ type filterDef struct {
 		State struct {
 			Types []string `json:"types"`
 		} `json:"state"`
+		Ephemeral struct {
+			Types []string `json:"types"`
+		} `json:"ephemeral"`
 	} `json:"room"`
 }
 
@@ -1157,7 +1250,11 @@ func (s *Server) syncRooms(since int, hasSince, fullState bool, def filterDef) m
 				}
 			}
 			if len(tl) > 0 || len(state) > 0 {
-				join[id] = s.roomBody(state, tl, limited)
+				body := s.roomBody(state, tl, limited)
+				if !hasSince {
+					body["ephemeral"] = map[string]any{"events": s.receiptEvents(id, def.Room.Ephemeral.Types)}
+				}
+				join[id] = body
 			}
 		case (m == "leave" || m == "ban") && hasSince && changed:
 			var tl []*Event
@@ -1171,6 +1268,21 @@ func (s *Server) syncRooms(since int, hasSince, fullState bool, def filterDef) m
 		}
 	}
 	return map[string]any{"invite": invite, "join": join, "leave": leave}
+}
+
+func (s *Server) receiptEvents(roomID string, types []string) []map[string]any {
+	out := []map[string]any{}
+	if len(s.read[roomID]) == 0 || !wanted(&Event{Type: "m.receipt"}, types) {
+		return out
+	}
+	content := map[string]map[string]any{}
+	for receiptType, r := range s.read[roomID] {
+		if content[r.eventID] == nil {
+			content[r.eventID] = map[string]any{}
+		}
+		content[r.eventID][receiptType] = map[string]any{s.UserID: map[string]any{"ts": r.ts}}
+	}
+	return append(out, map[string]any{"type": "m.receipt", "content": content})
 }
 
 func strippedType(e *Event, bot string) bool {
