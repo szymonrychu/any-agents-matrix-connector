@@ -52,7 +52,7 @@ env = { GOFLAGS = "-tags=nodynamic" }
 run = "go-licenses check ./cmd/... --allowed_licenses=Apache-2.0,BSD-2-Clause,BSD-3-Clause,MIT,ISC,MPL-2.0 --ignore github.com/segmentio/asm"
 
 [tasks."check:chart"]
-description = "Check that release.yml publishes both charts with the release version"
+description = "Lint and render the chart; release.yml publishes both charts with the release version"
 run = "scripts/check-chart.sh"
 
 [tasks."check:hygiene"]

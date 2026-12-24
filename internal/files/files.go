@@ -121,7 +121,7 @@ func (f *Files) sendFile(ctx context.Context, _ *mcp.CallToolRequest, in sendFil
 		ID: rand.Text(), Namespace: t.Room.Namespace, Room: t.Room.Name, RoomID: t.Room.RoomID,
 		Name: media.SafeName(in.Name), Text: in.Text, ReplyTo: in.ReplyTo, Ends: f.now().Add(addressTTL).UTC(),
 	}
-	out := sendFileAnswer{Command: "curl -sSf -T <file> " + f.baseURL + filesPath + f.sign(a), ExpiresAt: a.Ends, MaxBytes: limit}
+	out := sendFileAnswer{Command: "curl -sS --fail-with-body -T <file> " + f.baseURL + filesPath + f.sign(a), ExpiresAt: a.Ends, MaxBytes: limit}
 	raw, err := json.Marshal(out)
 	if err != nil {
 		return nil, nil, err

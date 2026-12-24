@@ -1,0 +1,46 @@
+{{- $fullname := include "amc.fullname" . -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "amc.labels" . | nindent 4 }}
+# The pod mounts its own projected token (see the Deployment).
+automountServiceAccountToken: false
+{{- /* An empty resourceNames would open every Secret, and "required" lets an empty list through. */}}
+{{- if not .Values.secrets }}{{ fail "secrets: name the Secrets the connector may read (bot token, <pool>-token)" }}{{ end }}
+{{- range .Values.namespaces }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $fullname }}
+  namespace: {{ . }}
+  labels:
+    {{- include "amc.labels" $ | nindent 4 }}
+rules:
+  - apiGroups: [any-agents.io]
+    resources: [agentmatrixconnectors, agentmatrixrooms]
+    verbs: [get, list, watch]
+  - apiGroups: [any-agents.io]
+    resources: [agentmatrixconnectors/status, agentmatrixrooms/status]
+    verbs: [get, update, patch]
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: {{ toJson $.Values.secrets }}
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $fullname }}
+  namespace: {{ . }}
+  labels:
+    {{- include "amc.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $fullname }}
+subjects:
+  - {kind: ServiceAccount, name: {{ $fullname }}, namespace: {{ $.Release.Namespace }}}
+{{- end }}

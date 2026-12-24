@@ -1,0 +1,55 @@
+image:
+  repository: ghcr.io/szymonrychu/any-agents-matrix-connector
+  # Empty is the chart's appVersion.
+  tag: ""
+  # Wins over tag.
+  digest: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+commonLabels: {}
+nodeSelector: {}
+resources: {}
+
+operator:
+  # The API Service of any-agents-session-operator, for example
+  # http://operator-api.example.com:8080. Required.
+  url: ""
+
+# Where the AgentMatrixConnector and AgentMatrixRoom objects, their Secrets and the SessionPools
+# live. They must exist. Required.
+namespaces: []
+
+# The only Secrets the connector may read in those namespaces: the bot token of each connector
+# and the token of each pool (<pool>-token). Required.
+secrets: []
+
+# The MCP server, for the MCP gateway of the operator.
+tools:
+  port: 8080
+  auth:
+    # The token the gateway sends; the AgentMcpServer names a Secret with the same text.
+    # value: the chart makes a Secret of it. secretFrom: name is an existing Secret of the release
+    # namespace, value is the KEY in it. Set one. Required.
+    token: {value: "", secretFrom: {name: "", value: ""}}
+
+# Uploads of files from session pods.
+files:
+  port: 8081
+
+clusterDomain: cluster.local
+
+# Ingress only. 8080 admits gatewayFrom, 8081 the session pods of namespaces, 9090 (metrics)
+# metricsFrom. Both lists are NetworkPolicy peers ("from" entries).
+networkPolicy:
+  enabled: false
+  # The pods of the operator's MCP gateway, for example:
+  #   - namespaceSelector:
+  #       matchLabels: {kubernetes.io/metadata.name: agents}
+  #     podSelector:
+  #       matchLabels:
+  #         app.kubernetes.io/name: any-agents-session-operator
+  #         app.kubernetes.io/component: mcp-gateway
+  # Required when enabled.
+  gatewayFrom: []
+  metricsFrom: []

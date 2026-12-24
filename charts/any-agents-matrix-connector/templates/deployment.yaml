@@ -1,0 +1,95 @@
+{{- $fullname := include "amc.fullname" . -}}
+{{- $token := include "amc.tokenRef" . | fromJson -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "amc.labels" . | nindent 4 }}
+spec:
+  # One copy, stopped before the next one starts: two would both read the rooms.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "amc.selector" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "amc.labels" . | nindent 8 }}
+      {{- with .Values.tools.auth.token.value }}
+      annotations:
+        any-agents.io/token-checksum: {{ . | toString | sha256sum }}
+      {{- end }}
+    spec:
+      # Above the 20s the process takes to stop.
+      terminationGracePeriodSeconds: 30
+      serviceAccountName: {{ $fullname }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: connector
+          image: {{ include "amc.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [serve]
+          env:
+            - name: OPERATOR_URL
+              value: {{ required "operator.url is required" .Values.operator.url | quote }}
+            - name: NAMESPACES
+              value: {{ include "amc.namespaces" . | quote }}
+            - name: TOOLS_TOKEN
+              valueFrom: {secretKeyRef: {name: {{ $token.name | quote }}, key: {{ $token.key | quote }}}}
+            - name: FILES_URL
+              value: {{ printf "http://%s.%s.svc.%s:%d" $fullname .Release.Namespace .Values.clusterDomain (int .Values.files.port) | quote }}
+            - name: TOOLS_ADDR
+              value: {{ printf ":%d" (int .Values.tools.port) | quote }}
+            - name: FILES_ADDR
+              value: {{ printf ":%d" (int .Values.files.port) | quote }}
+          ports:
+            - {name: tools, containerPort: {{ int .Values.tools.port }}}
+            - {name: files, containerPort: {{ int .Values.files.port }}}
+            - {name: metrics, containerPort: 9090}
+          livenessProbe:
+            httpGet: {path: /healthz, port: metrics}
+          readinessProbe:
+            httpGet: {path: /readyz, port: metrics}
+            periodSeconds: 5
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: tmp, mountPath: /tmp}
+            - {name: kube-api-access, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        # A token for this pod only with a limited life (the kubelet renews it), and the CA.
+        - name: kube-api-access
+          projected:
+            defaultMode: 0444
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 3600}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]
+              - downwardAPI:
+                  items: [{path: namespace, fieldRef: {fieldPath: metadata.namespace}}]
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

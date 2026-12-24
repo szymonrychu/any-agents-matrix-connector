@@ -111,7 +111,7 @@ func (e *env) address(t *testing.T, args map[string]any) (string, toolAnswer) {
 	if err := json.Unmarshal([]byte(text), &out); err != nil {
 		t.Fatal(err)
 	}
-	url, ok := strings.CutPrefix(out.Command, "curl -sSf -T <file> ")
+	url, ok := strings.CutPrefix(out.Command, "curl -sS --fail-with-body -T <file> ")
 	if !ok || !strings.HasPrefix(url, e.url+"/files/") {
 		t.Fatalf("command %q", out.Command)
 	}
