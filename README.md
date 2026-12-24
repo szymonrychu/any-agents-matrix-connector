@@ -52,7 +52,7 @@ Values (see [values.yaml](charts/any-agents-matrix-connector/values.yaml) for al
 
 ## The objects
 
-[docs/examples/messenger.yaml](docs/examples/messenger.yaml) has a full set. Create the connector first, then the rooms. A room object that is added later starts at that moment: older messages do not reach the agent. On the first start the connector goes on after the bot's last read message; from then on it keeps the last posted message of each room itself, so another client that marks messages as read changes nothing.
+[docs/examples/messenger.yaml](docs/examples/messenger.yaml) has a full set. Create the connector first, then the rooms. A room object that is added later starts at that moment: older messages do not reach the agent. On the first start the connector goes on after the bot's last read message; from then on it keeps its place in each room itself, so another client that marks messages as read changes nothing.
 
 `AgentMatrixConnector` (`amc`) is one Matrix account: `homeserverURL`, `userID`, `accessTokenSecretRef`, `bridge.botIDs` and `bridge.selfIDs` for bridged chats, `startPrompt` and `followupPrompt`.
 

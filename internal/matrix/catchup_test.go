@@ -231,3 +231,43 @@ func TestOldTimestampDoesNotEndTheCatchUp(t *testing.T) {
 	r.once()
 	r.want("chat", "one,two")
 }
+
+// What was ignored stays ignored: new settings do not bring it back after a restart.
+func TestIgnoredMessagesStayIgnoredAfterARestart(t *testing.T) {
+	tests := map[string]struct {
+		before func(*contract.Room)
+		say    func(*rig)
+		want   string
+	}{
+		"allowedSenders widened": {
+			before: func(o *contract.Room) { o.AllowedSenders = []string{alice} },
+			say: func(r *rig) {
+				r.say("first")
+				r.f.Post(roomA, "@bob:example.com", text("bob weeks ago"))
+			},
+			want: "first",
+		},
+		"trigger from Mention to All, never posted from": {
+			before: func(o *contract.Room) { o.MentionOnly = true },
+			say: func(r *rig) {
+				r.say("chatter 1")
+				r.say("chatter 2")
+			},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.object("owner", roomA, "chat", tt.before)
+			r.once()
+			tt.say(r)
+			r.once()
+			r.clock = r.clock.Add(saveEvery)
+			r.once()
+			r.object("owner", roomA, "chat")
+			r.restart()
+			r.once()
+			r.want("chat", tt.want)
+		})
+	}
+}

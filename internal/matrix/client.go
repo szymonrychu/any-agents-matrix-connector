@@ -263,10 +263,10 @@ func (c *Client) positionType() string {
 
 type savedPosition struct {
 	NextBatch string            `json:"next_batch"`
-	Posted    map[string]string `json:"posted,omitempty"` // room id to its last posted event
+	Posted    map[string]string `json:"posted,omitempty"` // room id to the last event posted or ignored
 }
 
-// Position is the saved sync position, empty without one, and the last posted event of each room.
+// Position is the saved sync position, empty without one, and the place of each room.
 func (c *Client) Position(ctx context.Context) (string, map[string]string, error) {
 	var p savedPosition
 	err := c.mapError(ctx, c.mx.GetAccountData(ctx, c.positionType(), &p))
@@ -276,7 +276,7 @@ func (c *Client) Position(ctx context.Context) (string, map[string]string, error
 	return p.NextBatch, p.Posted, err
 }
 
-// SavePosition keeps the sync position and the posted events in the bot's account data.
+// SavePosition keeps the sync position and the places of the rooms in the bot's account data.
 func (c *Client) SavePosition(ctx context.Context, next string, posted map[string]string) error {
 	return c.mapError(ctx, c.mx.SetAccountData(ctx, c.positionType(), savedPosition{next, posted}))
 }

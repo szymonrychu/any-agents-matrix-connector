@@ -102,9 +102,9 @@ func (r *loopRoom) learn(jr *joinedRoom) {
 }
 
 // Loop reads the sync stream of one connector object and posts the messages of its rooms. It keeps
-// its position and the last posted event of each room in the bot's account data. The position is
+// its position and the place of each room (the last event posted or ignored) in the bot's account data. The position is
 // saved only after the messages before it were posted, or their room is held: a held room is read
-// back to its last posted event, also by a later process.
+// back to its place, also by a later process.
 type Loop struct {
 	c   *Client
 	con contract.Connector
@@ -123,7 +123,7 @@ type Loop struct {
 	savedAt         time.Time
 	unsaved         bool // messages were handled since the last save
 	rooms           map[string]*loopRoom
-	posted          map[string]string // room id to its last posted event
+	posted          map[string]string // room id to the last event posted or ignored
 }
 
 // NewLoop makes the loop; it calls nothing.
@@ -283,7 +283,7 @@ func (l *Loop) pass(ctx context.Context) error {
 }
 
 // behind says whether a room has missed messages that could not be read yet. A held room does not
-// count: it is read back to its last posted event when its pool returns.
+// count: it is read back to its place when its pool returns.
 func (l *Loop) behind() bool {
 	for _, r := range l.rooms {
 		if r.joined && r.behind && !r.held && !r.encrypted {

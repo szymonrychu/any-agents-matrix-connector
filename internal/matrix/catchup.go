@@ -15,9 +15,9 @@ const (
 	catchUpMax  = 500
 )
 
-// catchUp reads the room back from now to the last posted event or the bot's own join, at most
+// catchUp reads the room back from now to its place (the last event posted or ignored) or the bot's own join, at most
 // 500 events. It returns the events in the order of the room and the age below which a message is
-// not for the agent. fresh says that there is no saved position: then, without a posted event, the
+// not for the agent. fresh says that there is no saved position: then, without a place, the
 // read receipt says where to go on, however old the message.
 func (l *Loop) catchUp(ctx context.Context, room contract.Room, fresh bool) ([]json.RawMessage, time.Time, error) {
 	last, cutoff := l.posted[room.RoomID], room.Created

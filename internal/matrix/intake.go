@@ -169,6 +169,10 @@ loop:
 	for _, raw := range events {
 		m, ok := l.intake(room, raw, cutoff)
 		if !ok {
+			// What is ignored is done with: other settings must not bring it back.
+			if e, ok := decodeEvent(raw); ok && e.EventID != "" {
+				l.posted[room.RoomID] = e.EventID
+			}
 			continue
 		}
 		err := l.post(ctx, room, state, m)
