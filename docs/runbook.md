@@ -24,7 +24,7 @@ Logs carry ids, sizes and reason codes, never message text, names or tokens. On 
 | `ConnectorNotFound` | no connector with the name of `connectorRef` | create it, or fix the name |
 | `ConnectorNotAccepted` | the connector of the room has a problem of its own | look at the connector |
 | `Duplicate` | an older room object has the same `connectorRef` and `roomID` | delete one |
-| `NotJoined` | the bot is not in the room | invite the bot; it joins by itself |
+| `NotJoined` | the bot is not in the room, or joining it failed | invite the bot; it joins by itself. The log says `cannot join the room` |
 | `Encrypted` | the room is encrypted, which is not supported | use a room without encryption |
 | `PoolNotFound` | the pool or `<pool>-token` is missing, or may not be read | see "Held rooms" |
 
@@ -32,7 +32,7 @@ Logs carry ids, sizes and reason codes, never message text, names or tokens. On 
 
 | Reason | Meaning | What to do |
 |---|---|---|
-| `Unreachable` | the homeserver does not answer | check `homeserverURL` and the homeserver; it tries again |
+| `Unreachable` | the homeserver does not answer, or refuses a request (`error_kind=matrix_refused` in the log) | check `homeserverURL` and the homeserver; it tries again |
 | `TokenRefused` | the homeserver refuses the token, or it is another user's than `userID` | see "Refused token" |
 
 ## Held rooms
@@ -42,11 +42,15 @@ A room with `PoolNotFound` is held: its messages stay in Matrix, the other rooms
 1. Check that the `SessionPool` of `poolRef` and the Secret `<pool>-token` are in the namespace of the room.
 2. Check that the chart value `secrets` names `<pool>-token`.
 
-When the pool answers again, the room catches up with what came after the bot's last read message, at most 500 events. Older ones are left out, and the log says so.
+When the pool answers again, the room catches up with what came after the last message the connector posted from it, at most 500 events. Older ones are left out, and the log says so.
 
 While the operator cannot be reached, no room is held: the messages wait and the log says `operator unavailable`. Check `operator.url` and that the operator admits the connector (`networkPolicy.apiIngressFrom` of the operator).
 
 A message the operator will never take is logged as `message refused, passed over` and counted `refused`. It is not sent again.
+
+## Rooms that cannot be read
+
+`cannot read the history of the room` in the log: the connector missed messages of that room (a restart, a burst, an outage) and the homeserver does not give them. The other rooms go on, the room is tried again at each pass, and nothing of it is posted until its missed messages are. Its status can still be `Accepted: True`. Meanwhile the saved place does not move, so fix the room, or delete its object when it is not wanted.
 
 ## Refused token
 
@@ -67,6 +71,6 @@ Back: delete the `AgentMatrixRoom`, then remove the deny rule.
 
 ## Restarts and the saved place
 
-The connector keeps its place in the message stream in the account data of the bot, one entry per connector object. After a restart it goes on there; a message it had already posted is taken by the operator only once. If the entry is lost, for example after the object got another name, it goes on after the bot's last read message in each room.
+The connector keeps its place in the message stream in the account data of the bot, one entry per connector object. The entry holds the place and, for each room, the last message posted from it. After a restart it goes on there and reads each room back to that message; a message it had already posted is taken by the operator only once. If the entry is lost, for example after the object got another name, it goes on after the bot's last read message in each room.
 
 It runs as one copy. A restart ends the open upload addresses: ask the agent to call `matrix_send_file` again.

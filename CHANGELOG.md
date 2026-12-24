@@ -10,7 +10,8 @@
 
 ### Added
 
-- The CRDs `AgentMatrixConnector` and `AgentMatrixRoom`: rooms feed a `SessionPool` of any-agents-session-operator.
+- The CRDs `AgentMatrixConnector` and `AgentMatrixRoom`: rooms feed a `SessionPool` of any-agents-session-operator. `roomID` of a room object cannot be changed.
+- A room that cannot be joined or read, and a pool that is missing, stop only the rooms concerned; their messages are caught up later, also after a restart.
 - MCP tools `matrix_send`, `matrix_send_file`, `matrix_react`, `matrix_attachment` and `matrix_history`, for the room of the calling session.
 - File uploads with curl to a one-time address.
 - Metrics `amc_*`.

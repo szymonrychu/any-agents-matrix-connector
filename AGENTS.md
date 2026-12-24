@@ -11,7 +11,7 @@ All packages are under `internal/` except `cmd/` and `api/`.
 - `internal/app`: runs the process: one sync loop per connector object, the tools, uploads and metrics ports
 - `internal/cli`: cobra commands `serve`, `version`; `cli.Root()` builds the tree
 - `internal/config`: all settings
-- `internal/contract`: types and interfaces shared by the parts; a part imports this, not another part. `contracttest` holds fakes
+- `internal/contract`: types and interfaces shared by the parts; what one part calls of another goes through this. `tools` also uses `matrix` for events and ids, and `files` uses `tools`, `matrix` and `media`. `contracttest` holds fakes
 - `internal/objects`: the cache of the two CRDs, Secrets and status
 - `internal/operator`: client of the session operator; `fakeoperator` for tests
 - `internal/matrix`: the homeserver client, the event parsing and the sync loop; `fakesynapse` is the fake server of the tests

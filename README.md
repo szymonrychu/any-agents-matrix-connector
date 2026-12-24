@@ -52,11 +52,13 @@ Values (see [values.yaml](charts/any-agents-matrix-connector/values.yaml) for al
 
 ## The objects
 
-[docs/examples/messenger.yaml](docs/examples/messenger.yaml) has a full set. Create the connector first, then the rooms. A room object that is added later starts at that moment: older messages do not reach the agent. On the first start the connector goes on after the bot's last read message.
+[docs/examples/messenger.yaml](docs/examples/messenger.yaml) has a full set. Create the connector first, then the rooms. A room object that is added later starts at that moment: older messages do not reach the agent. On the first start the connector goes on after the bot's last read message; from then on it keeps the last posted message of each room itself, so another client that marks messages as read changes nothing.
 
 `AgentMatrixConnector` (`amc`) is one Matrix account: `homeserverURL`, `userID`, `accessTokenSecretRef`, `bridge.botIDs` and `bridge.selfIDs` for bridged chats, `startPrompt` and `followupPrompt`.
 
 `AgentMatrixRoom` (`amr`) is one room: `connectorRef`, `roomID`, `poolRef`, `trigger` (`All` or `Mention`), `allowedSenders`, and prompts that win over those of the connector.
+
+`roomID` cannot be changed: make another object. The session of a room is named after its object, so an object deleted and made again under the same name for another room would be joined by a session that is still living. Give it another name, or delete that session first.
 
 The prompts are Go templates with `.room.name`, `.sender.name`, `.eventId` and `.text`. The text comes from whoever writes in the room, so do not start a template with `{{ .text }}`: a message can start with `/`.
 
@@ -100,6 +102,7 @@ A missing reference shows as `Accepted: False` with the reason. Only the rooms c
 | the connector of a room | the room: `ConnectorNotFound` |
 | the bot token Secret of a connector | the connector: `SecretNotFound`, its rooms: `ConnectorNotAccepted`. It goes on where it stopped |
 | the pool of a room, or `<pool>-token` | the room: `PoolNotFound`. It is held and caught up when the pool is back, at most 500 events |
+| the bot's access to a room, or its history | that room: `NotJoined`, or a line in the log. The other rooms go on, and it is tried again |
 
 A Secret that is not in `secrets` counts as missing. All reasons are in the [runbook](docs/runbook.md).
 
