@@ -10,9 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/crash"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/crash"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 func (c *Chat) react(ctx context.Context, _ *mcp.CallToolRequest, in reactIn) (*mcp.CallToolResult, sendOut, error) {

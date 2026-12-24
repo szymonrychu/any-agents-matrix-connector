@@ -1,5 +1,5 @@
 version: 2
-project_name: kagent-matrix-connector
+project_name: any-agents-matrix-connector
 
 snapshot:
   version_template: "{{ incpatch .Version }}-snapshot"
@@ -11,9 +11,9 @@ before:
     - scripts/gen-notices.sh
 
 builds:
-  - id: kagent-matrix-connector
-    main: ./cmd/kagent-matrix-connector
-    binary: kagent-matrix-connector
+  - id: any-agents-matrix-connector
+    main: ./cmd/any-agents-matrix-connector
+    binary: any-agents-matrix-connector
     env:
       - CGO_ENABLED=0
     goos: [linux, darwin, windows]
@@ -22,14 +22,14 @@ builds:
     tags: [nodynamic]
     ldflags:
       - -s -w
-      - -X github.com/szymonrychu/kagent-matrix-connector/internal/version.Version={{ .Version }}
-      - -X github.com/szymonrychu/kagent-matrix-connector/internal/version.Commit={{ .FullCommit }}
-      - -X github.com/szymonrychu/kagent-matrix-connector/internal/version.Date={{ .CommitDate }}
+      - -X github.com/szymonrychu/any-agents-matrix-connector/internal/version.Version={{ .Version }}
+      - -X github.com/szymonrychu/any-agents-matrix-connector/internal/version.Commit={{ .FullCommit }}
+      - -X github.com/szymonrychu/any-agents-matrix-connector/internal/version.Date={{ .CommitDate }}
 
 archives:
-  - id: kagent-matrix-connector
+  - id: any-agents-matrix-connector
     formats: [zip]
-    name_template: "kagent-matrix-connector_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    name_template: "any-agents-matrix-connector_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files:
       - LICENSE
       - README.md
@@ -45,11 +45,11 @@ sboms:
 
 dockers_v2:
   - id: image
-    ids: [kagent-matrix-connector]
+    ids: [any-agents-matrix-connector]
     dockerfile: Dockerfile
     platforms: [linux/amd64, linux/arm64]
     images:
-      - ghcr.io/szymonrychu/kagent-matrix-connector
+      - ghcr.io/szymonrychu/any-agents-matrix-connector
     tags:
       - "{{ .Version }}"
       # The floating tags only move forward: TAG_MINOR / TAG_LATEST are set by
@@ -59,7 +59,7 @@ dockers_v2:
     # BuildKit SBOM attestation attached to the pushed image (not loadable locally).
     sbom: true
     labels:
-      org.opencontainers.image.source: "https://github.com/szymonrychu/kagent-matrix-connector"
+      org.opencontainers.image.source: "https://github.com/szymonrychu/any-agents-matrix-connector"
       org.opencontainers.image.licenses: Apache-2.0
       org.opencontainers.image.revision: "{{ .FullCommit }}"
       org.opencontainers.image.version: "{{ .Version }}"
@@ -67,5 +67,5 @@ dockers_v2:
 release:
   github:
     owner: szymonrychu
-    name: kagent-matrix-connector
+    name: any-agents-matrix-connector
   prerelease: auto

@@ -18,10 +18,10 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/roomactions"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/roomactions"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/settings"
 )
 
 //go:embed templates/*.html

@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/prompt"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/prompt"
 )
 
 func TestSettings_DefaultAgent(t *testing.T) {

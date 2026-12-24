@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
 )
 
 // Question is the text that posts question n of total in the room: the text, one line for each

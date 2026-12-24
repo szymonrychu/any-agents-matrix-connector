@@ -11,17 +11,17 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/errkind"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/errkind"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/anonymize"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/crash"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/anonymize"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/crash"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/policy"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/settings"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 // The event types the outbox sends.

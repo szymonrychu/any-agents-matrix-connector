@@ -9,8 +9,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store/storetest"
 )
 
 const ownerRoom = "!owner:example.com"

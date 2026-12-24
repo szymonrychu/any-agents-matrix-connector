@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent/fakekagent"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/kagent/fakekagent"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 // TestE2E_Isolation: two rooms, two sessions of one agent, at the same time. Each turn writes a
@@ -63,7 +63,7 @@ func TestE2E_Isolation(t *testing.T) {
 			return
 		}
 		req, _ := http.NewRequest(http.MethodPut, address.URL, bytes.NewReader([]byte("file "+word))) //nolint:noctx // test
-		req.Header.Set("Authorization", "Bearer "+r.fk.ActorJWT(tn.Session, "kagent-matrix-connector"))
+		req.Header.Set("Authorization", "Bearer "+r.fk.ActorJWT(tn.Session, "any-agents-matrix-connector"))
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil || resp.StatusCode != http.StatusOK {
 			t.Errorf("PUT of %s: %v %v", word, err, resp)

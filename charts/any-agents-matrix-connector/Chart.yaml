@@ -1,0 +1,12 @@
+apiVersion: v2
+name: any-agents-matrix-connector
+description: "Connects Matrix rooms to kagent agents: one connector pod with a tools and files port, a page port and a metrics port"
+type: application
+version: 0.0.0
+appVersion: "0.0.1"
+home: https://github.com/szymonrychu/any-agents-matrix-connector
+sources:
+  - https://github.com/szymonrychu/any-agents-matrix-connector
+license: Apache-2.0
+annotations:
+  org.opencontainers.image.source: https://github.com/szymonrychu/any-agents-matrix-connector

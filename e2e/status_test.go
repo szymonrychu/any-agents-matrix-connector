@@ -14,10 +14,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/szymonrychu/kagent-matrix-connector/api/v1alpha1"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent/fakekagent"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/kagent/fakekagent"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/settings"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 // apiProxy forwards to the API server and can be taken away and brought back on the same address.

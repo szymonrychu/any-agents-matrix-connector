@@ -26,7 +26,7 @@ func TestCaller_Refused(t *testing.T) {
 	}{
 		"none":              {"-", 401},
 		"garbage":           {"abc", 401},
-		"wrong audience":    {w.cluster.sign(t, w.cluster.key, jose.RS256, w.claims([]string{"kagent-matrix-connector"}, console, time.Hour)), 401},
+		"wrong audience":    {w.cluster.sign(t, w.cluster.key, jose.RS256, w.claims([]string{"any-agents-matrix-connector"}, console, time.Hour)), 401},
 		"no audience":       {w.cluster.sign(t, w.cluster.key, jose.RS256, w.claims([]string{}, console, time.Hour)), 401},
 		"expired":           {w.cluster.sign(t, w.cluster.key, jose.RS256, w.claims([]string{audience}, console, -time.Minute)), 401},
 		"other key":         {w.cluster.sign(t, other, jose.RS256, w.claims([]string{audience}, console, time.Hour)), 401},

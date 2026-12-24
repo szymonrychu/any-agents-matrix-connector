@@ -1,4 +1,4 @@
-{{- define "kagent-matrix-connector.fullname" -}}
+{{- define "any-agents-matrix-connector.fullname" -}}
 {{- if contains .Chart.Name .Release.Name -}}
 {{- .Release.Name | trunc 63 | trimSuffix "-" -}}
 {{- else -}}
@@ -6,7 +6,7 @@
 {{- end -}}
 {{- end -}}
 
-{{- define "kagent-matrix-connector.labels" -}}
+{{- define "any-agents-matrix-connector.labels" -}}
 app.kubernetes.io/name: {{ .Chart.Name }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
@@ -14,13 +14,13 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" }}
 {{- end -}}
 
-{{- define "kagent-matrix-connector.selectorLabels" -}}
+{{- define "any-agents-matrix-connector.selectorLabels" -}}
 app.kubernetes.io/name: {{ .Chart.Name }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{/* Environment shared by the migrate init container and the service. */}}
-{{- define "kagent-matrix-connector.env" -}}
+{{- define "any-agents-matrix-connector.env" -}}
 - name: CONNECTOR_NAME
   value: {{ .Release.Name | quote }}
 - name: POD_NAMESPACE
@@ -44,14 +44,14 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{/* The pod's own token for the API server, in the place where clients look for it. */}}
-{{- define "kagent-matrix-connector.tokenMount" -}}
+{{- define "any-agents-matrix-connector.tokenMount" -}}
 - name: kube-api-access
   mountPath: /var/run/secrets/kubernetes.io/serviceaccount
   readOnly: true
 {{- end -}}
 
 {{/* A projected token with a limited life, for this pod only (kubelet renews it), the CA and the namespace. */}}
-{{- define "kagent-matrix-connector.tokenVolume" -}}
+{{- define "any-agents-matrix-connector.tokenVolume" -}}
 - name: kube-api-access
   projected:
     defaultMode: 420
@@ -75,7 +75,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 Settings that moved from the environment into the MatrixConnector object. The schema lets the name
 pass so that this guard can say where the value goes now (a bare "not allowed" would not).
 */}}
-{{- define "kagent-matrix-connector.movedSettings" -}}
+{{- define "any-agents-matrix-connector.movedSettings" -}}
 MATRIX_DEFAULT_POLICY: connector.spec.defaultPolicy
 MATRIX_GROUP_TRIGGER: connector.spec.groupTrigger
 MATRIX_OWNER_ROOM: connector.spec.ownerRoomID
@@ -104,8 +104,8 @@ MATRIX_HISTORY_CRAWL_MAX_EVENTS: connector.spec.history.crawlMaxEvents
 MATRIX_RETENTION_DAYS: connector.spec.history.retentionDays
 {{- end -}}
 
-{{- define "kagent-matrix-connector.guards" -}}
-{{- $moved := include "kagent-matrix-connector.movedSettings" . | fromYaml -}}
+{{- define "any-agents-matrix-connector.guards" -}}
+{{- $moved := include "any-agents-matrix-connector.movedSettings" . | fromYaml -}}
 {{- range $name, $field := $moved -}}
 {{- if hasKey $.Values.env $name -}}
 {{- fail (printf "env.%s was removed: set %s in the values instead (the MatrixConnector object, counted without a restart)" $name $field) -}}

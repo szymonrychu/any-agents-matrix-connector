@@ -18,12 +18,12 @@ import (
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/szymonrychu/kagent-matrix-connector/api/v1alpha1"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/bridge"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/roomops"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/kube"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/bridge"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/roomops"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/settings/kube"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 const (

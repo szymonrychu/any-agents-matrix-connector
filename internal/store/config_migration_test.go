@@ -3,7 +3,7 @@ package store_test
 import (
 	"testing"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store/storetest"
 )
 
 func TestConfigMigration_OnlyOneRowIsPossible(t *testing.T) {

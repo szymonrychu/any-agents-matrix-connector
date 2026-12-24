@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
 )
 
 const (
@@ -80,7 +80,7 @@ func TestConfig_Defaults(t *testing.T) {
 			DatabaseURL:   config.Secret(required["DATABASE_URL"]),
 			LogLevel:      slog.LevelInfo,
 			ShutdownGrace: 20 * time.Second,
-			ConnectorName: "kagent-matrix-connector",
+			ConnectorName: "any-agents-matrix-connector",
 			Namespace:     "kagent",
 		},
 		Matrix: config.Matrix{
@@ -99,7 +99,7 @@ func TestConfig_Defaults(t *testing.T) {
 			SendTimeout:  90 * time.Second,
 		},
 		Turns:   config.Turns{Identity: identity},
-		Tools:   config.Tools{Identity: identity, Addr: ":8080", Audience: "kagent-matrix-connector"},
+		Tools:   config.Tools{Identity: identity, Addr: ":8080", Audience: "any-agents-matrix-connector"},
 		Files:   config.Files{Identity: identity, PublicURL: "http://connector.example.com:8080", InlineMaxBytes: 5242880},
 		History: config.History{Identity: identity},
 		Bridge:  config.Bridge{UserID: "@bot:example.com", AccessToken: token},
@@ -118,7 +118,7 @@ func TestConfig_Defaults(t *testing.T) {
 			SyncTimeout:   30 * time.Second,
 		},
 		API: config.API{
-			Addr: ":8082", Audience: "kagent-matrix-connector-api", CallerIssuer: "https://kubernetes.default.svc.cluster.local",
+			Addr: ":8082", Audience: "any-agents-matrix-connector-api", CallerIssuer: "https://kubernetes.default.svc.cluster.local",
 			JWKSURL:    "https://kubernetes.default.svc.cluster.local/openid/v1/jwks",
 			JWKSCAFile: "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt", JWKSTokenFile: "/var/run/secrets/kubernetes.io/serviceaccount/token",
 			OIDCIssuer: "https://login.example.com/realms/main", OIDCGroup: "kagent", AlertsPerHour: 30,

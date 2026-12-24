@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent/fakekagent"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/kagent/fakekagent"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/matrix/fakesynapse"
 )
 
 // lab stands in for the old connector with its rules for one room: it answers each message of a

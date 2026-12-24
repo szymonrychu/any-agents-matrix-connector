@@ -9,13 +9,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/crash"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/media"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/prompt"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/crash"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/media"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/policy"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/prompt"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/settings"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 // The reason codes of runs, messages, bindings and files. Task 8 and the metrics read them.

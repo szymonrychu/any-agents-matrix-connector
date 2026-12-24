@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/matrix/fakesynapse"
 )
 
 func clientRig(t *testing.T) (*Client, *fakesynapse.Server) {

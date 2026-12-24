@@ -14,13 +14,13 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/outbox"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/tools"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/matrix"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/matrix/fakesynapse"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/outbox"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/tools"
 )
 
 // A session without a room learns nothing about the rooms of others: a message of another room

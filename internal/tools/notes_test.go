@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/prompt"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/prompt"
 )
 
 var sectionKeys = []string{"preferences", "requests", "work-in-progress", "provided-information", "repeatable-workflows"}

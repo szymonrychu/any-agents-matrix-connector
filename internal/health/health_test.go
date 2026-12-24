@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/health"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/health"
 )
 
 func get(t *testing.T, h http.Handler, path string) int {

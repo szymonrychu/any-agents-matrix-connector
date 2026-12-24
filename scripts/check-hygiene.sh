@@ -12,7 +12,7 @@ bad() { echo "hygiene: $*" >&2; fail=1; }
 # owner paths this project uses; Go module paths in .go, go.mod and go.sum are
 # covered by `go list -m all` below and the licenses job.
 public='www.apache.org|json-schema.org|matrix.to|kagent\.dev|pkg\.go\.dev|git\.k8s\.io|kubernetes\.default\.svc\.cluster\.local'
-allowed_paths='github\.com/(szymonrychu/(kagent-matrix-connector|any-sdd|any-rag)|gitleaks/gitleaks|google/go-licenses|kagent-dev/kagent$)|github\.com/segmentio/asm$|ghcr\.io/szymonrychu/(kagent-matrix-connector|any-sdd|any-rag|charts)|docker\.io/example/|gcr\.io/distroless/'
+allowed_paths='github\.com/(szymonrychu/(any-agents-matrix-connector|any-sdd|any-rag)|gitleaks/gitleaks|google/go-licenses|kagent-dev/kagent$)|github\.com/segmentio/asm$|ghcr\.io/szymonrychu/(any-agents-matrix-connector|any-sdd|any-rag|charts)|docker\.io/example/|gcr\.io/distroless/'
 scan() { git ls-files -z -- . ':!*_test.go' "$@" | xargs -0 grep -IhoE "$pat" | sort -u; }
 host_of() { sed -E 's#^https?://##; s#[/?\#].*##; s#.*@##; s#[^A-Za-z0-9.-].*##'; }
 pat='https?://[^][[:space:]"'"'"'<>()`]+'

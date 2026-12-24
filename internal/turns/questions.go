@@ -9,12 +9,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/anonymize"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/chunks"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/prompt"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/anonymize"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/chunks"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/policy"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/prompt"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 // declineReason is what the agent hears when a tool waits for an approval.

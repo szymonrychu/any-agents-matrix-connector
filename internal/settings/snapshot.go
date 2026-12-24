@@ -8,7 +8,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 // Data is what a Snapshot is made of. NewSnapshot copies it, so a Data that is changed afterwards

@@ -3,9 +3,9 @@
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "kagent-matrix-connector.fullname" . }}
+  name: {{ include "any-agents-matrix-connector.fullname" . }}
   labels:
-    {{- include "kagent-matrix-connector.labels" . | nindent 4 }}
+    {{- include "any-agents-matrix-connector.labels" . | nindent 4 }}
 spec:
   # One replica that is stopped before the next one starts: the connector holds
   # the Matrix sync position and the room state, so two must never run together.
@@ -14,11 +14,11 @@ spec:
     type: Recreate
   selector:
     matchLabels:
-      {{- include "kagent-matrix-connector.selectorLabels" . | nindent 6 }}
+      {{- include "any-agents-matrix-connector.selectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "kagent-matrix-connector.selectorLabels" . | nindent 8 }}
+        {{- include "any-agents-matrix-connector.selectorLabels" . | nindent 8 }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         {{- with .Values.podAnnotations }}
@@ -30,7 +30,7 @@ spec:
       {{- fail (printf "env.MATRIX_SHUTDOWN_GRACE_SECONDS (%d) must be below terminationGracePeriodSeconds (%d)" $grace (int .Values.terminationGracePeriodSeconds)) }}
       {{- end }}
       terminationGracePeriodSeconds: {{ int .Values.terminationGracePeriodSeconds }}
-      serviceAccountName: {{ include "kagent-matrix-connector.fullname" . }}
+      serviceAccountName: {{ include "any-agents-matrix-connector.fullname" . }}
       automountServiceAccountToken: false
       enableServiceLinks: false
       {{- with .Values.imagePullSecrets }}
@@ -48,21 +48,21 @@ spec:
           args: [migrate]
           envFrom:
             - configMapRef:
-                name: {{ include "kagent-matrix-connector.fullname" . }}
+                name: {{ include "any-agents-matrix-connector.fullname" . }}
           env:
-            {{- include "kagent-matrix-connector.env" . | nindent 12 }}
+            {{- include "any-agents-matrix-connector.env" . | nindent 12 }}
           securityContext:
             {{- toYaml $securityContext | nindent 12 }}
       containers:
-        - name: kagent-matrix-connector
+        - name: any-agents-matrix-connector
           image: {{ $image | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: [serve]
           envFrom:
             - configMapRef:
-                name: {{ include "kagent-matrix-connector.fullname" . }}
+                name: {{ include "any-agents-matrix-connector.fullname" . }}
           env:
-            {{- include "kagent-matrix-connector.env" . | nindent 12 }}
+            {{- include "any-agents-matrix-connector.env" . | nindent 12 }}
           ports:
             - name: tools
               containerPort: 8080
@@ -93,8 +93,8 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
-            {{- include "kagent-matrix-connector.tokenMount" . | nindent 12 }}
+            {{- include "any-agents-matrix-connector.tokenMount" . | nindent 12 }}
       volumes:
         - name: tmp
           emptyDir: {}
-        {{- include "kagent-matrix-connector.tokenVolume" . | nindent 8 }}
+        {{- include "any-agents-matrix-connector.tokenVolume" . | nindent 8 }}

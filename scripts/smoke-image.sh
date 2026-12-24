@@ -6,10 +6,10 @@ set -euo pipefail
 
 image=${1:?usage: smoke-image.sh IMAGE}
 port=${PORT:-19090}
-name=kagent-matrix-connector-smoke-$$
+name=any-agents-matrix-connector-smoke-$$
 trap 'docker logs "$name" 2>&1 | tail -n 40 || true; docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
 
-docker run --rm "$image" version | head -n 1 | grep -q '^kagent-matrix-connector ' || { echo "version output unexpected" >&2; exit 1; }
+docker run --rm "$image" version | head -n 1 | grep -q '^any-agents-matrix-connector ' || { echo "version output unexpected" >&2; exit 1; }
 
 code=0
 docker run --rm "$image" serve >/dev/null 2>&1 || code=$?

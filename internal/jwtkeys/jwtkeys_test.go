@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/jwtkeys"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/jwtkeys"
 )
 
 func TestPaced_ReadInsidePauseGetsTheKeptAnswer(t *testing.T) {

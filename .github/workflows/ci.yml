@@ -70,7 +70,7 @@ jobs:
         run: |
           cd dist
           for p in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64 windows_amd64 windows_arm64; do
-            z=$(ls kagent-matrix-connector_*_"$p".zip)
+            z=$(ls any-agents-matrix-connector_*_"$p".zip)
             test -s "$z.sbom.json" || { echo "$z.sbom.json missing or empty" >&2; exit 1; }
           done
           cd ..
@@ -79,7 +79,7 @@ jobs:
         run: |
           for arch in amd64 arm64; do
             n=0
-            for ref in $(docker image ls --format '{{.Repository}}:{{.Tag}}' ghcr.io/szymonrychu/kagent-matrix-connector); do
+            for ref in $(docker image ls --format '{{.Repository}}:{{.Tag}}' ghcr.io/szymonrychu/any-agents-matrix-connector); do
               [ "$(docker image inspect --format '{{.Architecture}}' "$ref")" = "$arch" ] && n=$((n+1))
             done
             [ "$n" -gt 0 ] || { echo "no $arch image" >&2; exit 1; }
@@ -87,7 +87,7 @@ jobs:
       - name: Container smoke test
         run: |
           version=$(jq -r .version dist/metadata.json)
-          mise run smoke:image "ghcr.io/szymonrychu/kagent-matrix-connector:${version}-amd64"
+          mise run smoke:image "ghcr.io/szymonrychu/any-agents-matrix-connector:${version}-amd64"
       # The release config relies on goreleaser dropping empty tags entries: no
       # floating tags must still succeed and must not render them.
       - name: Snapshot without floating tags
@@ -95,7 +95,7 @@ jobs:
           TAG_LATEST: "false"
           TAG_MINOR: "false"
         run: |
-          docker image ls --format '{{.Repository}}:{{.Tag}}' | grep '/kagent-matrix-connector:' | xargs -r docker image rm -f
+          docker image ls --format '{{.Repository}}:{{.Tag}}' | grep '/any-agents-matrix-connector:' | xargs -r docker image rm -f
           goreleaser release --snapshot --clean --skip=publish
           version=$(jq -r .version dist/metadata.json)
           docker image ls --format '{{.Repository}}:{{.Tag}}' | scripts/assert-snapshot-images.sh "$version"

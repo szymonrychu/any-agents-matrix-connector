@@ -7,7 +7,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 const roomsDescription = `List the rooms this session may post to: its own room, or while it has none the rooms where an agent ` +

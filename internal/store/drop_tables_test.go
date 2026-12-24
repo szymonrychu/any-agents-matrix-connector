@@ -6,8 +6,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store/storetest"
 )
 
 // createOldTables brings back the four configuration tables of migration 0001 (empty, with the default row of settings).

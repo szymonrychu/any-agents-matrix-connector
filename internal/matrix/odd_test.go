@@ -9,8 +9,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/matrix/fakesynapse"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 // TestSync_NulEventDoesNotBlock: NUL in a body, in a display name of a room that withholds its

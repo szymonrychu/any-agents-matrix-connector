@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
-	. "github.com/szymonrychu/kagent-matrix-connector/internal/policy"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
+	. "github.com/szymonrychu/any-agents-matrix-connector/internal/policy"
 )
 
 const (

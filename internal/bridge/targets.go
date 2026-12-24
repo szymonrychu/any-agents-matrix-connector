@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
 )
 
 // The two ways a target is refused. A vanity link is not an invalid target: the page of the

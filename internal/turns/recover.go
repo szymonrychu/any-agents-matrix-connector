@@ -4,9 +4,9 @@ import (
 	"context"
 	"sync"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/crash"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/crash"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 // recover starts every open run that has no goroutine: after a start of the process, and after an

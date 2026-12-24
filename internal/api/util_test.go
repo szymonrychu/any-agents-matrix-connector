@@ -6,7 +6,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/settings"
 )
 
 func urlEscape(s string) string { return url.PathEscape(s) }

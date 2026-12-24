@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/settings"
 )
 
 func TestActor_TravelsInTheContext(t *testing.T) {

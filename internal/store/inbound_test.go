@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store/storetest"
 )
 
 var t0 = time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)

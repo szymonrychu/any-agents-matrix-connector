@@ -38,7 +38,7 @@ description = "Run the tests tagged critical"
 run = 'KUBEBUILDER_ASSETS="$(setup-envtest use 1.37.0 -p path)" go test -tags nodynamic,crashtest -run Critical ./...'
 
 [tasks.generate]
-description = "Generate the deepcopy code and the CRDs of api/v1alpha1 (CRDs into charts/kagent-matrix-connector-crds)"
+description = "Generate the deepcopy code and the CRDs of api/v1alpha1 (CRDs into charts/any-agents-matrix-connector-crds)"
 run = "scripts/generate.sh"
 
 [tasks."check:generate"]
@@ -61,7 +61,7 @@ env = { GOFLAGS = "-tags=nodynamic" }
 run = "go-licenses check ./cmd/... --allowed_licenses=Apache-2.0,BSD-2-Clause,BSD-3-Clause,MIT,ISC,MPL-2.0 --ignore github.com/segmentio/asm"
 
 [tasks."check:chart"]
-description = "Check charts/kagent-matrix-connector: helm lint and template, pod hardening, ports, probes, checksum annotation, no Secret, Ingress or PVC, guards fail closed"
+description = "Check charts/any-agents-matrix-connector: helm lint and template, pod hardening, ports, probes, checksum annotation, no Secret, Ingress or PVC, guards fail closed"
 run = "scripts/check-chart.sh"
 
 [tasks."check:hygiene"]

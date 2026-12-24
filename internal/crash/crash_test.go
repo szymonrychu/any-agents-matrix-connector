@@ -8,7 +8,7 @@ import (
 	"os/exec"
 	"testing"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/crash"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/crash"
 )
 
 const childEnv = "KMC_TEST_CRASH_CHILD"

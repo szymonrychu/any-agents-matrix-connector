@@ -7,7 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
 )
 
 const (
@@ -24,10 +24,10 @@ func (e *UsageError) Error() string { return e.Err.Error() }
 
 func (e *UsageError) Unwrap() error { return e.Err }
 
-// Root builds the kagent-matrix-connector root command.
+// Root builds the any-agents-matrix-connector root command.
 func Root() *cobra.Command {
 	root := &cobra.Command{
-		Use:           "kagent-matrix-connector",
+		Use:           "any-agents-matrix-connector",
 		Short:         "Connect Matrix rooms to kagent agents",
 		SilenceUsage:  true,
 		SilenceErrors: true,

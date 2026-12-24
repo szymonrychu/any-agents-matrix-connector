@@ -4,8 +4,8 @@ import (
 	"context"
 	"log/slog"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/errkind"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/errkind"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 // typing shows the typing notice of a turn, which expires after 30 s, again every 3 s. Only the

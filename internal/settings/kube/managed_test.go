@@ -9,7 +9,7 @@ import (
 
 	"sigs.k8s.io/structured-merge-diff/v6/fieldpath"
 
-	"github.com/szymonrychu/kagent-matrix-connector/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-matrix-connector/api/v1alpha1"
 )
 
 func applied(manager, fields string) metav1.ManagedFieldsEntry {

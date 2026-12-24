@@ -1,6 +1,6 @@
 package admin
 
-import "github.com/szymonrychu/kagent-matrix-connector/internal/safetext"
+import "github.com/szymonrychu/any-agents-matrix-connector/internal/safetext"
 
 // safe makes a name, a title or any other short text from somebody else fit for the owner's eyes:
 // line breaks become spaces, control characters go, and characters that change how text runs or

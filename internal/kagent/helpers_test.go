@@ -12,10 +12,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent/fakekagent"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/kagent"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/kagent/fakekagent"
 )
 
 var agent = contract.AgentRef{Namespace: "agents", Name: "chat"}

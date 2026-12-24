@@ -13,8 +13,8 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/version"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/version"
 )
 
 // NewServer returns the handler of port 8080: /mcp, a stateless streamable HTTP server whose
@@ -27,7 +27,7 @@ import (
 // and chat_upload reading a file; IdleTimeout closes idle keep-alive connections. Responses are
 // plain JSON (JSONResponse), never a stream, so a WriteTimeout does not cut a stream short.
 func NewServer(auth contract.Authenticator, mods ...contract.ToolModule) http.Handler {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "kagent-matrix-connector", Version: version.Version}, nil)
+	srv := mcp.NewServer(&mcp.Implementation{Name: "any-agents-matrix-connector", Version: version.Version}, nil)
 	srv.AddReceivingMiddleware(toolRefusals)
 	mux := http.NewServeMux()
 	for _, m := range mods {

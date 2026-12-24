@@ -1,5 +1,5 @@
 image:
-  repository: ghcr.io/szymonrychu/kagent-matrix-connector
+  repository: ghcr.io/szymonrychu/any-agents-matrix-connector
   # Defaults to the chart appVersion.
   tag: ""
   pullPolicy: IfNotPresent

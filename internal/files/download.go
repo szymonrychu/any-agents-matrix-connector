@@ -7,9 +7,9 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/errkind"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/errkind"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 func (f *Files) get(w http.ResponseWriter, r *http.Request) {

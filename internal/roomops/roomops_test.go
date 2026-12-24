@@ -11,17 +11,17 @@ import (
 	"testing"
 	"time"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/cli"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent/fakekagent"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/roomops"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/turns"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/cli"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/kagent"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/kagent/fakekagent"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/matrix"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/matrix/fakesynapse"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/roomops"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/settings"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/turns"
 )
 
 // runCLI runs the command tree with the settings of a deployment and returns the exit code.

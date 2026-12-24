@@ -5,10 +5,10 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	"github.com/szymonrychu/kagent-matrix-connector/api/v1alpha1"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/kube"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/settings"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/settings/kube"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 func roomWorld(t *testing.T, rules ...store.AccessRule) *world {

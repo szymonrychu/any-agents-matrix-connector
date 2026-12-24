@@ -12,14 +12,14 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/szymonrychu/kagent-matrix-connector/api/v1alpha1"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/crdtest"
+	"github.com/szymonrychu/any-agents-matrix-connector/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/crdtest"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/kube"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/settings"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/settings/kube"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store/storetest"
 )
 
 const (
@@ -59,7 +59,7 @@ var cluster *crdtest.Cluster
 // open starts a store on the objects of the test's namespace.
 func (d *db) open(v settings.Values) *kube.Store {
 	d.t.Helper()
-	st, err := kube.Open(d.t.Context(), kube.Options{Config: d.cl.Config, Namespace: d.cl.Namespace, Instance: "kagent-matrix-connector", Pool: d.p, Values: v})
+	st, err := kube.Open(d.t.Context(), kube.Options{Config: d.cl.Config, Namespace: d.cl.Namespace, Instance: "any-agents-matrix-connector", Pool: d.p, Values: v})
 	if err != nil {
 		d.t.Fatal(err)
 	}

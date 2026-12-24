@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Usage: docker image ls --format '{{.Repository}}:{{.Tag}}' | scripts/assert-snapshot-images.sh VERSION
 # Asserts the snapshot built without a Docker Hub namespace or floating tags (all platforms)
-# produced ghcr.io/szymonrychu/kagent-matrix-connector:VERSION-<arch> for every dockers_v2 platform and no other kagent-matrix-connector image.
+# produced ghcr.io/szymonrychu/any-agents-matrix-connector:VERSION-<arch> for every dockers_v2 platform and no other any-agents-matrix-connector image.
 set -euo pipefail
 version=${1:?usage: assert-snapshot-images.sh VERSION}
-want=ghcr.io/szymonrychu/kagent-matrix-connector
+want=ghcr.io/szymonrychu/any-agents-matrix-connector
 fail=0
 refs=$(cat)
 
@@ -23,7 +23,7 @@ while IFS= read -r ref; do
   repo=${ref%:*}
   tag=${ref##*:}
   case "$repo" in
-    *kagent-matrix-connector) ;;
+    *any-agents-matrix-connector) ;;
     *) continue ;;
   esac
   [ "$repo" = "$want" ] || { echo "FAIL: image outside $want leaked: $ref" >&2; fail=1; }

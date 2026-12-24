@@ -9,7 +9,7 @@ import (
 
 	"golang.org/x/text/cases"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 // Limits of the aliases of a room.

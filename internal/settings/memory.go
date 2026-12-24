@@ -7,7 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 // Memory is a Store that keeps the configuration in memory, for tests.

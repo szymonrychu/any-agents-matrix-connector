@@ -10,12 +10,12 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent/fakekagent"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/kagent"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/kagent/fakekagent"
 )
 
-const audience = "kagent-matrix-connector"
+const audience = "any-agents-matrix-connector"
 
 func request(authorization string) *http.Request {
 	r := httptest.NewRequest(http.MethodPost, "/mcp", nil)

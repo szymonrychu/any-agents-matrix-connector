@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/bridge"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/bridge"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
 )
 
 func identity() config.Identity {

@@ -1,6 +1,6 @@
 package tools
 
-import "github.com/szymonrychu/kagent-matrix-connector/internal/contract"
+import "github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
 
 // The refusal codes of the chat tools. An agent sees one as the code of an error result; every
 // refusal is silent in the chat.

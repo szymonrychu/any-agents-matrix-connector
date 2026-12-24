@@ -42,7 +42,7 @@ type Service struct {
 	LogLevel      slog.Level    `env:"MATRIX_LOG_LEVEL" envDefault:"INFO"`
 	ShutdownGrace time.Duration `env:"MATRIX_SHUTDOWN_GRACE_SECONDS" envDefault:"20s" min:"0s"`
 	// ConnectorName is the name of the one MatrixConnector object that counts: the release name.
-	ConnectorName string `env:"CONNECTOR_NAME" envDefault:"kagent-matrix-connector"`
+	ConnectorName string `env:"CONNECTOR_NAME" envDefault:"any-agents-matrix-connector"`
 	// Namespace is the only namespace whose objects are read; the pod's own.
 	Namespace string `env:"POD_NAMESPACE,required,notEmpty"`
 }
@@ -110,7 +110,7 @@ type Turns struct {
 type Tools struct {
 	Identity
 	Addr     string `env:"TOOLS_ADDR" envDefault:":8080"`
-	Audience string `env:"TOOLS_AUDIENCE" envDefault:"kagent-matrix-connector"`
+	Audience string `env:"TOOLS_AUDIENCE" envDefault:"any-agents-matrix-connector"`
 }
 
 // Files moves files between rooms and agents.
@@ -154,7 +154,7 @@ type Page struct {
 type API struct {
 	Addr     string   `env:"API_ADDR" envDefault:":8082"`
 	Callers  []string `env:"API_CALLERS"`
-	Audience string   `env:"API_AUDIENCE" envDefault:"kagent-matrix-connector-api"`
+	Audience string   `env:"API_AUDIENCE" envDefault:"any-agents-matrix-connector-api"`
 	// The cluster that signs the ServiceAccount tokens of the callers.
 	CallerIssuer  string `env:"API_CALLER_ISSUER" envDefault:"https://kubernetes.default.svc.cluster.local"`
 	JWKSURL       string `env:"API_JWKS_URL" envDefault:"https://kubernetes.default.svc.cluster.local/openid/v1/jwks"`

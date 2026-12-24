@@ -1,44 +1,44 @@
-# kagent-matrix-connector
+# any-agents-matrix-connector
 
-Connects Matrix rooms to kagent agents. One Go binary, `kagent-matrix-connector`, built without CGO.
+Connects Matrix rooms to kagent agents. One Go binary, `any-agents-matrix-connector`, built without CGO.
 
 It syncs the Matrix account of a bot (bridged Messenger chats included), turns the new messages of an allowed room into a turn of the room's kagent agent, gives agents MCP tools to post, react, read the history, keep room notes, move files and ask for rooms, and has a page where the owner allows chats and decides requests. Every step is stored in Postgres, so a restart goes on without a second turn or a second post.
 
 ## Use
 
-    kagent-matrix-connector serve     # run the service
-    kagent-matrix-connector migrate   # bring the database in DATABASE_URL to the newest schema
-    kagent-matrix-connector room list
-    kagent-matrix-connector room import --room <id> --agent <namespace/name> < room.json
-    kagent-matrix-connector room export --room <id>
-    kagent-matrix-connector room take-over --room <id> --after-event <event id>
-    kagent-matrix-connector config export                # all objects as YAML
-    kagent-matrix-connector room pause --room <id> [--wait] [--wait-timeout 10m] [--show-text]
-    kagent-matrix-connector version
+    any-agents-matrix-connector serve     # run the service
+    any-agents-matrix-connector migrate   # bring the database in DATABASE_URL to the newest schema
+    any-agents-matrix-connector room list
+    any-agents-matrix-connector room import --room <id> --agent <namespace/name> < room.json
+    any-agents-matrix-connector room export --room <id>
+    any-agents-matrix-connector room take-over --room <id> --after-event <event id>
+    any-agents-matrix-connector config export                # all objects as YAML
+    any-agents-matrix-connector room pause --room <id> [--wait] [--wait-timeout 10m] [--show-text]
+    any-agents-matrix-connector version
 
 Settings are environment variables; `internal/config/config.go` lists them with their defaults and limits. A missing or wrong one ends the process with exit code 78 and a message that names the variable, never its value. A wrong command line exits 2. `docs/runbook.md` has the switch of a room from another connector, the rollback, the token rotation and the stuck outbox.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `POD_NAMESPACE` | required | the namespace of the three kinds (the chart sets it from the pod) |
-| `CONNECTOR_NAME` | `kagent-matrix-connector` | the one `MatrixConnector` object that counts (the release name) |
+| `CONNECTOR_NAME` | `any-agents-matrix-connector` | the one `MatrixConnector` object that counts (the release name) |
 | `KUBECONFIG` | unset | for tests only; without it the pod's own token is used |
 
 The values of the old limits and defaults (`MATRIX_DEFAULT_POLICY`, `MATRIX_RUN_TIMEOUT_SECONDS` and the rest of the list in the chart) are fields of the `MatrixConnector` object now; `serve` ignores them and logs one warning that names those still set. `serve` is not ready, and answers nothing, until it has read the objects once. The working process writes the `status` of every object (`kubectl get mxr`) and events (`Paused`, `Resumed`, `AccessDenied`, `AgentMissing`, `TurnFailed`, `TurnTimedOut`) on changes only. `room pause` empties the queue only after `status.observedGeneration` shows that the working process has the pause (10 seconds), else it changes no message.
 
 `serve` listens on `TOOLS_ADDR` (`:8080`, the MCP tools at `/mcp` and the file addresses), `PAGE_ADDR` (`:8081`, the page at `/matrix/`) and `METRICS_ADDR` (`:9090`, `/metrics`, `/healthz`, `/readyz`). Only one process works at a time: it holds a Postgres advisory lock, and a second one waits, alive but not ready, until the first one ends. `/readyz` is 200 while the process holds the lock and its last sync is newer than three sync timeouts (at least 30 s). The order at the start is: lock, check that the token belongs to `MATRIX_USER_ID` and `MATRIX_DEVICE_ID`, the open runs, then the sync. A refused token or a lost lock ends the process with 1; SIGTERM ends it with 0 after at most `MATRIX_SHUTDOWN_GRACE_SECONDS`. Settled rows older than `MATRIX_RETENTION_DAYS` are deleted once a day.
 
-The API (off unless `API_CALLERS` is set; a list of ServiceAccount subjects) listens on `API_ADDR` (`:8082`). Settings: `API_AUDIENCE` (`kagent-matrix-connector-api`), `API_CALLER_ISSUER` and `API_JWKS_URL` (the cluster, in-cluster defaults), `API_JWKS_CA_FILE`, `API_JWKS_TOKEN_FILE`, `API_PERSON_CLIENTS` (required: the Keycloak `azp` values of people), `PAGE_OIDC_ISSUER` and `PAGE_OIDC_GROUP` (as the page), `API_ALERT_LINK_PREFIX` (required: alert links must start with it), `API_ALERTS_PER_HOUR` (30).
+The API (off unless `API_CALLERS` is set; a list of ServiceAccount subjects) listens on `API_ADDR` (`:8082`). Settings: `API_AUDIENCE` (`any-agents-matrix-connector-api`), `API_CALLER_ISSUER` and `API_JWKS_URL` (the cluster, in-cluster defaults), `API_JWKS_CA_FILE`, `API_JWKS_TOKEN_FILE`, `API_PERSON_CLIENTS` (required: the Keycloak `azp` values of people), `PAGE_OIDC_ISSUER` and `PAGE_OIDC_GROUP` (as the page), `API_ALERT_LINK_PREFIX` (required: alert links must start with it), `API_ALERTS_PER_HOUR` (30).
 
 Metrics (besides the Go and process ones): `kmc_sync_last_success_timestamp_seconds`, `kmc_sync_skipped_total`, `kmc_outbound_oldest_pending_seconds`, `kmc_outbound_unclear_total`, `kmc_run_oldest_starting_seconds`, `kmc_foreign_posts_total`, `kmc_turns_total{result}`, `kmc_turn_duration_seconds`, `kmc_inbound_total{status,reason}`, `kmc_sends_total{result}`, `kmc_config_age_seconds` (time since the snapshot was last seen to equal the objects; grows while the watch is stuck or the API server is away).
 
 ## Install
 
-Image: `ghcr.io/szymonrychu/kagent-matrix-connector:<version>`.
-Charts, both with the same version: `oci://ghcr.io/szymonrychu/charts/kagent-matrix-connector-crds` (the three CRDs, installed first, kept when the release is removed) and `oci://ghcr.io/szymonrychu/charts/kagent-matrix-connector`.
+Image: `ghcr.io/szymonrychu/any-agents-matrix-connector:<version>`.
+Charts, both with the same version: `oci://ghcr.io/szymonrychu/charts/any-agents-matrix-connector-crds` (the three CRDs, installed first, kept when the release is removed) and `oci://ghcr.io/szymonrychu/charts/any-agents-matrix-connector`.
 
-    helm install kagent-matrix-connector-crds oci://ghcr.io/szymonrychu/charts/kagent-matrix-connector-crds --version 0.2.0
-    helm install connector oci://ghcr.io/szymonrychu/charts/kagent-matrix-connector --version 0.2.0 -f values.yaml
+    helm install any-agents-matrix-connector-crds oci://ghcr.io/szymonrychu/charts/any-agents-matrix-connector-crds --version 0.2.0
+    helm install connector oci://ghcr.io/szymonrychu/charts/any-agents-matrix-connector --version 0.2.0 -f values.yaml
 
 with the required values (the chart refuses to render without them, and refuses settings it does not know):
 

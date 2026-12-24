@@ -4,9 +4,9 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/cli"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store/storetest"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/cli"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store/storetest"
 )
 
 func TestMigrateCommand(t *testing.T) {

@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/prompt"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/prompt"
 )
 
 type previewPage struct {

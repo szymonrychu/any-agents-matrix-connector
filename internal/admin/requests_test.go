@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"testing"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 func (w *world) addRequest(n store.NewRoomRequest) int64 {

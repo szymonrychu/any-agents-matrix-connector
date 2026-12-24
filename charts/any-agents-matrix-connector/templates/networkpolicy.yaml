@@ -5,13 +5,13 @@
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: {{ include "kagent-matrix-connector.fullname" . }}-egress
+  name: {{ include "any-agents-matrix-connector.fullname" . }}-egress
   labels:
-    {{- include "kagent-matrix-connector.labels" . | nindent 4 }}
+    {{- include "any-agents-matrix-connector.labels" . | nindent 4 }}
 spec:
   endpointSelector:
     matchLabels:
-      {{- include "kagent-matrix-connector.selectorLabels" . | nindent 6 }}
+      {{- include "any-agents-matrix-connector.selectorLabels" . | nindent 6 }}
   egress:
     - toEntities:
         - kube-apiserver
@@ -22,13 +22,13 @@ spec:
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: {{ include "kagent-matrix-connector.fullname" . }}-ingress
+  name: {{ include "any-agents-matrix-connector.fullname" . }}-ingress
   labels:
-    {{- include "kagent-matrix-connector.labels" . | nindent 4 }}
+    {{- include "any-agents-matrix-connector.labels" . | nindent 4 }}
 spec:
   endpointSelector:
     matchLabels:
-      {{- include "kagent-matrix-connector.selectorLabels" . | nindent 6 }}
+      {{- include "any-agents-matrix-connector.selectorLabels" . | nindent 6 }}
   ingress:
     {{- if .Values.api.enabled }}
     # Port 8082: the pods with these labels in this namespace only.

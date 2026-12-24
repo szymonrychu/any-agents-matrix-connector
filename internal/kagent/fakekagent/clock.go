@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/kagent"
 )
 
 // Clock is a clock that only moves when a test calls Advance. It fits kagent.Clock and

@@ -15,7 +15,7 @@ HELM_PLUGINS=$(mktemp -d)
 export HELM_PLUGINS
 trap 'rm -rf "$HELM_PLUGINS"' EXIT
 
-chart=charts/kagent-matrix-connector
+chart=charts/any-agents-matrix-connector
 fail=0
 bad() { echo "chart: $*" >&2; fail=1; }
 
@@ -69,9 +69,9 @@ section() {
   ' <<<"$1"
 }
 deploy=$(render -s templates/deployment.yaml)
-main=$(section "$deploy" 8 '- name: kagent-matrix-connector')
+main=$(section "$deploy" 8 '- name: any-agents-matrix-connector')
 init=$(section "$deploy" 8 '- name: migrate')
-[ -n "$main" ] || bad "container kagent-matrix-connector not found"
+[ -n "$main" ] || bad "container any-agents-matrix-connector not found"
 [ -n "$init" ] || bad "init container migrate not found"
 # Each probe on its own: path and port 9090.
 for probe in livenessProbe:/healthz readinessProbe:/readyz; do
@@ -159,7 +159,7 @@ want_rules='  - apiGroups: [matrix.szymonrychu.github.io]
 ! grep -Eq 'secrets|"\*"|\*' <<<"$(grep -v '^ *#' <<<"$rules")" || bad "the Role must not name Secrets or a wildcard"
 grep -Eq '^    namespace: example$' <<<"$(render -n example -s templates/role.yaml)" || bad "the RoleBinding subject must carry the release namespace"
 # The pod runs as its own ServiceAccount with a projected token that has a limited life; the default token is not mounted.
-sa="rel-kagent-matrix-connector"
+sa="rel-any-agents-matrix-connector"
 has "^      serviceAccountName: $sa\$" 'the pod runs as the chart ServiceAccount'
 grep -Eq "^  name: $sa\$" <<<"$(render -s templates/serviceaccount.yaml)" || bad "ServiceAccount name"
 grep -Eq '^automountServiceAccountToken: false$' <<<"$(render -s templates/serviceaccount.yaml)" || bad "the ServiceAccount must not automount its token"
@@ -294,7 +294,7 @@ must_fail --set networkPolicy.unknown=1
 rm -f "$np_values"
 
 # The CRD chart: lint and template; three CustomResourceDefinitions that Helm keeps on uninstall.
-crds=charts/kagent-matrix-connector-crds
+crds=charts/any-agents-matrix-connector-crds
 helm lint --strict "$crds"
 crdout=$(helm template rel "$crds")
 [ "$(grep -Ec '^kind: CustomResourceDefinition$' <<<"$crdout")" = 3 ] || bad "crds: want exactly three CustomResourceDefinitions"
@@ -303,11 +303,11 @@ crdout=$(helm template rel "$crds")
 
 # release.yml publishes both charts with the same version, and both package with it.
 rel=.github/workflows/release.yml
-grep -Eq '^ *for chart in kagent-matrix-connector-crds kagent-matrix-connector; do$' "$rel" || bad "release.yml must publish both charts in one loop"
+grep -Eq '^ *for chart in any-agents-matrix-connector-crds any-agents-matrix-connector; do$' "$rel" || bad "release.yml must publish both charts in one loop"
 [ "$(grep -Ec 'helm package ' "$rel")" = 1 ] && [ "$(grep -Ec 'helm push ' "$rel")" = 1 ] || bad "release.yml must package and push every chart with the same commands (one version)"
 grep -Fq -- '--version "$version" --app-version "$version"' "$rel" || bad "release.yml must give each chart the release version as version and appVersion"
 pkg=$(mktemp -d)
-for c in kagent-matrix-connector-crds kagent-matrix-connector; do
+for c in any-agents-matrix-connector-crds any-agents-matrix-connector; do
   helm package "charts/$c" --version 9.8.7 --app-version 9.8.7 --destination "$pkg" >/dev/null
   [ -f "$pkg/$c-9.8.7.tgz" ] || bad "helm package of $c does not give $c-9.8.7.tgz"
 done

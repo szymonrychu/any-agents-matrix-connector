@@ -11,7 +11,7 @@ import (
 )
 
 // fieldManager is the manager of every write of this store, always the operation Update.
-const fieldManager = "kagent-matrix-connector"
+const fieldManager = "any-agents-matrix-connector"
 
 // A declarative manager (helm, with the operation Apply) owns the fields that it applied: the
 // objects say so in metadata.managedFields. A person who changes such a field here would see the

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
 )
 
 func TestAPI_CallersNeedTheAlertPrefix(t *testing.T) {

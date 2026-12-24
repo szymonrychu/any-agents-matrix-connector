@@ -1,6 +1,6 @@
 /dist/
-/kagent-matrix-connector
-/kagent-matrix-connector.exe
+/any-agents-matrix-connector
+/any-agents-matrix-connector.exe
 *.test
 /THIRD_PARTY_NOTICES/
 .hygiene-forbidden

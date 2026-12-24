@@ -48,7 +48,7 @@ func TestGroupVersion(t *testing.T) {
 
 // The generated CRDs carry the group of the constant, and the deepcopy code is there.
 func TestGeneratedFilesAgreeWithGroup(t *testing.T) {
-	dir := "../../charts/kagent-matrix-connector-crds/templates"
+	dir := "../../charts/any-agents-matrix-connector-crds/templates"
 	for _, plural := range []string{"matrixconnectors", "matrixrooms", "matrixaccessrules"} {
 		b, err := os.ReadFile(filepath.Join(dir, Group+"_"+plural+".yaml"))
 		if err != nil {

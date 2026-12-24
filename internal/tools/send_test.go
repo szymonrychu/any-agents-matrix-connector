@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 // open is a room where agents may start a chat.

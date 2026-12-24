@@ -8,7 +8,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
 )
 
 // grpcErr maps a gRPC error. With unauth, the codes that say "this caller is not known" become

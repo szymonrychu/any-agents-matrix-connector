@@ -1,4 +1,4 @@
-# kagent-matrix-connector agent instructions
+# any-agents-matrix-connector agent instructions
 
 Single Go binary that connects Matrix rooms to kagent agents. Read `MEMORY.md` (decisions, with dates and reasons) before working. `ROADMAP.md` is human-owned: do not edit it.
 
@@ -6,7 +6,7 @@ Single Go binary that connects Matrix rooms to kagent agents. Read `MEMORY.md` (
 
 All packages are under `internal/` except `cmd/` and `api/`.
 
-- `cmd/kagent-matrix-connector`: main
+- `cmd/any-agents-matrix-connector`: main
 - `api/v1alpha1`: API types of the CRDs MatrixConnector, MatrixRoom and MatrixAccessRule (markers and CEL are the validation), `RoomName`, `RuleName`; `zz_generated.deepcopy.go` is generated; schema tests in `schema_test.go`
 - `internal/cli`: cobra commands `serve`, `migrate`, `version`; `cli.Root()` builds the tree
 - `internal/config`: all settings, one struct per component
@@ -25,8 +25,8 @@ All packages are under `internal/` except `cmd/` and `api/`.
 - `internal/version`: build info injected via ldflags
 - `internal/crdtest`: `crdtest.New` gives a test a real API server (envtest) with the generated CRDs and its own namespace; `TestMain` calls `crdtest.Run` (or `crdtest.Stop` after several runs)
 - `internal/chartrbac`: test only; renders the chart with helm, applies it with server-side apply to envtest and checks with the rendered Role what the pod's ServiceAccount may do (needs `helm` on the PATH)
-- `charts/kagent-matrix-connector`: Helm chart
-- `charts/kagent-matrix-connector-crds`: Helm chart with the generated CRDs (do not edit `templates/`, run `mise run generate`)
+- `charts/any-agents-matrix-connector`: Helm chart
+- `charts/any-agents-matrix-connector-crds`: Helm chart with the generated CRDs (do not edit `templates/`, run `mise run generate`)
 
 ## Commands
 
@@ -61,4 +61,4 @@ Build with `CGO_ENABLED=0`. Tests and vet use the build tags `nodynamic,crashtes
 
 ## Releases
 
-A push to main that passes `ci` makes `tag.yml` tag the newest `## vX.Y.Z - date` section of `CHANGELOG.md` if that tag does not exist, and start `release.yml`, which publishes zips, SBOMs and the image to `ghcr.io/szymonrychu/kagent-matrix-connector` and the chart to `oci://ghcr.io/szymonrychu/charts`. To release, move the `## Unreleased` entries into a new `## vX.Y.Z - date` section.
+A push to main that passes `ci` makes `tag.yml` tag the newest `## vX.Y.Z - date` section of `CHANGELOG.md` if that tag does not exist, and start `release.yml`, which publishes zips, SBOMs and the image to `ghcr.io/szymonrychu/any-agents-matrix-connector` and the chart to `oci://ghcr.io/szymonrychu/charts`. To release, move the `## Unreleased` entries into a new `## vX.Y.Z - date` section.

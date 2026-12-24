@@ -1,4 +1,4 @@
-// Command kagent-matrix-connector connects Matrix rooms to kagent agents.
+// Command any-agents-matrix-connector connects Matrix rooms to kagent agents.
 package main
 
 import (
@@ -8,7 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/cli"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/cli"
 )
 
 func main() {

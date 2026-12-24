@@ -6,8 +6,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/roomactions"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/roomactions"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 var requestStates = map[string]string{

@@ -13,7 +13,7 @@ import (
 	"errors"
 	"time"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 // Errors of a Writer. A caller tells them apart with errors.Is.

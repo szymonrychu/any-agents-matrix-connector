@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
 )
 
 func TestQuestion(t *testing.T) {

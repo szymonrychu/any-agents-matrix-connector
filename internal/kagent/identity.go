@@ -12,8 +12,8 @@ import (
 	"github.com/google/uuid"
 	"google.golang.org/grpc/metadata"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
-	apiv1 "github.com/szymonrychu/kagent-matrix-connector/internal/kagent/gen/kagent/api/v1"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	apiv1 "github.com/szymonrychu/any-agents-matrix-connector/internal/kagent/gen/kagent/api/v1"
 )
 
 // ResolveIdentity asks kagent who is behind a tool call. authorization is the header value as the

@@ -3,7 +3,7 @@ package matrix
 import (
 	"testing"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix/fakesynapse"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/matrix/fakesynapse"
 )
 
 func state(eventType, key string, content map[string]any) rawEvent {

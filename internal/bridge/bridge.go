@@ -19,7 +19,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
 )
 
 const (

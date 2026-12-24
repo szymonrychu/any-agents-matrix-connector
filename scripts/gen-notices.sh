@@ -20,4 +20,4 @@ asm=$(go list -m -f '{{.Dir}}' github.com/segmentio/asm)
 mkdir -p "$out/github.com/segmentio/asm"
 cp "$asm/LICENSE" "$out/github.com/segmentio/asm/LICENSE"
 test -n "$(find "$out" -type f -name 'LICENSE*' | head -n 1)" || { echo "no Go module licenses generated" >&2; exit 1; }
-printf 'Third-party notices for kagent-matrix-connector.\n\nEach directory holds the license texts of a Go module linked into the binary.\n' >"$out/README.txt"
+printf 'Third-party notices for any-agents-matrix-connector.\n\nEach directory holds the license texts of a Go module linked into the binary.\n' >"$out/README.txt"

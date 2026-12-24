@@ -11,10 +11,10 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/media"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/matrix"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/media"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 // prepareTimeout is how long a conversion may take before the request gives up on it.

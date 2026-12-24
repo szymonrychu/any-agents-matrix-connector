@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/cli"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/version"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/cli"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/version"
 )
 
 // run executes the command tree as main does and returns stdout, stderr and the exit code.
@@ -29,7 +29,7 @@ func run(args ...string) (stdout, stderr string, code int) {
 // test_version.
 func TestVersion(t *testing.T) {
 	out, _, code := run("version")
-	if code != 0 || !strings.HasPrefix(out, "kagent-matrix-connector "+version.Version+"\n") {
+	if code != 0 || !strings.HasPrefix(out, "any-agents-matrix-connector "+version.Version+"\n") {
 		t.Errorf("version = %d %q", code, out)
 	}
 }

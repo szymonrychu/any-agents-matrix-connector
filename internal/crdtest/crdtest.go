@@ -31,7 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/szymonrychu/kagent-matrix-connector/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-matrix-connector/api/v1alpha1"
 )
 
 const assetsEnv = "KUBEBUILDER_ASSETS"
@@ -111,7 +111,7 @@ func (c *Cluster) KubeconfigVia(t testing.TB, host string) string {
 // CRDDir is the directory of the generated CRDs, found from this source file.
 func CRDDir() string {
 	_, file, _, _ := goruntime.Caller(0)
-	return filepath.Join(filepath.Dir(file), "..", "..", "charts", "kagent-matrix-connector-crds", "templates")
+	return filepath.Join(filepath.Dir(file), "..", "..", "charts", "any-agents-matrix-connector-crds", "templates")
 }
 
 func start() error {

@@ -1,4 +1,4 @@
--- Schema of kagent-matrix-connector. Every table names its writer in its comment. Queue tables
+-- Schema of any-agents-matrix-connector. Every table names its writer in its comment. Queue tables
 -- change status only through updates that check the status they expect.
 
 -- +goose Up

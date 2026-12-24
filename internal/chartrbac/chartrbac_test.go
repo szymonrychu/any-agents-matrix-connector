@@ -29,14 +29,14 @@ import (
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/szymonrychu/kagent-matrix-connector/api/v1alpha1"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/crdtest"
+	"github.com/szymonrychu/any-agents-matrix-connector/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/crdtest"
 )
 
 func TestMain(m *testing.M) { os.Exit(crdtest.Run(m)) }
 
 const (
-	release = "kagent-matrix-connector"
+	release = "any-agents-matrix-connector"
 	group   = "matrix.szymonrychu.github.io"
 )
 
@@ -67,7 +67,7 @@ func render(t *testing.T, namespace string) []*unstructured.Unstructured {
 	if err := os.WriteFile(valuesFile, []byte(connectorSpec), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(helm, "template", release, "../../charts/kagent-matrix-connector", "--namespace", namespace, "-f", valuesFile,
+	cmd := exec.Command(helm, "template", release, "../../charts/any-agents-matrix-connector", "--namespace", namespace, "-f", valuesFile,
 		"--set", "secretEnv.MATRIX_ACCESS_TOKEN.secretName=matrix", "--set", "secretEnv.MATRIX_ACCESS_TOKEN.key=token",
 		"--set", "databaseUrl.secretName=db", "--set", "databaseUrl.key=url",
 		"--set", "env.MATRIX_HOMESERVER_URL=https://matrix.example.com", "--set", "env.MATRIX_USER_ID=@bot:example.com",
@@ -266,7 +266,7 @@ func TestServiceAccountMayDoWhatItNeedsAndNothingMore(t *testing.T) {
 	ev := &eventsv1.Event{
 		ObjectMeta:          metav1.ObjectMeta{Name: "room-0123456789ab.1", Namespace: cl.Namespace},
 		EventTime:           metav1.NewMicroTime(time.Now()),
-		ReportingController: group + "/kagent-matrix-connector", ReportingInstance: "pod",
+		ReportingController: group + "/any-agents-matrix-connector", ReportingInstance: "pod",
 		Action: "Turn", Reason: "TurnTimedOut", Type: corev1.EventTypeWarning,
 		Regarding: corev1.ObjectReference{APIVersion: group + "/v1alpha1", Kind: "MatrixRoom", Name: room.Name, Namespace: cl.Namespace},
 	}

@@ -13,9 +13,9 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/szymonrychu/kagent-matrix-connector/api/v1alpha1"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/settings"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 const roomA = "!a:example.com"
@@ -86,7 +86,7 @@ func TestWrite_PatchRoomCreatesTheObjectAndTheSnapshotHasItWhenItReturns(t *test
 	if _, ok := obj.Annotations[v1alpha1.Group+"/changed-by"]; ok {
 		t.Errorf("changed-by is set without an actor: %v", obj.Annotations)
 	}
-	if len(obj.ManagedFields) != 1 || obj.ManagedFields[0].Manager != "kagent-matrix-connector" || obj.ManagedFields[0].Operation != metav1.ManagedFieldsOperationUpdate {
+	if len(obj.ManagedFields) != 1 || obj.ManagedFields[0].Manager != "any-agents-matrix-connector" || obj.ManagedFields[0].Operation != metav1.ManagedFieldsOperationUpdate {
 		t.Errorf("managed fields = %+v", obj.ManagedFields)
 	}
 }

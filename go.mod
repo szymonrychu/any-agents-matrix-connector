@@ -1,4 +1,4 @@
-module github.com/szymonrychu/kagent-matrix-connector
+module github.com/szymonrychu/any-agents-matrix-connector
 
 go 1.27.0
 

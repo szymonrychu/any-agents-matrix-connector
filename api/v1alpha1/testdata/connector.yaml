@@ -1,7 +1,7 @@
 apiVersion: matrix.szymonrychu.github.io/v1alpha1
 kind: MatrixConnector
 metadata:
-  name: kagent-matrix-connector
+  name: any-agents-matrix-connector
   namespace: kagent
 spec:
   defaultPolicy: Deny

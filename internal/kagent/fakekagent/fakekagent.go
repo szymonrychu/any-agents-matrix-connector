@@ -26,10 +26,10 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
-	apiv1 "github.com/szymonrychu/kagent-matrix-connector/internal/kagent/gen/kagent/api/v1"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	apiv1 "github.com/szymonrychu/any-agents-matrix-connector/internal/kagent/gen/kagent/api/v1"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/kagent"
 )
 
 const hitlURI = "https://kagent.dev/extensions/hitl/v1"
@@ -974,12 +974,12 @@ func (tn Turn) AskApproval(names ...string) ([]Decision, error) {
 }
 
 // CallTool calls a tool of the connector over MCP, as the agent of this session would: with an
-// actor token for the session and the given audiences (default kagent-matrix-connector). The
+// actor token for the session and the given audiences (default any-agents-matrix-connector). The
 // endpoint is Server.ToolsURL.
 func (tn Turn) CallTool(ctx context.Context, name string, args map[string]any, audiences ...string) (*mcp.CallToolResult, error) {
 	s := tn.t.s
 	if len(audiences) == 0 {
-		audiences = []string{"kagent-matrix-connector"}
+		audiences = []string{"any-agents-matrix-connector"}
 	}
 	hc := &http.Client{Transport: bearer{token: s.ActorJWT(tn.Session, audiences...), next: http.DefaultTransport}}
 	cs, err := mcp.NewClient(&mcp.Implementation{Name: "fakekagent", Version: "0"}, nil).

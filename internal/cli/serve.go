@@ -5,8 +5,8 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/app"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/app"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
 )
 
 func newServeCmd() *cobra.Command {

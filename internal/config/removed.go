@@ -6,7 +6,7 @@ import (
 )
 
 // removed are the variables that the MatrixConnector object replaced (the list of
-// kagent-matrix-connector.movedSettings in the chart).
+// any-agents-matrix-connector.movedSettings in the chart).
 var removed = []string{
 	"MATRIX_DEFAULT_POLICY", "MATRIX_GROUP_TRIGGER", "MATRIX_OWNER_ROOM", "MATRIX_RUN_TIMEOUT_SECONDS",
 	"MATRIX_MAX_NEW_SESSIONS", "MATRIX_MAX_QUEUED_PER_ROOM", "MATRIX_MAX_INBOUND_CHARS", "MATRIX_REPLY_CHUNK_CHARS",

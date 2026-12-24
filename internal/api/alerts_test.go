@@ -7,9 +7,9 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/history"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/history"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 const alertBody = `{"text":"An agent waits for your approval.","link":"https://agents.example.com/approvals/42"}`

@@ -4,7 +4,7 @@ package version
 
 import "runtime/debug"
 
-// Set via -ldflags "-X github.com/szymonrychu/kagent-matrix-connector/internal/version.Version=...".
+// Set via -ldflags "-X github.com/szymonrychu/any-agents-matrix-connector/internal/version.Version=...".
 var (
 	Version = ""
 	Commit  = ""

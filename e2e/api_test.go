@@ -18,8 +18,8 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/szymonrychu/kagent-matrix-connector/api/v1alpha1"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent/fakekagent"
+	"github.com/szymonrychu/any-agents-matrix-connector/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/kagent/fakekagent"
 )
 
 const (
@@ -60,7 +60,7 @@ func TestE2E_AlertStartsNoTurn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, err := jwt.Signed(signer).Claims(map[string]any{"iss": "https://cluster.example.com", "aud": []string{"kagent-matrix-connector-api"},
+	token, err := jwt.Signed(signer).Claims(map[string]any{"iss": "https://cluster.example.com", "aud": []string{"any-agents-matrix-connector-api"},
 		"sub": apiCaller, "exp": time.Now().Add(time.Hour).Unix()}).Serialize()
 	if err != nil {
 		t.Fatal(err)

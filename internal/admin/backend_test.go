@@ -15,11 +15,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/szymonrychu/kagent-matrix-connector/api/v1alpha1"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/crdtest"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/kube"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/crdtest"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/settings"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/settings/kube"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 // backend is the settings store the tests of the page run against. The package runs twice, first
@@ -60,7 +60,7 @@ func newStore(t *testing.T, pool *pgxpool.Pool) settings.Store {
 // openKube opens the settings store of the cluster, whose snapshot is ready.
 func openKube(t *testing.T, c *crdtest.Cluster, pool *pgxpool.Pool) settings.Store {
 	t.Helper()
-	s, err := kube.Open(t.Context(), kube.Options{Config: c.Config, Namespace: c.Namespace, Instance: "kagent-matrix-connector",
+	s, err := kube.Open(t.Context(), kube.Options{Config: c.Config, Namespace: c.Namespace, Instance: "any-agents-matrix-connector",
 		Pool: pool, Values: testValues()})
 	if err != nil {
 		t.Fatal(err)

@@ -10,8 +10,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/szymonrychu/kagent-matrix-connector/api/v1alpha1"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
+	"github.com/szymonrychu/any-agents-matrix-connector/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/settings"
 )
 
 var t0 = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -36,7 +36,7 @@ func numbering(uid string) (int64, error) {
 func run(t *testing.T, in input) output {
 	t.Helper()
 	if in.instance == "" {
-		in.instance = "kagent-matrix-connector"
+		in.instance = "any-agents-matrix-connector"
 	}
 	if in.base.Limits == (settings.Limits{}) {
 		in.base = settings.DefaultValues()
@@ -69,7 +69,7 @@ func TestBuild_NoObjectsGiveTheBaseValues(t *testing.T) {
 }
 
 func TestBuild_ConnectorSetsValuesOverTheBaseAndLeavesTheRest(t *testing.T) {
-	c := v1alpha1.MatrixConnector{ObjectMeta: objMeta("kagent-matrix-connector", "uid-90", 0, 4), Spec: v1alpha1.MatrixConnectorSpec{
+	c := v1alpha1.MatrixConnector{ObjectMeta: objMeta("any-agents-matrix-connector", "uid-90", 0, 4), Spec: v1alpha1.MatrixConnectorSpec{
 		DefaultAgent: &v1alpha1.AgentRef{Namespace: "kagent", Name: "chat"}, Preamble: "Hello {{.Sender}}",
 		DefaultPolicy: v1alpha1.PolicyAllow, GroupTrigger: v1alpha1.TriggerAll, OwnerRoomID: "!owner:example.com",
 		Agents: []v1alpha1.AgentSpec{
@@ -98,13 +98,13 @@ func TestBuild_ConnectorSetsValuesOverTheBaseAndLeavesTheRest(t *testing.T) {
 	if d := snap.RunTimeout("!x:example.com", "kagent/b"); d != time.Hour {
 		t.Errorf("connector time limit = %s", d)
 	}
-	if out.generations[ObjectRef{KindConnector, "kagent-matrix-connector", "uid-90"}] != 4 {
+	if out.generations[ObjectRef{KindConnector, "any-agents-matrix-connector", "uid-90"}] != 4 {
 		t.Errorf("generations = %v", out.generations)
 	}
 }
 
 func TestBuild_OnlyTheInstanceCounts(t *testing.T) {
-	used := v1alpha1.MatrixConnector{ObjectMeta: objMeta("kagent-matrix-connector", "uid-1", 0, 1), Spec: v1alpha1.MatrixConnectorSpec{OwnerRoomID: "!used:example.com"}}
+	used := v1alpha1.MatrixConnector{ObjectMeta: objMeta("any-agents-matrix-connector", "uid-1", 0, 1), Spec: v1alpha1.MatrixConnectorSpec{OwnerRoomID: "!used:example.com"}}
 	other := v1alpha1.MatrixConnector{ObjectMeta: objMeta("another", "uid-2", 0, 1), Spec: v1alpha1.MatrixConnectorSpec{OwnerRoomID: "!other:example.com"}}
 	out := run(t, input{connectors: []v1alpha1.MatrixConnector{other, used}})
 	if got := out.data.Connector.OwnerRoom; got != "!used:example.com" {
@@ -116,7 +116,7 @@ func TestBuild_OnlyTheInstanceCounts(t *testing.T) {
 }
 
 func TestBuild_UnknownValuesNeverWidenAccess(t *testing.T) {
-	c := v1alpha1.MatrixConnector{ObjectMeta: objMeta("kagent-matrix-connector", "uid-1", 0, 1), Spec: v1alpha1.MatrixConnectorSpec{
+	c := v1alpha1.MatrixConnector{ObjectMeta: objMeta("any-agents-matrix-connector", "uid-1", 0, 1), Spec: v1alpha1.MatrixConnectorSpec{
 		DefaultPolicy: "Quarantine", GroupTrigger: "Sometimes"}}
 	r := room("r", "uid-2", 0, "!a:example.com")
 	r.Spec.Trigger = "Whenever"
@@ -190,7 +190,7 @@ func TestBuild_TwoRulesForOneListKindValueTheOlderCounts(t *testing.T) {
 }
 
 func TestBuild_APreambleThatDoesNotRenderFallsBackAndTheRestGoesOn(t *testing.T) {
-	c := v1alpha1.MatrixConnector{ObjectMeta: objMeta("kagent-matrix-connector", "uid-1", 0, 1), Spec: v1alpha1.MatrixConnectorSpec{
+	c := v1alpha1.MatrixConnector{ObjectMeta: objMeta("any-agents-matrix-connector", "uid-1", 0, 1), Spec: v1alpha1.MatrixConnectorSpec{
 		Preamble: "{{.Nope}}", OwnerRoomID: "!o:example.com"}}
 	bad := rule("bad", "uid-2", 0, v1alpha1.PolicyAllow, v1alpha1.RuleKindUser, "@a:example.com")
 	bad.Spec.Preamble = "{{ broken"
@@ -206,14 +206,14 @@ func TestBuild_APreambleThatDoesNotRenderFallsBackAndTheRestGoesOn(t *testing.T)
 	if len(rules) != 2 || rules[0].Preamble != nil || rules[0].Note == nil || *rules[0].Note != "kept" || rules[1].Preamble == nil || *rules[1].Preamble != "Hi {{.Sender}}" {
 		t.Errorf("rules = %+v", rules)
 	}
-	want := []string{"MatrixAccessRule/bad:PreambleInvalid:", "MatrixConnector/kagent-matrix-connector:PreambleInvalid:"}
+	want := []string{"MatrixAccessRule/bad:PreambleInvalid:", "MatrixConnector/any-agents-matrix-connector:PreambleInvalid:"}
 	if got := reasons(out); !slices.Equal(got, want) {
 		t.Errorf("findings = %v, want %v", got, want)
 	}
 }
 
 func TestBuild_LimitsThatContradictGetTheBuiltInValuesOfTheirGroupOnly(t *testing.T) {
-	c := v1alpha1.MatrixConnector{ObjectMeta: objMeta("kagent-matrix-connector", "uid-1", 0, 1), Spec: v1alpha1.MatrixConnectorSpec{
+	c := v1alpha1.MatrixConnector{ObjectMeta: objMeta("any-agents-matrix-connector", "uid-1", 0, 1), Spec: v1alpha1.MatrixConnectorSpec{
 		Notes:   &v1alpha1.NotesSpec{MaxChars: i32(500), SectionMaxChars: i32(900)},
 		Turns:   &v1alpha1.TurnsSpec{MaxNewSessions: i32(9)},
 		History: &v1alpha1.HistorySpec{RetentionDays: i32(0)},
@@ -228,14 +228,14 @@ func TestBuild_LimitsThatContradictGetTheBuiltInValuesOfTheirGroupOnly(t *testin
 	if l.Turns.MaxNewSessions != 9 {
 		t.Errorf("a group that is fine was changed: %+v", l.Turns)
 	}
-	want := []string{"MatrixConnector/kagent-matrix-connector:LimitsInvalid:history", "MatrixConnector/kagent-matrix-connector:LimitsInvalid:notes"}
+	want := []string{"MatrixConnector/any-agents-matrix-connector:LimitsInvalid:history", "MatrixConnector/any-agents-matrix-connector:LimitsInvalid:notes"}
 	if got := reasons(out); !slices.Equal(got, want) {
 		t.Errorf("findings = %v", got)
 	}
 }
 
 func TestBuild_ATimeLimitOutOfRangeIsLeftOut(t *testing.T) {
-	c := v1alpha1.MatrixConnector{ObjectMeta: objMeta("kagent-matrix-connector", "uid-1", 0, 1), Spec: v1alpha1.MatrixConnectorSpec{
+	c := v1alpha1.MatrixConnector{ObjectMeta: objMeta("any-agents-matrix-connector", "uid-1", 0, 1), Spec: v1alpha1.MatrixConnectorSpec{
 		Agents: []v1alpha1.AgentSpec{{AgentRef: v1alpha1.AgentRef{Namespace: "ns", Name: "a"}, RunTimeout: &metav1.Duration{Duration: 48 * time.Hour}}}}}
 	r := room("r", "uid-2", 0, "!a:example.com")
 	r.Spec.RunTimeout = &metav1.Duration{Duration: time.Second}

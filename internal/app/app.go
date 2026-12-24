@@ -27,28 +27,28 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/events"
 
-	"github.com/szymonrychu/kagent-matrix-connector/api/v1alpha1"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/admin"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/api"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/bridge"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/files"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/health"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/history"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/kagent"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/matrix"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/metrics"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/outbox"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/roomreq"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings/kube"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/status"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/tools"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/turns"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/version"
+	"github.com/szymonrychu/any-agents-matrix-connector/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/admin"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/api"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/bridge"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/files"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/health"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/history"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/kagent"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/matrix"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/metrics"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/outbox"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/policy"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/roomreq"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/settings"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/settings/kube"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/status"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/tools"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/turns"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/version"
 )
 
 // LockID is the key of the advisory lock that the working process holds.
@@ -267,7 +267,7 @@ func newRecorder(ctx context.Context, g *group) (events.EventRecorder, error) {
 		return nil, fmt.Errorf("kubernetes events: %w", err)
 	}
 	g.onEnd(b.Shutdown)
-	return b.NewRecorder(scheme, "kagent-matrix-connector"), nil
+	return b.NewRecorder(scheme, "any-agents-matrix-connector"), nil
 }
 
 // waitSnapshot waits, not ready, until the store has read the objects once.

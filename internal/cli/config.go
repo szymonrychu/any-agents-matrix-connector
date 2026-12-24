@@ -15,7 +15,7 @@ import (
 	kubeconfig "sigs.k8s.io/controller-runtime/pkg/client/config"
 	"sigs.k8s.io/yaml"
 
-	"github.com/szymonrychu/kagent-matrix-connector/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-matrix-connector/api/v1alpha1"
 )
 
 const podNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"

@@ -11,7 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/app"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/app"
 )
 
 // holdLock takes the lock of the working process on a connection of its own.

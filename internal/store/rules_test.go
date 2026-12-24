@@ -3,7 +3,7 @@ package store_test
 import (
 	"testing"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/store"
 )
 
 func str(s string) *string { return &s }

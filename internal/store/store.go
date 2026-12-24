@@ -96,7 +96,7 @@ func LockSession(ctx context.Context, tx pgx.Tx, id uuid.UUID) error {
 }
 
 func lockKey(ctx context.Context, tx pgx.Tx, key string) error {
-	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "kagent-matrix-connector:"+key)
+	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "any-agents-matrix-connector:"+key)
 	return err
 }
 

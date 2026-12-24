@@ -14,14 +14,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/errkind"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/errkind"
 
 	"go.mau.fi/util/retryafter"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/id"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
 )
 
 const (
@@ -31,7 +31,7 @@ const (
 	directEvent    = "m.direct"
 	redactedToken  = "<redacted>"
 	directPreset   = "trusted_private_chat"
-	userAgent      = "kagent-matrix-connector"
+	userAgent      = "any-agents-matrix-connector"
 	messageEvents  = "m.room.message"
 	contextNoLimit = "0"
 )

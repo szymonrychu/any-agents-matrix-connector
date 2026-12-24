@@ -6,7 +6,7 @@ import (
 	"io"
 	"net/http"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/settings"
 )
 
 // apiError is an answer that is not 200. Message and Detail never hold a name.

@@ -2,16 +2,16 @@
 apiVersion: monitoring.coreos.com/v1
 kind: ServiceMonitor
 metadata:
-  name: {{ include "kagent-matrix-connector.fullname" . }}
+  name: {{ include "any-agents-matrix-connector.fullname" . }}
   labels:
-    {{- include "kagent-matrix-connector.labels" . | nindent 4 }}
+    {{- include "any-agents-matrix-connector.labels" . | nindent 4 }}
     {{- with .Values.metrics.serviceMonitor.labels }}
     {{- toYaml . | nindent 4 }}
     {{- end }}
 spec:
   selector:
     matchLabels:
-      {{- include "kagent-matrix-connector.selectorLabels" . | nindent 6 }}
+      {{- include "any-agents-matrix-connector.selectorLabels" . | nindent 6 }}
   endpoints:
     - port: metrics
       path: /metrics

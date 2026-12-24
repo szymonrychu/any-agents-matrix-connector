@@ -6,7 +6,7 @@ kind: MatrixConnector
 metadata:
   name: {{ .Release.Name }}
   labels:
-    {{- include "kagent-matrix-connector.labels" . | nindent 4 }}
+    {{- include "any-agents-matrix-connector.labels" . | nindent 4 }}
 spec:
   {{- with .Values.connector.spec }}
   {{- toYaml . | nindent 2 }}

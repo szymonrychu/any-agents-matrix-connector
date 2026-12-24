@@ -1,6 +1,6 @@
 // Package v1alpha1 holds the API types of the connector's settings: MatrixConnector, MatrixRoom and
-// MatrixAccessRule. The contract is docs/plans/kagent-matrix-connector-operator/crd-contract.md of
-// the workbench; the generated CRDs are in charts/kagent-matrix-connector-crds.
+// MatrixAccessRule. The contract is docs/plans/any-agents-matrix-connector-operator/crd-contract.md of
+// the workbench; the generated CRDs are in charts/any-agents-matrix-connector-crds.
 //
 // +kubebuilder:object:generate=true
 // +groupName=matrix.szymonrychu.github.io
