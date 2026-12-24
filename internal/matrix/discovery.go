@@ -1,6 +1,7 @@
 package matrix
 
 import (
+	"context"
 	"slices"
 
 	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
@@ -14,6 +15,16 @@ const (
 	typeEncryption = "m.room.encryption"
 	membershipJoin = "join"
 )
+
+// RoomInfo reads what the room is called and who is in it. The bot, the connector's other own ids
+// and the bridge's bots do not name a room.
+func (c *Client) RoomInfo(ctx context.Context, roomID string) (contract.RoomInfo, error) {
+	state, err := c.roomState(ctx, roomID)
+	if err != nil {
+		return contract.RoomInfo{}, err
+	}
+	return classify(state, append([]string{c.con.UserID}, c.con.SelfIDs...), c.con.BotIDs), nil
+}
 
 // classify reads a room's full state: name, encryption and joined members. The name is the room's
 // name, the bridge channel's name, or the one other member's name, in that order.
