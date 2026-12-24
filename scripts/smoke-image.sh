@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Container smoke test: `version` runs, `serve` without settings exits 78, and with settings it
-# serves /healthz (200) on the metrics port. Usage: scripts/smoke-image.sh IMAGE
+# Container smoke test: `version` runs, `serve` without settings exits 78, and with settings but
+# no cluster it serves /healthz (200) and /readyz (503) on the metrics port. Usage: scripts/smoke-image.sh IMAGE
 set -euo pipefail
 
 image=${1:?usage: smoke-image.sh IMAGE}
@@ -28,4 +28,6 @@ for _ in $(seq 1 60); do
   sleep 1
 done
 curl -fsS "$base/healthz" >/dev/null
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$base/readyz")
+[ "$code" = 503 ] || { echo "readyz without a cluster answered $code, want 503" >&2; exit 1; }
 echo "smoke ok: $image"
