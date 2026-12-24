@@ -134,7 +134,7 @@ func (l *Loop) post(ctx context.Context, room contract.Room, state *loopRoom, m 
 	}
 	delay, missing := backoffInitial, 0
 	for {
-		current, ok := l.dir.Room(room.Namespace, room.Name)
+		current, ok := l.current(room)
 		if !ok {
 			return errRoomGone
 		}
@@ -154,7 +154,7 @@ func (l *Loop) post(ctx context.Context, room contract.Room, state *loopRoom, m 
 				return err
 			}
 		default:
-			if err := l.wait(ctx, &delay, "operator unavailable", err); err != nil {
+			if err := l.wait(ctx, &delay, "operator unavailable", err, &room); err != nil {
 				return err
 			}
 		}
@@ -165,7 +165,7 @@ func (l *Loop) post(ctx context.Context, room contract.Room, state *loopRoom, m 
 // early when the pool is not there, which holds the room.
 func (l *Loop) deliver(ctx context.Context, room contract.Room, state *loopRoom, events []json.RawMessage, cutoff time.Time) error {
 	last := ""
-	held := false
+loop:
 	for _, raw := range events {
 		m, ok := l.intake(room, raw, cutoff)
 		if !ok {
@@ -178,7 +178,6 @@ func (l *Loop) deliver(ctx context.Context, room contract.Room, state *loopRoom,
 			last = m.EventID
 			l.count(resultPosted)
 			l.st.RoomEvent(room.Namespace, room.Name, m.At)
-			continue
 		case errors.Is(err, errPrompt), errors.As(err, &refused):
 			attrs := []any{slog.String("room", room.Name), slog.String("event", m.EventID)}
 			if refused != nil {
@@ -186,18 +185,19 @@ func (l *Loop) deliver(ctx context.Context, room contract.Room, state *loopRoom,
 			}
 			l.log.Warn("message refused, passed over", attrs...)
 			l.count(resultRefused)
-			continue
 		case errors.Is(err, contract.ErrOperatorNotFound):
-			l.log.Warn("pool not found, room held", slog.String("room", room.Name), slog.String("pool", room.PoolRef))
-			held = true
-		case !errors.Is(err, errRoomGone):
+			l.hold(room, state)
+			break loop
+		case errors.Is(err, errRoomGone):
+			delete(l.rooms, room.Name)
+			break loop
+		default:
 			return err
 		}
-		break
 	}
-	state.held, state.released = held, false
-	if held {
-		state.looked = l.now()
+	// A room that was caught up to the end is no longer held.
+	if state.released {
+		state.held, state.released = false, false
 	}
 	if last == "" {
 		return nil

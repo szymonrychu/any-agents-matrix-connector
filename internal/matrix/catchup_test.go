@@ -1,6 +1,7 @@
 package matrix
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -55,7 +56,12 @@ func TestRoomAddedLaterStartsNow(t *testing.T) {
 }
 
 func TestHeldRoomIsCaughtUpWhenItsPoolReturns(t *testing.T) {
-	for name, restart := range map[string]bool{"same process": false, "after a restart": true} {
+	tests := map[string]struct{ restart, quiet bool }{
+		"same process":                {},
+		"after a restart":             {restart: true},
+		"pool gone without a message": {quiet: true},
+	}
+	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t)
 			r.f.AddRoom(roomB, nil, map[string]string{bot: "Bot", alice: "Alice Example"})
@@ -66,17 +72,27 @@ func TestHeldRoomIsCaughtUpWhenItsPoolReturns(t *testing.T) {
 			r.say("before")
 			r.once()
 			r.op.RemovePool(ns, "chat")
+			if tt.quiet {
+				r.clock = r.clock.Add(poolEvery)
+				r.once()
+				if got := r.st.Reason(ns, "held"); got != contract.ReasonPoolNotFound {
+					t.Fatalf("reason without a message = %q", got)
+				}
+			}
 			r.say("one")
 			r.f.Post(roomB, alice, text("there"))
 			r.once()
 			if got := r.st.Reason(ns, "held"); got != contract.ReasonPoolNotFound {
 				t.Fatalf("reason = %q", got)
 			}
+			if got := r.st.messages["held"]; !strings.Contains(got, `"chat"`) || !strings.Contains(got, `"chat-token"`) {
+				t.Errorf("message = %q", got)
+			}
 			r.want("other", "there")
 			r.say("two")
 			r.clock = r.clock.Add(saveEvery) // the position moves past the messages
 			r.once()
-			if restart {
+			if tt.restart {
 				r.object("held", roomA, "chat", func(o *contract.Room) { o.Held = true })
 				r.restart()
 				r.once()

@@ -3,6 +3,7 @@ package matrix
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
 	"slices"
@@ -19,6 +20,7 @@ const (
 	backoffInitial = time.Second
 	backoffMax     = 60 * time.Second
 	recheck        = 30 * time.Second // held rooms and rooms not joined
+	poolEvery      = time.Minute      // the pool of an accepted room
 	saveEvery      = time.Minute      // the position, while no message is handled
 )
 
@@ -44,9 +46,10 @@ type loopRoom struct {
 	roomID, pool string
 	joined       bool
 	encrypted    bool
-	held         bool // the pool is not there; its messages wait in Matrix
-	released     bool // held, and the pool answers again: to be caught up
-	looked       time.Time
+	held         bool      // the pool is not there; its messages wait in Matrix
+	released     bool      // held, and the pool answers again: to be caught up
+	looked       time.Time // when it was last joined or refused
+	poolChecked  time.Time
 	name         string
 	members      map[string]string // user id to display name
 	reported     *string           // the reason the status has
@@ -64,10 +67,16 @@ func (r *loopRoom) reason() string {
 	return ""
 }
 
-var reasonMessages = map[string]string{
-	contract.ReasonNotJoined:    "the bot is not in the room",
-	contract.ReasonEncrypted:    "encrypted rooms are not supported",
-	contract.ReasonPoolNotFound: "the pool or its token is not found",
+func (r *loopRoom) message() string {
+	switch r.reason() {
+	case contract.ReasonNotJoined:
+		return "the bot is not in the room"
+	case contract.ReasonEncrypted:
+		return "encrypted rooms are not supported"
+	case contract.ReasonPoolNotFound:
+		return fmt.Sprintf("the pool %q or its Secret %q is not found", r.pool, r.pool+"-token")
+	}
+	return ""
 }
 
 // learn keeps the names and the encryption up to date with the events of a sync answer.
@@ -139,8 +148,9 @@ func sleepFor(ctx context.Context, d time.Duration) error {
 
 func (l *Loop) label() string { return l.con.Namespace + "/" + l.con.Name }
 
-// wait sleeps 1, 2, 4 ... 60 seconds, or as long as the other side asks up to 120.
-func (l *Loop) wait(ctx context.Context, delay *time.Duration, what string, err error) error {
+// wait sleeps 1, 2, 4 ... 60 seconds, or as long as the other side asks up to 120. With a room it
+// is waiting for, it ends with errRoomGone within a second of the object going.
+func (l *Loop) wait(ctx context.Context, delay *time.Duration, what string, err error, room *contract.Room) error {
 	d := *delay
 	var unavailable *contract.Unavailable
 	if errors.As(err, &unavailable) {
@@ -148,7 +158,24 @@ func (l *Loop) wait(ctx context.Context, delay *time.Duration, what string, err 
 	}
 	*delay = min(*delay*2, backoffMax)
 	l.log.Warn(what, slog.Duration("retry_in", d), slog.String("error_kind", errkind.Of(err)))
-	return l.sleep(ctx, d)
+	if room == nil {
+		return l.sleep(ctx, d)
+	}
+	for ; d > 0; d -= time.Second {
+		if err := l.sleep(ctx, min(d, time.Second)); err != nil {
+			return err
+		}
+		if _, ok := l.current(*room); !ok {
+			return errRoomGone
+		}
+	}
+	return nil
+}
+
+// current reads the room object again; it is gone when it was deleted or names another room.
+func (l *Loop) current(room contract.Room) (contract.Room, bool) {
+	now, ok := l.dir.Room(room.Namespace, room.Name)
+	return now, ok && now.RoomID == room.RoomID && now.Connector == room.Connector
 }
 
 // Run syncs until ctx ends (it returns nil then) or the token is refused
@@ -165,7 +192,7 @@ func (l *Loop) Run(ctx context.Context) error {
 			l.log.Error("matrix token refused")
 			return err
 		default:
-			if l.wait(ctx, &delay, "matrix sync failed", err) != nil {
+			if l.wait(ctx, &delay, "matrix sync failed", err, nil) != nil {
 				return nil
 			}
 		}
@@ -236,7 +263,13 @@ func (l *Loop) pass(ctx context.Context) error {
 		return &contract.Unavailable{}
 	}
 	for _, room := range l.objects() {
-		if err := l.room(ctx, room, resp, fresh); err != nil {
+		// The object may have gone while an earlier room was waited for.
+		current, ok := l.current(room)
+		if !ok {
+			delete(l.rooms, room.Name)
+			continue
+		}
+		if err := l.room(ctx, current, resp, fresh); err != nil {
 			return err
 		}
 	}
@@ -286,8 +319,7 @@ func (l *Loop) room(ctx context.Context, room contract.Room, resp *syncResponse,
 		state.joined, state.looked = false, l.now()
 		return nil
 	}
-	isNew := state.looked.IsZero()
-	due := isNew || l.now().Sub(state.looked) >= recheck
+	due := l.now().Sub(state.looked) >= recheck
 	joinNow := !state.joined && (due || invited || jr != nil)
 	if joinNow {
 		// An aborted join is no look: the next pass tries again, before a held room can be
@@ -300,19 +332,8 @@ func (l *Loop) room(ctx context.Context, room contract.Room, resp *syncResponse,
 	if !state.joined {
 		return nil
 	}
-	if state.held && !state.released && (due || joinNow) || isNew && !state.held {
-		state.looked = l.now()
-		err := l.checkPool(ctx, room)
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		switch {
-		case state.held:
-			state.released = err == nil
-		case errors.Is(err, contract.ErrOperatorNotFound):
-			l.log.Warn("pool not found, room held", slog.String("room", room.Name), slog.String("pool", room.PoolRef))
-			state.held = true
-		}
+	if err := l.watchPool(ctx, room, state, joinNow); err != nil {
+		return err
 	}
 	if jr != nil {
 		state.learn(jr)
@@ -358,6 +379,34 @@ func (l *Loop) join(ctx context.Context, room contract.Room, state *loopRoom) er
 	return nil
 }
 
+// watchPool notices a pool that went, also without a message, and one that came back.
+func (l *Loop) watchPool(ctx context.Context, room contract.Room, state *loopRoom, joinedNow bool) error {
+	every := poolEvery
+	if state.held {
+		every = recheck
+	}
+	due := l.now().Sub(state.poolChecked) >= every || state.held && joinedNow
+	if state.encrypted || state.released || !due {
+		return nil
+	}
+	state.poolChecked = l.now()
+	err := l.checkPool(ctx, room)
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case state.held:
+		state.released = err == nil
+	case errors.Is(err, contract.ErrOperatorNotFound):
+		l.hold(room, state)
+	}
+	return nil
+}
+
+func (l *Loop) hold(room contract.Room, state *loopRoom) {
+	l.log.Warn("pool not found, room held", slog.String("room", room.Name), slog.String("pool", room.PoolRef))
+	state.held, state.released, state.poolChecked = true, false, l.now()
+}
+
 // checkPool asks once whether the token of the room's pool opens it; a token that does not is read
 // once more.
 func (l *Loop) checkPool(ctx context.Context, room contract.Room) error {
@@ -385,7 +434,7 @@ func (l *Loop) report(ctx context.Context) error {
 		}
 		delay := backoffInitial
 		for {
-			err := l.st.SetRoom(ctx, l.con.Namespace, name, reason, reasonMessages[reason])
+			err := l.st.SetRoom(ctx, l.con.Namespace, name, reason, state.message())
 			if err == nil {
 				state.reported = &reason
 				break
@@ -393,11 +442,17 @@ func (l *Loop) report(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if _, ok := l.dir.Room(l.con.Namespace, name); !ok || reason != contract.ReasonPoolNotFound {
+			room, ok := l.dir.Room(l.con.Namespace, name)
+			if !ok || reason != contract.ReasonPoolNotFound {
 				l.log.Warn("cannot write the status of the room", slog.String("room", name), slog.String("error_kind", errkind.Of(err)))
 				break
 			}
-			if err := l.wait(ctx, &delay, "cannot write the hold of a room", err); err != nil {
+			err = l.wait(ctx, &delay, "cannot write the hold of a room", err, &room)
+			if errors.Is(err, errRoomGone) {
+				delete(l.rooms, name)
+				break
+			}
+			if err != nil {
 				return err
 			}
 		}

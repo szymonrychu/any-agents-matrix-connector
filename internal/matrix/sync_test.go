@@ -24,7 +24,16 @@ const (
 
 type statusSpy struct {
 	contracttest.Status
-	events []string
+	events   []string
+	messages map[string]string // room object to the message of its last SetRoom
+}
+
+func (s *statusSpy) SetRoom(ctx context.Context, namespace, name, reason, message string) error {
+	if s.messages == nil {
+		s.messages = map[string]string{}
+	}
+	s.messages[name] = message
+	return s.Status.SetRoom(ctx, namespace, name, reason, message)
 }
 
 func (s *statusSpy) RoomEvent(_, name string, _ time.Time) { s.events = append(s.events, name) }
@@ -176,7 +185,8 @@ func TestOperatorBackAfterAnOutage(t *testing.T) {
 	if r.op.Duplicates() != 0 {
 		t.Errorf("duplicates = %d", r.op.Duplicates())
 	}
-	if want := []time.Duration{time.Second, 2 * time.Second, 4 * time.Second}; !slices.Equal(r.waits, want) {
+	// 1, 2 and 4 seconds, slept a second at a time.
+	if len(r.waits) != 7 {
 		t.Errorf("waits = %v", r.waits)
 	}
 }
@@ -271,5 +281,33 @@ func TestInviteIsJoined(t *testing.T) {
 				t.Errorf("reason = %q", got)
 			}
 		})
+	}
+}
+
+func TestRoomDeletedWhileItsMessageWaits(t *testing.T) {
+	r := newRig(t)
+	r.f.AddRoom(roomB, nil, map[string]string{bot: "Bot", alice: "Alice Example"})
+	r.pool("other", "other-token")
+	r.object("gone", roomA, "chat")
+	r.object("open", roomB, "other")
+	r.once()
+	r.say("never")
+	r.f.Post(roomB, alice, text("there"))
+	r.op.Fail(503, 1000)
+	r.loop.sleep = func(ctx context.Context, d time.Duration) error {
+		r.waits = append(r.waits, d)
+		switch len(r.waits) {
+		case 4: // in the wait of 4 seconds
+			r.dir.Delete(ns, "gone")
+		case 5: // the first wait of the other room
+			r.op.Fail(503, 0)
+		}
+		return ctx.Err()
+	}
+	r.once()
+	r.want("chat", "")
+	r.want("other", "there")
+	if len(r.waits) != 5 || slices.Max(r.waits) > time.Second {
+		t.Errorf("waits = %v: the wait outlived the object", r.waits)
 	}
 }
