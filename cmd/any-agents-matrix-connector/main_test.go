@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-const runMain = "KMC_TEST_RUN_MAIN"
+const runMain = "AMC_TEST_RUN_MAIN"
 
 // TestMain lets a test start this test binary as the real command.
 func TestMain(m *testing.M) {
@@ -20,9 +20,9 @@ func TestMain(m *testing.M) {
 }
 
 func TestMissingSetting_NamesVariableAndExits78(t *testing.T) {
-	cmd := exec.Command(os.Args[0], "migrate")
+	cmd := exec.Command(os.Args[0], "serve")
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, "DATABASE_URL=") {
+		if !strings.HasPrefix(kv, "OPERATOR_URL=") {
 			cmd.Env = append(cmd.Env, kv)
 		}
 	}
@@ -32,7 +32,7 @@ func TestMissingSetting_NamesVariableAndExits78(t *testing.T) {
 	if !errors.As(err, &exit) || exit.ExitCode() != 78 {
 		t.Fatalf("err = %v, want exit status 78; output:\n%s", err, out)
 	}
-	if !strings.Contains(string(out), "DATABASE_URL") {
-		t.Fatalf("output does not name DATABASE_URL:\n%s", out)
+	if !strings.Contains(string(out), "OPERATOR_URL") {
+		t.Fatalf("output does not name OPERATOR_URL:\n%s", out)
 	}
 }

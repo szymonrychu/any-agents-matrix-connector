@@ -1,4 +1,4 @@
-// Command any-agents-matrix-connector connects Matrix rooms to kagent agents.
+// Command any-agents-matrix-connector connects Matrix rooms to agent sessions.
 package main
 
 import (

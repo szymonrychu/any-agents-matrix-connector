@@ -2,8 +2,6 @@ package matrix
 
 import (
 	"testing"
-
-	"github.com/szymonrychu/any-agents-matrix-connector/internal/matrix/fakesynapse"
 )
 
 func state(eventType, key string, content map[string]any) rawEvent {
@@ -22,28 +20,9 @@ func bridgeState(roomType string, channel map[string]any) rawEvent {
 	return state("m.bridge", "x", c)
 }
 
-func TestClassify_Kinds(t *testing.T) {
-	for roomType, kind := range map[string]string{"dm": "dm", "group": "group", "space": "infrastructure", "personal_filtering_space": "infrastructure", "": "group"} {
-		if got := classify([]rawEvent{bridgeState(roomType, nil)}, []string{bot}, nil).Kind; got != kind {
-			t.Errorf("%q -> %s, want %s", roomType, got, kind)
-		}
-	}
-	if got := classify([]rawEvent{member(alice, "A")}, []string{bot}, nil).Kind; got != "matrix" {
-		t.Errorf("no bridge -> %s", got)
-	}
-	alt := state("uk.half-shot.bridge", "x", map[string]any{"com.beeper.room_type.v2": "dm"})
-	if got := classify([]rawEvent{alt}, nil, nil).Kind; got != "dm" {
-		t.Errorf("alt bridge type -> %s", got)
-	}
-}
-
-func TestClassify_EncryptedAndMessageRequest(t *testing.T) {
-	info := classify([]rawEvent{state("m.room.encryption", "", map[string]any{}), bridgeState("dm", map[string]any{"com.beeper.message_request": true})}, nil, nil)
-	if !info.Encrypted || !info.MessageRequest {
-		t.Errorf("%+v", info)
-	}
-	if info := classify(nil, nil, nil); info.Encrypted || info.MessageRequest {
-		t.Errorf("%+v", info)
+func TestClassify_Encrypted(t *testing.T) {
+	if !classify([]rawEvent{state("m.room.encryption", "", map[string]any{})}, nil, nil).Encrypted {
+		t.Error("an encryption event does not mark the room")
 	}
 }
 
@@ -62,16 +41,14 @@ func TestClassify_NameFallbacks(t *testing.T) {
 	if got := classify(append(members, member("@carol:example.com", "Carol")), self, bots).Name; got != "" {
 		t.Errorf("two other members: %q", got)
 	}
-	if got := classify(members, self, bots).MemberCount; got != 3 {
+	if got := len(classify(members, self, bots).Members); got != 3 {
 		t.Errorf("member count = %d", got)
 	}
 }
 
 func TestClassify_LatestBridgeEventWins(t *testing.T) {
-	got := classify([]rawEvent{bridgeState("dm", nil), bridgeState("group", nil)}, nil, nil).Kind
-	if got != "group" {
-		t.Errorf("kind = %s", got)
+	got := classify([]rawEvent{bridgeState("dm", map[string]any{"displayname": "Old"}), bridgeState("dm", map[string]any{"displayname": "New"})}, nil, nil).Name
+	if got != "New" {
+		t.Errorf("name = %s", got)
 	}
 }
-
-var _ = fakesynapse.State

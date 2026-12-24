@@ -28,7 +28,7 @@ func (e *UsageError) Unwrap() error { return e.Err }
 func Root() *cobra.Command {
 	root := &cobra.Command{
 		Use:           "any-agents-matrix-connector",
-		Short:         "Connect Matrix rooms to kagent agents",
+		Short:         "Connect Matrix rooms to agent sessions",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -47,7 +47,7 @@ func Root() *cobra.Command {
 		_, _ = fmt.Fprint(cmd.ErrOrStderr(), cmd.UsageString())
 		return &UsageError{Err: err}
 	})
-	root.AddCommand(newServeCmd(), newMigrateCmd(), newVersionCmd(), newRoomCmd(), newConfigCmd())
+	root.AddCommand(newServeCmd(), newVersionCmd())
 	return root
 }
 

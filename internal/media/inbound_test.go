@@ -25,8 +25,6 @@ func testLimits() Limits {
 		InboundImageMaxEdge:   2576,
 		InboundImageMaxPixels: 16_000_000,
 		InboundAttachMaxBytes: 6 << 20,
-		ImageMaxBytes:         8_000_000,
-		FileMaxBytes:          25_000_000,
 	}
 }
 

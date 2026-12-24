@@ -14,39 +14,25 @@ import (
 	"github.com/gen2brain/heic"
 	xdraw "golang.org/x/image/draw"
 	"golang.org/x/image/webp"
-
-	"github.com/szymonrychu/any-agents-matrix-connector/internal/settings"
 )
 
-// Limits are the size limits of the files that move through the connector.
+// Limits are the size limits of the files that people send.
 type Limits struct {
-	InboundMaxBytes       int64 // a file that people send, as downloaded
+	InboundMaxBytes       int64 // as downloaded
 	InboundImageMaxEdge   int   // images are scaled down to this many pixels on the long side
 	InboundImageMaxPixels int   // width times height, judged from the header before any decoding
 	InboundAttachMaxBytes int64 // what an agent receives, after conversion
-	ImageMaxBytes         int64 // an image that an agent sends
-	FileMaxBytes          int64 // any other file that an agent sends
 }
 
-// LimitsFrom takes the limits from the settings.
-func LimitsFrom(l settings.Limits) Limits {
-	return Limits{
-		InboundMaxBytes:       l.InboundMedia.MaxBytes,
-		InboundImageMaxEdge:   l.InboundMedia.ImageMaxEdge,
-		InboundImageMaxPixels: l.InboundMedia.ImageMaxPixels,
-		InboundAttachMaxBytes: l.InboundMedia.AttachMaxBytes,
-		ImageMaxBytes:         l.Agent.ImageMaxBytes,
-		FileMaxBytes:          l.Agent.FileMaxBytes,
-	}
+// DefaultLimits are the limits the connector runs with.
+func DefaultLimits() Limits {
+	return Limits{InboundMaxBytes: 26214400, InboundImageMaxEdge: 2576, InboundImageMaxPixels: 16000000, InboundAttachMaxBytes: 5242880}
 }
 
-// Prepared is a file ready to hand over. W and H are set for images. MsgType and Name are set by
-// PrepareOutbound only.
+// Prepared is a file ready to hand over. W and H are set for images.
 type Prepared struct {
 	Data      []byte
 	Mime, Ext string
-	MsgType   string
-	Name      string
 	W, H      int
 }
 

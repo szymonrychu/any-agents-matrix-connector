@@ -44,7 +44,7 @@ func TestHelp(t *testing.T) {
 	for _, c := range cli.Root().Commands() {
 		names = append(names, c.Name())
 	}
-	for _, want := range []string{"serve", "migrate", "version", "room"} {
+	for _, want := range []string{"serve", "version"} {
 		if !slices.Contains(names, want) || !strings.Contains(out, want) {
 			t.Errorf("command %s missing: %v", want, names)
 		}
@@ -61,7 +61,7 @@ func TestUsageErrorsExit2(t *testing.T) {
 	if code != 2 || !strings.Contains(out, "Usage:") {
 		t.Errorf("no command = %d, stdout %q", code, out)
 	}
-	_, errOut, code = run("room", "pause", "--no-such-flag")
+	_, errOut, code = run("serve", "--no-such-flag")
 	if code != 2 || !strings.Contains(errOut, "Usage:") {
 		t.Errorf("unknown flag = %d, stderr %q", code, errOut)
 	}
@@ -73,21 +73,12 @@ func TestUsageErrorsExit2(t *testing.T) {
 // test_subcommands_and_bad_settings: serve names a wrong and a missing setting and exits 78.
 func TestServe_BadSettingsExit78(t *testing.T) {
 	for k, v := range map[string]string{
-		"DATABASE_URL": "postgres://user:pass@db.example.com/x", "MATRIX_USER_ID": "@bot:example.com",
-		"KAGENT_URL": "http://kagent.example.com", "KAGENT_OWNER_ISSUER": "https://sso.example.com/realms/test",
-		"KAGENT_OWNER_SUBJECT": "owner", "TOOLS_PUBLIC_URL": "http://connector.example.com:8080",
-		"PAGE_PUBLIC_URL": "https://kagent.example.com/matrix/", "PAGE_OIDC_ISSUER": "https://sso.example.com/realms/test",
-		"MATRIX_HOMESERVER_URL": "ftp://hs", "MATRIX_ACCESS_TOKEN": "",
+		"OPERATOR_URL": "ftp://operator", "NAMESPACES": "sessions", "TOOLS_TOKEN": "", "FILES_URL": "http://connector.example.com:8081",
 	} {
 		t.Setenv(k, v)
 	}
 	_, errOut, code := run("serve")
-	if code != 78 || !strings.Contains(errOut, "MATRIX_HOMESERVER_URL") || strings.Contains(errOut, "pass@") {
-		t.Errorf("serve with a bad homeserver = %d, %q", code, errOut)
-	}
-	t.Setenv("MATRIX_HOMESERVER_URL", "https://matrix.example.com")
-	_, errOut, code = run("serve")
-	if code != 78 || !strings.Contains(errOut, "MATRIX_ACCESS_TOKEN") {
-		t.Errorf("serve without a token = %d, %q", code, errOut)
+	if code != 78 || !strings.Contains(errOut, "OPERATOR_URL") || !strings.Contains(errOut, "TOOLS_TOKEN") {
+		t.Errorf("serve with bad settings = %d, %q", code, errOut)
 	}
 }

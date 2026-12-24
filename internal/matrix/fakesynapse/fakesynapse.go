@@ -127,7 +127,7 @@ type Server struct {
 // New starts a server that is stopped when the test ends.
 func New(t testing.TB) *Server {
 	s := &Server{
-		Token: "syt_fake_access_token", UserID: "@bot:example.com", DeviceID: "kmc-test-device",
+		Token: "syt_fake_access_token", UserID: "@bot:example.com", DeviceID: "amc-test-device",
 		changed: make(chan struct{}), rooms: map[string]*room{}, aliases: map[string]string{},
 		txns: map[[3]string]string{}, sent: map[string][]Sent{}, account: map[string]map[string]any{},
 		typing: map[string]bool{}, receipts: map[string][]string{}, media: map[string][]byte{},

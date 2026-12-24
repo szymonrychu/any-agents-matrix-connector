@@ -122,33 +122,6 @@ func TestParseMessage_Redacted(t *testing.T) {
 	}
 }
 
-func TestParseEdit(t *testing.T) {
-	raw := msgEvent(map[string]any{"msgtype": "m.text", "body": "* new", "m.new_content": map[string]any{"msgtype": "m.text", "body": "new"},
-		"m.relates_to": map[string]any{"rel_type": "m.replace", "event_id": "$orig"}})
-	e, ok := ParseEdit(ev(t, raw))
-	if !ok || e.Target != "$orig" || e.Body != "new" || e.Sender != alice || !e.At.Equal(time.UnixMilli(1700000000000)) {
-		t.Errorf("edit = %+v, %v", e, ok)
-	}
-	if _, ok := ParseEdit(ev(t, msgEvent(map[string]any{"msgtype": "m.text", "body": "x"}))); ok {
-		t.Error("a plain message is an edit")
-	}
-}
-
-func TestParseRedaction(t *testing.T) {
-	for name, raw := range map[string]map[string]any{
-		"content":   {"event_id": "$r", "type": "m.room.redaction", "content": map[string]any{"redacts": "$t"}},
-		"top level": {"event_id": "$r", "type": "m.room.redaction", "redacts": "$t", "content": map[string]any{}},
-	} {
-		r, ok := ParseRedaction(ev(t, raw))
-		if !ok || r.Target != "$t" {
-			t.Errorf("%s: %+v, %v", name, r, ok)
-		}
-	}
-	if _, ok := ParseRedaction(ev(t, map[string]any{"type": "m.room.redaction", "content": map[string]any{}})); ok {
-		t.Error("a redaction without target")
-	}
-}
-
 func TestBundledEdit(t *testing.T) {
 	bundled := func(sender string) json.RawMessage {
 		raw := msgEvent(map[string]any{"msgtype": "m.text", "body": "orig"})
@@ -163,17 +136,5 @@ func TestBundledEdit(t *testing.T) {
 	}
 	if _, _, ok := BundledEdit(bundled("@mallory:example.com")); ok {
 		t.Error("another sender's bundled edit was taken")
-	}
-}
-
-func TestTruncate(t *testing.T) {
-	if got := truncate("abc", 3); got != "abc" {
-		t.Errorf("%q", got)
-	}
-	if got := truncate("abcdef", 3); got != "abc [truncated]" {
-		t.Errorf("%q", got)
-	}
-	if got := truncate("ааааа", 2); got != "аа [truncated]" {
-		t.Errorf("runes: %q", got)
 	}
 }

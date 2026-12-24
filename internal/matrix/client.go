@@ -1,5 +1,5 @@
-// Package matrix is the connector's side of Matrix: the client (every call of the homeserver, as
-// contract.Matrix) and the sync loop that stores each incoming message once.
+// Package matrix is the connector's side of Matrix: the client of the homeserver and the parsing
+// of its events.
 package matrix
 
 import (
@@ -9,28 +9,21 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/szymonrychu/any-agents-matrix-connector/internal/errkind"
 
 	"go.mau.fi/util/retryafter"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/id"
 
-	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
 	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
 )
 
 const (
 	httpRetries    = 4
 	maxRetryWait   = 10 * time.Second
-	typingTimeout  = 30 * time.Second
-	directEvent    = "m.direct"
 	redactedToken  = "<redacted>"
-	directPreset   = "trusted_private_chat"
 	userAgent      = "any-agents-matrix-connector"
 	messageEvents  = "m.room.message"
 	contextNoLimit = "0"
@@ -55,28 +48,25 @@ func (e *Error) Error() string {
 // server is unreachable or answers 429, 502, 503 or 504, and waits as long as Retry-After says, at
 // most 10 seconds; a retry has the same transaction id.
 type Client struct {
-	cfg config.Matrix
+	con contract.Connector
 	mx  *mautrix.Client
 }
 
-var _ contract.Matrix = (*Client)(nil)
-
 // New makes the client; it calls nothing.
-func New(cfg config.Matrix) (*Client, error) {
-	mx, err := mautrix.NewClient(cfg.HomeserverURL, id.UserID(cfg.UserID), cfg.AccessToken.Value())
+func New(c contract.Connector) (*Client, error) {
+	mx, err := mautrix.NewClient(c.HomeserverURL, id.UserID(c.UserID), c.AccessToken.Value())
 	if err != nil {
 		return nil, fmt.Errorf("matrix: homeserver address: %w", err)
 	}
-	mx.DeviceID = id.DeviceID(cfg.DeviceID)
 	mx.UserAgent = userAgent
 	mx.DefaultHTTPRetries = httpRetries
 	mx.MaxHTTPBackoff = maxRetryWait
-	return &Client{cfg: cfg, mx: mx}, nil
+	return &Client{con: c, mx: mx}, nil
 }
 
 // serverName is the server part of the bot's user id: the homeserver's name.
 func (c *Client) serverName() string {
-	_, name, _ := strings.Cut(c.cfg.UserID, ":")
+	_, name, _ := strings.Cut(c.con.UserID, ":")
 	return name
 }
 
@@ -84,18 +74,14 @@ func (c *Client) serverName() string {
 // 4 seconds, doubling. It is for tests.
 func (c *Client) SetBackoff(d time.Duration) { c.mx.DefaultHTTPBackoff = d }
 
-// CheckDevice fails when the token belongs to another user or device than the settings name:
-// the server keeps transaction ids per device, so a changed device would post twice.
-func (c *Client) CheckDevice(ctx context.Context) error {
+// CheckUser fails when the token belongs to another user than the connector object names.
+func (c *Client) CheckUser(ctx context.Context) error {
 	who, err := c.mx.Whoami(ctx)
 	if err != nil {
 		return c.mapError(ctx, err)
 	}
-	if string(who.UserID) != c.cfg.UserID {
-		return fmt.Errorf("matrix: the token belongs to user %q, MATRIX_USER_ID is %q", who.UserID, c.cfg.UserID)
-	}
-	if string(who.DeviceID) != c.cfg.DeviceID {
-		return fmt.Errorf("matrix: the token belongs to device %q, MATRIX_DEVICE_ID is %q", who.DeviceID, c.cfg.DeviceID)
+	if string(who.UserID) != c.con.UserID {
+		return fmt.Errorf("matrix: the token belongs to user %q, the connector names %q", who.UserID, c.con.UserID)
 	}
 	return nil
 }
@@ -131,7 +117,7 @@ func (c *Client) mapError(ctx context.Context, err error) error {
 	if he.RespError != nil {
 		msg = he.RespError.Err
 	}
-	return &Error{Status: status, ErrCode: code, Message: strings.ReplaceAll(msg, c.cfg.AccessToken.Value(), redactedToken)}
+	return &Error{Status: status, ErrCode: code, Message: strings.ReplaceAll(msg, c.con.AccessToken.Value(), redactedToken)}
 }
 
 // request makes one call of the client API; path elements are escaped.
@@ -153,15 +139,6 @@ func (c *Client) Send(ctx context.Context, roomID, eventType, txnID string, cont
 	}
 	err := c.request(ctx, http.MethodPut, []any{"v3", "rooms", roomID, "send", eventType, txnID}, nil, content, &out, 0)
 	return out.EventID, err
-}
-
-// Typing shows or hides the typing notice, which expires after 30 s.
-func (c *Client) Typing(ctx context.Context, roomID string, on bool) error {
-	body := map[string]any{"typing": on}
-	if on {
-		body["timeout"] = typingTimeout.Milliseconds()
-	}
-	return c.request(ctx, http.MethodPut, []any{"v3", "rooms", roomID, "typing", c.cfg.UserID}, nil, body, nil, 0)
 }
 
 // MarkRead sends a public read receipt up to the event.
@@ -239,122 +216,46 @@ func (c *Client) Join(ctx context.Context, roomID string) error {
 	return c.request(ctx, http.MethodPost, []any{"v3", "join", roomID}, nil, nil, nil, 0)
 }
 
-// Invite invites a user to a room. It is not repeated after a 5xx: the caller gets the error.
-func (c *Client) Invite(ctx context.Context, roomID, userID string) error {
-	return c.request(ctx, http.MethodPost, []any{"v3", "rooms", roomID, "invite"}, nil, map[string]string{"user_id": userID}, nil, 1)
-}
-
-// CreateDM makes a direct room with the user, invites the user and lists the room in m.direct. A
-// failed m.direct update does not fail the call: the room exists and the caller must use it.
-func (c *Client) CreateDM(ctx context.Context, userID string) (string, error) {
-	var out struct {
-		RoomID string `json:"room_id"`
-	}
-	body := map[string]any{"invite": []string{userID}, "is_direct": true, "preset": directPreset}
-	if err := c.request(ctx, http.MethodPost, []any{"v3", "createRoom"}, nil, body, &out, 1); err != nil {
-		return "", err
-	}
-	direct, err := c.direct(ctx)
-	if err == nil {
-		direct[userID] = append(direct[userID], out.RoomID)
-		err = c.request(ctx, http.MethodPut, []any{"v3", "user", c.cfg.UserID, "account_data", directEvent}, nil, direct, nil, 0)
-	}
-	if err != nil {
-		slogger().Warn("m.direct not updated", "room", out.RoomID, "error_kind", errkind.Of(err))
-	}
-	return out.RoomID, nil
-}
-
-// direct reads the m.direct account data: user id to rooms.
-func (c *Client) direct(ctx context.Context) (map[string][]string, error) {
-	direct := map[string][]string{}
-	err := c.request(ctx, http.MethodGet, []any{"v3", "user", c.cfg.UserID, "account_data", directEvent}, nil, nil, &direct, 0)
-	if errors.Is(err, contract.ErrMatrixNotFound) {
-		return map[string][]string{}, nil
-	}
-	return direct, err
-}
-
-// FindDM returns the newest direct room with the user in which the bot is joined and the user is
-// joined or invited.
-func (c *Client) FindDM(ctx context.Context, userID string) (string, bool, error) {
-	direct, err := c.direct(ctx)
-	if err != nil {
-		return "", false, err
-	}
-	for _, roomID := range slices.Backward(direct[userID]) {
-		state, err := c.roomState(ctx, roomID)
-		if errors.Is(err, contract.ErrForbidden) || errors.Is(err, contract.ErrMatrixNotFound) {
-			continue
-		}
-		if err != nil {
-			return "", false, err
-		}
-		if ownJoined(state, c.cfg.UserID) && memberIn(state, userID, "join", "invite") {
-			return roomID, true, nil
-		}
-	}
-	return "", false, nil
-}
-
-func memberIn(state []rawEvent, userID string, memberships ...string) bool {
-	for _, e := range state {
-		if e.Type == "m.room.member" && e.StateKey != nil && *e.StateKey == userID && slices.Contains(memberships, e.membership()) {
-			return true
-		}
-	}
-	return false
-}
-
-func ownJoined(state []rawEvent, userID string) bool { return memberIn(state, userID, "join") }
-
 // The calls only the sync loop makes.
 
-func (c *Client) createFilter(ctx context.Context, filter any) (string, error) {
-	var out struct {
-		FilterID string `json:"filter_id"`
+type eventList struct {
+	Events []json.RawMessage `json:"events"`
+}
+
+type joinedRoom struct {
+	State    eventList `json:"state"`
+	Timeline struct {
+		Events    []json.RawMessage `json:"events"`
+		Limited   bool              `json:"limited"`
+		PrevBatch string            `json:"prev_batch"`
+	} `json:"timeline"`
+}
+
+type syncResponse struct {
+	NextBatch string `json:"next_batch"`
+	Rooms     struct {
+		Join   map[string]*joinedRoom `json:"join"`
+		Invite map[string]struct {
+			InviteState eventList `json:"invite_state"`
+		} `json:"invite"`
+		Leave map[string]json.RawMessage `json:"leave"`
+	} `json:"rooms"`
+}
+
+// sync makes one /sync call with the filter sent inline. It has no retries: the sync loop waits
+// and tries again itself.
+func (c *Client) sync(ctx context.Context, since string, filter any, timeout time.Duration) (*syncResponse, error) {
+	raw, err := json.Marshal(filter)
+	if err != nil {
+		return nil, fmt.Errorf("matrix: filter: %w", err)
 	}
-	err := c.request(ctx, http.MethodPost, []any{"v3", "user", c.cfg.UserID, "filter"}, nil, filter, &out, 0)
-	return out.FilterID, err
-}
-
-func (c *Client) getFilter(ctx context.Context, filterID string) (json.RawMessage, error) {
-	var out json.RawMessage
-	err := c.request(ctx, http.MethodGet, []any{"v3", "user", c.cfg.UserID, "filter", filterID}, nil, nil, &out, 0)
-	return out, err
-}
-
-// sync makes one /sync call. It has no retries: the sync loop waits and tries again itself.
-func (c *Client) sync(ctx context.Context, since, filterID string) (*syncResponse, error) {
-	query := map[string]string{"timeout": strconv.FormatInt(c.cfg.SyncTimeout.Milliseconds(), 10), "filter": filterID}
+	query := map[string]string{"timeout": strconv.FormatInt(timeout.Milliseconds(), 10), "filter": string(raw)}
 	if since != "" {
 		query["since"] = since
-	} else {
-		query["timeout"] = "0"
 	}
 	var out syncResponse
 	if err := c.request(ctx, http.MethodGet, []any{"v3", "sync"}, query, nil, &out, 1); err != nil {
 		return nil, err
 	}
 	return &out, nil
-}
-
-func (c *Client) roomState(ctx context.Context, roomID string) ([]rawEvent, error) {
-	var raw []json.RawMessage
-	if err := c.request(ctx, http.MethodGet, []any{"v3", "rooms", roomID, "state"}, nil, nil, &raw, 0); err != nil {
-		return nil, err
-	}
-	return decodeEvents(raw), nil
-}
-
-// resolveAlias returns the room the room directory has for the alias, empty when it has none.
-func (c *Client) resolveAlias(ctx context.Context, alias string) (string, error) {
-	var out struct {
-		RoomID string `json:"room_id"`
-	}
-	err := c.request(ctx, http.MethodGet, []any{"v3", "directory", "room", alias}, nil, nil, &out, 0)
-	if errors.Is(err, contract.ErrMatrixNotFound) {
-		return "", nil
-	}
-	return out.RoomID, err
 }

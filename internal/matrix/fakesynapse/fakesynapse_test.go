@@ -39,7 +39,7 @@ func TestTxnIsPerDeviceAndRoomAndForgettable(t *testing.T) {
 		t.Error("another device shares the transaction memory")
 	}
 	s.ForgetTxn()
-	s.DeviceID = "kmc-test-device"
+	s.DeviceID = "amc-test-device"
 	if a4 := put("!a:example.com"); a4 == a1 {
 		t.Error("ForgetTxn did not forget")
 	}

@@ -20,26 +20,26 @@ func clientRig(t *testing.T) (*Client, *fakesynapse.Server) {
 	return newClient(t, f), f
 }
 
-func TestCheckDevice(t *testing.T) {
+func TestCheckUser(t *testing.T) {
 	c, f := clientRig(t)
-	if err := c.CheckDevice(t.Context()); err != nil {
-		t.Fatalf("matching device: %v", err)
+	if err := c.CheckUser(t.Context()); err != nil {
+		t.Fatalf("matching user: %v", err)
 	}
-	f.DeviceID = "other-device"
-	err := c.CheckDevice(t.Context())
-	if err == nil || !strings.Contains(err.Error(), "other-device") || !strings.Contains(err.Error(), c.cfg.DeviceID) {
-		t.Errorf("error = %v, want both device ids", err)
+	f.UserID = "@other:example.com"
+	err := c.CheckUser(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "@other:example.com") || !strings.Contains(err.Error(), bot) {
+		t.Errorf("error = %v, want both user ids", err)
 	}
 }
 
 func TestSend_TxnDedupeAndErrors(t *testing.T) {
 	c, f := clientRig(t)
 	content := json.RawMessage(`{"msgtype":"m.text","body":"hi"}`)
-	a, err := c.Send(t.Context(), roomA, "m.room.message", "kmc-1", content)
+	a, err := c.Send(t.Context(), roomA, "m.room.message", "amc-1", content)
 	if err != nil || a == "" {
 		t.Fatal(a, err)
 	}
-	b, err := c.Send(t.Context(), roomA, "m.room.message", "kmc-1", content)
+	b, err := c.Send(t.Context(), roomA, "m.room.message", "amc-1", content)
 	if err != nil || b != a {
 		t.Errorf("same txn gave %s then %s (%v)", a, b, err)
 	}
@@ -48,14 +48,14 @@ func TestSend_TxnDedupeAndErrors(t *testing.T) {
 	}
 	// The server forgets after a day: the same txn id is a new event, and a reaction type has its own key.
 	f.ForgetTxn()
-	if c2, _ := c.Send(t.Context(), roomA, "m.room.message", "kmc-1", content); c2 == a {
+	if c2, _ := c.Send(t.Context(), roomA, "m.room.message", "amc-1", content); c2 == a {
 		t.Error("txn memory survived ForgetTxn")
 	}
-	if _, err := c.Send(t.Context(), "!nope:example.com", "m.room.message", "kmc-2", content); !errors.Is(err, contract.ErrMatrixNotFound) {
+	if _, err := c.Send(t.Context(), "!nope:example.com", "m.room.message", "amc-2", content); !errors.Is(err, contract.ErrMatrixNotFound) {
 		t.Errorf("unknown room: %v", err)
 	}
 	f.AddRoom(roomB, nil, map[string]string{alice: "Alice"})
-	if _, err := c.Send(t.Context(), roomB, "m.room.message", "kmc-3", content); !errors.Is(err, contract.ErrForbidden) {
+	if _, err := c.Send(t.Context(), roomB, "m.room.message", "amc-3", content); !errors.Is(err, contract.ErrForbidden) {
 		t.Errorf("not joined: %v", err)
 	}
 }
@@ -63,7 +63,7 @@ func TestSend_TxnDedupeAndErrors(t *testing.T) {
 func TestSend_DroppedResponseRetriedWithSameTxn(t *testing.T) {
 	c, f := clientRig(t)
 	f.DropNextResponse("/send/")
-	id, err := c.Send(t.Context(), roomA, "m.room.message", "kmc-9", json.RawMessage(`{"msgtype":"m.text","body":"x"}`))
+	id, err := c.Send(t.Context(), roomA, "m.room.message", "amc-9", json.RawMessage(`{"msgtype":"m.text","body":"x"}`))
 	if err != nil || id == "" || len(f.Sent(roomA)) != 1 {
 		t.Errorf("id %q err %v sent %d", id, err, len(f.Sent(roomA)))
 	}
@@ -72,17 +72,17 @@ func TestSend_DroppedResponseRetriedWithSameTxn(t *testing.T) {
 func TestErrorMapping(t *testing.T) {
 	c, f := clientRig(t)
 	ctx := t.Context()
-	f.FailNext("/typing/", 401, 0)
-	if err := c.Typing(ctx, roomA, true); !errors.Is(err, contract.ErrMatrixAuth) {
+	f.FailNext("/receipt/", 401, 0)
+	if err := c.MarkRead(ctx, roomA, "$x"); !errors.Is(err, contract.ErrMatrixAuth) {
 		t.Errorf("401: %v", err)
 	}
-	f.FailNext("/typing/", 400, 0)
+	f.FailNext("/receipt/", 400, 0)
 	var me *Error
-	if err := c.Typing(ctx, roomA, true); !errors.As(err, &me) || me.Status != 400 {
+	if err := c.MarkRead(ctx, roomA, "$x"); !errors.As(err, &me) || me.Status != 400 {
 		t.Errorf("400: %v", err)
 	}
 	f.RevokeToken()
-	err := c.Typing(ctx, roomA, true)
+	err := c.MarkRead(ctx, roomA, "$x")
 	if !errors.Is(err, contract.ErrMatrixAuth) || strings.Contains(err.Error(), f.Token) {
 		t.Errorf("revoked: %v", err)
 	}
@@ -90,29 +90,29 @@ func TestErrorMapping(t *testing.T) {
 
 func TestRateLimit_RetryAfterHeaderWaitedAndPersistentCarried(t *testing.T) {
 	c, f := clientRig(t)
-	f.FailNext("/typing/", 429, 1*time.Second)
+	f.FailNext("/receipt/", 429, 1*time.Second)
 	start := time.Now()
-	if err := c.Typing(t.Context(), roomA, true); err != nil {
+	if err := c.MarkRead(t.Context(), roomA, "$x"); err != nil {
 		t.Fatalf("one 429 must be retried: %v", err)
 	}
 	if d := time.Since(start); d < 900*time.Millisecond || d > 4*time.Second {
 		t.Errorf("waited %v, want about 1s (the header, not the 4 s default)", d)
 	}
-	if !f.Typing(roomA) {
-		t.Error("typing not set")
+	if len(f.Receipts(roomA)) != 1 {
+		t.Error("receipt not set")
 	}
 	for range 5 {
-		f.FailNext("/typing/", 503, 0)
+		f.FailNext("/receipt/", 503, 0)
 	}
 	var u *contract.Unavailable
-	if err := c.Typing(t.Context(), roomA, false); !errors.As(err, &u) {
+	if err := c.MarkRead(t.Context(), roomA, "$x"); !errors.As(err, &u) {
 		t.Errorf("persistent 503: %v", err)
 	}
 	for range 5 {
-		f.FailNext("/typing/", 429, 2*time.Second)
+		f.FailNext("/receipt/", 429, 2*time.Second)
 	}
 	c.mx.DefaultHTTPRetries = 0
-	if err := c.Typing(t.Context(), roomA, false); !errors.As(err, &u) || u.RetryAfter != 2*time.Second {
+	if err := c.MarkRead(t.Context(), roomA, "$x"); !errors.As(err, &u) || u.RetryAfter != 2*time.Second {
 		t.Errorf("persistent 429: %v (%+v)", err, u)
 	}
 }
@@ -124,20 +124,11 @@ func TestRetryAfterIsCappedAtTenSeconds(t *testing.T) {
 	}
 }
 
-func TestTypingMarkReadJoinInvite(t *testing.T) {
+func TestMarkReadJoin(t *testing.T) {
 	c, f := clientRig(t)
 	ctx := t.Context()
-	if err := c.Typing(ctx, roomA, true); err != nil || !f.Typing(roomA) {
-		t.Fatal(err)
-	}
-	if err := c.Typing(ctx, roomA, false); err != nil || f.Typing(roomA) {
-		t.Fatal(err)
-	}
 	if err := c.MarkRead(ctx, roomA, "$x"); err != nil || !slices.Equal(f.Receipts(roomA), []string{"$x"}) {
 		t.Fatal(err, f.Receipts(roomA))
-	}
-	if err := c.Invite(ctx, roomA, "@new:example.com"); err != nil || len(f.Invites()) != 1 {
-		t.Fatal(err)
 	}
 	f.AddRoom(roomB, nil, map[string]string{alice: "Alice"})
 	if err := c.Join(ctx, roomB); !errors.Is(err, contract.ErrForbidden) {
@@ -232,55 +223,15 @@ func TestMedia_UploadDownload(t *testing.T) {
 	}
 }
 
-func TestCreateDMAndFindDM(t *testing.T) {
-	c, f := clientRig(t)
-	ctx := t.Context()
-	if _, ok, err := c.FindDM(ctx, alice); ok || err != nil {
-		t.Fatalf("find before create: %v %v", ok, err)
-	}
-	id, err := c.CreateDM(ctx, alice)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cr := f.Created()
-	if len(cr) != 1 || cr[0]["is_direct"] != true || cr[0]["preset"] != "trusted_private_chat" || f.Membership(id, alice) != "invite" {
-		t.Errorf("created = %+v", cr)
-	}
-	if got := f.AccountData("m.direct"); got == nil || got[alice] == nil {
-		t.Errorf("m.direct = %v", got)
-	}
-	if found, ok, err := c.FindDM(ctx, alice); err != nil || !ok || found != id {
-		t.Errorf("FindDM = %q %v %v", found, ok, err)
-	}
-	f.SetMember(id, alice, "leave", "")
-	if _, ok, _ := c.FindDM(ctx, alice); ok {
-		t.Error("a room the user left is a DM")
-	}
-}
-
-func TestResolveAlias(t *testing.T) {
-	c, f := clientRig(t)
-	f.AddAlias("#a:example.com", roomA)
-	if id, err := c.resolveAlias(t.Context(), "#a:example.com"); id != roomA || err != nil {
-		t.Errorf("%q %v", id, err)
-	}
-	if id, err := c.resolveAlias(t.Context(), "#none:example.com"); id != "" || err != nil {
-		t.Errorf("unknown: %q %v", id, err)
-	}
-}
-
 func TestSyncCall_ShapeAndPosition(t *testing.T) {
 	c, f := clientRig(t)
-	id, err := c.createFilter(t.Context(), syncFilter())
-	if err != nil {
-		t.Fatal(err)
-	}
-	resp, err := c.sync(t.Context(), "", id)
+	filter := map[string]any{"room": map[string]any{"timeline": map[string]any{"types": []string{"m.room.message"}}}}
+	resp, err := c.sync(t.Context(), "", filter, 0)
 	if err != nil || resp.NextBatch == "" || resp.Rooms.Join[roomA] == nil {
 		t.Fatalf("%+v %v", resp, err)
 	}
 	f.Post(roomA, alice, text("x"))
-	again, err := c.sync(t.Context(), resp.NextBatch, id)
+	again, err := c.sync(t.Context(), resp.NextBatch, filter, time.Second)
 	if err != nil || len(again.Rooms.Join[roomA].Timeline.Events) != 1 {
 		t.Errorf("%+v %v", again, err)
 	}
@@ -295,33 +246,8 @@ func TestClient_CancelledContext(t *testing.T) {
 	c, _ := clientRig(t)
 	ctx, cancel := contextCancelled()
 	defer cancel()
-	if err := c.Typing(ctx, roomA, true); !errors.Is(err, ctx.Err()) {
+	if err := c.MarkRead(ctx, roomA, "$x"); !errors.Is(err, ctx.Err()) {
 		t.Errorf("err = %v", err)
-	}
-}
-
-func TestCreateRoomAndInviteAreNotRepeatedAfter5xx(t *testing.T) {
-	c, f := clientRig(t)
-	f.FailNext("/createRoom", 502, 0)
-	var u *contract.Unavailable
-	if _, err := c.CreateDM(t.Context(), alice); !errors.As(err, &u) {
-		t.Errorf("CreateDM = %v", err)
-	}
-	if len(f.Created()) != 0 {
-		t.Errorf("a second room was made: %d", len(f.Created()))
-	}
-	f.FailNext("/invite", 503, 0)
-	if err := c.Invite(t.Context(), roomA, "@new:example.com"); !errors.As(err, &u) {
-		t.Errorf("Invite = %v", err)
-	}
-	n := 0
-	for _, r := range f.Requests() {
-		if strings.HasSuffix(r.Path, "/invite") || strings.HasSuffix(r.Path, "/createRoom") {
-			n++
-		}
-	}
-	if n != 2 {
-		t.Errorf("%d requests, want 2 (one each)", n)
 	}
 }
 
@@ -331,13 +257,13 @@ func TestUnavailable_RateLimitedOnlyFor429(t *testing.T) {
 		want   bool
 	}{{429, true}, {503, false}, {500, false}} {
 		cl, f := clientRig(t)
-		f.FailNext("/typing/", c.status, 0)
-		f.FailNext("/typing/", c.status, 0)
-		f.FailNext("/typing/", c.status, 0)
-		f.FailNext("/typing/", c.status, 0)
-		f.FailNext("/typing/", c.status, 0)
+		f.FailNext("/receipt/", c.status, 0)
+		f.FailNext("/receipt/", c.status, 0)
+		f.FailNext("/receipt/", c.status, 0)
+		f.FailNext("/receipt/", c.status, 0)
+		f.FailNext("/receipt/", c.status, 0)
 		var u *contract.Unavailable
-		if err := cl.Typing(t.Context(), roomA, false); !errors.As(err, &u) || u.RateLimited != c.want {
+		if err := cl.MarkRead(t.Context(), roomA, "$x"); !errors.As(err, &u) || u.RateLimited != c.want {
 			t.Errorf("status %d: err = %v, want RateLimited %v", c.status, err, c.want)
 		}
 	}
