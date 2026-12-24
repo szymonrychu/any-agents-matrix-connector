@@ -83,6 +83,10 @@ func (s *Store) roomStatus(r *v1alpha1.AgentMatrixRoom) {
 	case refused:
 		setCondition(&r.Status.Conditions, v1alpha1.ConditionAccepted, problem, r.Generation)
 	case spoke:
+		if said.reason == contract.ReasonPoolNotFound {
+			pool := string(r.Spec.PoolRef)
+			said.message = "SessionPool " + pool + " or its Secret " + pool + "-token is not there"
+		}
 		setCondition(&r.Status.Conditions, v1alpha1.ConditionAccepted, said, r.Generation)
 	// A hold of an earlier process stays until the sync loop says otherwise.
 	case stored == nil || stored.Reason != contract.ReasonPoolNotFound:

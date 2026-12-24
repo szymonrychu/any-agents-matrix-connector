@@ -20,6 +20,8 @@ const (
 	reasonConnectorNotFound = "ConnectorNotFound"
 	reasonDuplicate         = "Duplicate"
 	reasonSecretNotFound    = "SecretNotFound"
+
+	reasonConnectorNotAccepted = "ConnectorNotAccepted"
 )
 
 // view is one snapshot.
@@ -48,6 +50,7 @@ func (s *Store) build(ctx context.Context, connectors []v1alpha1.AgentMatrixConn
 	}
 	slices.SortFunc(connectors, func(a, b v1alpha1.AgentMatrixConnector) int { return byName(&a, &b) })
 	specs := map[types.NamespacedName]v1alpha1.AgentMatrixConnectorSpec{}
+	refused := map[types.NamespacedName]verdict{}
 	for i := range connectors {
 		c := &connectors[i]
 		v.connectorNames[key(c)] = true
@@ -64,6 +67,9 @@ func (s *Store) build(ctx context.Context, connectors []v1alpha1.AgentMatrixConn
 			if _, ok := v.problems[c.UID]; !ok {
 				v.problems[c.UID] = verdict{reasonSecretNotFound, "no access token in Secret " + ref.Name + ", key " + ref.Key}
 			}
+		}
+		if p, ok := v.problems[c.UID]; ok {
+			refused[key(c)] = p
 			continue
 		}
 		out := contract.Connector{Namespace: c.Namespace, Name: c.Name, HomeserverURL: c.Spec.HomeserverURL,
@@ -93,6 +99,11 @@ func (s *Store) build(ctx context.Context, connectors []v1alpha1.AgentMatrixConn
 		}
 		ref := types.NamespacedName{Namespace: r.Namespace, Name: string(r.Spec.ConnectorRef)}
 		con, found := specs[ref]
+		notAccepted, isRefused := refused[ref]
+		// The prompts of a refused connector are its own problem, not one of the room.
+		if isRefused {
+			con = v1alpha1.AgentMatrixConnectorSpec{}
+		}
 		start := cmp.Or(r.Spec.StartPrompt, con.StartPrompt, prompt.DefaultStart)
 		followup := cmp.Or(r.Spec.FollowupPrompt, con.FollowupPrompt, prompt.DefaultFollowup)
 		where := chat{ref, r.Spec.RoomID}
@@ -102,6 +113,9 @@ func (s *Store) build(ctx context.Context, connectors []v1alpha1.AgentMatrixConn
 			v.problems[r.UID] = verdict{reasonInvalidPrompt, err.Error()}
 		} else if !found {
 			v.problems[r.UID] = verdict{reasonConnectorNotFound, "there is no AgentMatrixConnector " + ref.Name}
+		} else if isRefused {
+			v.problems[r.UID] = verdict{reasonConnectorNotAccepted,
+				"AgentMatrixConnector " + ref.Name + " is not accepted: " + notAccepted.reason + ": " + notAccepted.message}
 		} else if duplicate {
 			v.problems[r.UID] = verdict{reasonDuplicate, "an older AgentMatrixRoom has the same connectorRef and roomID"}
 		} else {

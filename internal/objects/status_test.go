@@ -1,6 +1,7 @@
 package objects_test
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -109,5 +110,41 @@ func TestProblemsAreShown(t *testing.T) {
 	}
 	if rooms := s.Rooms(c.Namespace); len(rooms) != 1 {
 		t.Errorf("rooms: %+v", rooms)
+	}
+}
+
+func TestMissingReferencesRecover(t *testing.T) {
+	c := crdtest.New(t)
+	create(t, c, room(c, "owner", "!owner:example.org"))
+	s, _ := open(t, c, 50*time.Millisecond)
+	shows := func(reason, names string) {
+		t.Helper()
+		eventually(t, reason+" naming "+names, func() bool {
+			st := stored(t, c, "owner")
+			a := apimeta.FindStatusCondition(st.Conditions, v1alpha1.ConditionAccepted)
+			return accepted(st) == reason && strings.Contains(a.Message, names)
+		})
+	}
+
+	shows("ConnectorNotFound", "AgentMatrixConnector bot")
+	create(t, c, connector(c))
+	shows("ConnectorNotAccepted", "SecretNotFound: no access token in Secret bot-token, key token")
+	if _, ok := s.Room(c.Namespace, "owner"); ok {
+		t.Error("usable without the token of its connector")
+	}
+	create(t, c, secret(c, "bot-token", "token", "bot-1"))
+	shows("True", "")
+	eventually(t, "the room", func() bool { return len(s.Rooms(c.Namespace)) == 1 })
+
+	if err := s.SetRoom(t.Context(), c.Namespace, "owner", contract.ReasonPoolNotFound, ""); err != nil {
+		t.Fatal(err)
+	}
+	shows(contract.ReasonPoolNotFound, "SessionPool chat or its Secret chat-token")
+
+	if err := c.Client.Delete(t.Context(), room(c, "owner", "!owner:example.org")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetRoom(t.Context(), c.Namespace, "owner", "", ""); err != nil {
+		t.Errorf("SetRoom of a deleted room: %v", err)
 	}
 }
