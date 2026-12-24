@@ -52,6 +52,9 @@ func (m *Metrics) Synced(connector string, at time.Time) {
 	m.lastSync.WithLabelValues(connector).Set(float64(at.UnixNano()) / 1e9)
 }
 
+// Forget drops the time of the last sync of a connector that is gone, so it does not look stuck.
+func (m *Metrics) Forget(connector string) { m.lastSync.DeleteLabelValues(connector) }
+
 // Inbound counts an incoming message.
 func (m *Metrics) Inbound(connector, result string) {
 	m.inbound.WithLabelValues(connector, result).Inc()
