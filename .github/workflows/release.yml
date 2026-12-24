@@ -17,7 +17,6 @@ concurrency:
 
 env:
   CGO_ENABLED: "0"
-  MISE_DISABLE_TOOLS: postgres
 
 jobs:
   release:
@@ -70,7 +69,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: goreleaser release --clean --release-notes "$RUNNER_TEMP/notes.md"
       # Chart version and appVersion equal the release version. Both charts get the same version:
-      # kagent-matrix-connector-crds (install it first) and kagent-matrix-connector; pushing needs only GITHUB_TOKEN.
+      # any-agents-matrix-connector-crds (install it first) and any-agents-matrix-connector; pushing needs only GITHUB_TOKEN.
       - name: Publish charts to GHCR (OCI)
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -78,7 +77,7 @@ jobs:
         run: |
           version=${GITHUB_REF_NAME#v}
           echo "$GITHUB_TOKEN" | helm registry login ghcr.io --username "$ACTOR" --password-stdin
-          for chart in kagent-matrix-connector-crds kagent-matrix-connector; do
+          for chart in any-agents-matrix-connector-crds any-agents-matrix-connector; do
             helm package "charts/$chart" --version "$version" --app-version "$version" --destination "$RUNNER_TEMP"
             helm push "$RUNNER_TEMP/$chart-$version.tgz" oci://ghcr.io/szymonrychu/charts
           done

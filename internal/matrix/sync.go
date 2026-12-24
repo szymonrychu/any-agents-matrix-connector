@@ -2,48 +2,33 @@ package matrix
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"maps"
-	"reflect"
 	"slices"
-	"strings"
-	"sync/atomic"
 	"time"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/errkind"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
-
-	"github.com/szymonrychu/kagent-matrix-connector/internal/config"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/crash"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/policy"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/settings"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/store"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/errkind"
 )
 
 const (
+	typeAlias      = "m.room.canonical_alias"
 	timelineLimit  = 50
-	backfillPage   = 100
+	pollTimeout    = 30 * time.Second
 	backoffInitial = time.Second
 	backoffMax     = 60 * time.Second
-	ownTxnPrefix   = "kmc-"
+	recheck        = 30 * time.Second // held rooms and rooms not joined
+	poolEvery      = time.Minute      // the pool of an accepted room
+	saveEvery      = time.Minute      // the position, while no message is handled
 )
 
-// The event types the sync filter asks for. Reactions of people do nothing, so they are not asked for.
-var (
-	syncTypes = []string{typeMessage, typeSticker, typeMember, typeRedaction, typeName, typeAlias, typeEncryption, bridgeType, bridgeTypeAlt}
-	// roomInfoTypes change what a room is, so its state is read again.
-	roomInfoTypes = []string{typeName, typeAlias, typeEncryption, bridgeType, bridgeTypeAlt}
-	backfillTypes = []string{typeMessage, typeSticker, typeMember, typeRedaction}
-)
+// The event types the sync asks for.
+var syncTypes = []string{typeMessage, typeSticker, typeMember, typeName, typeAlias, typeEncryption, bridgeType, bridgeTypeAlt}
 
 func syncFilter() map[string]any {
-	none := map[string]any{"not_types": []string{"*"}}
+	none := map[string]any{"types": []string{}}
 	return map[string]any{
 		"presence":     none,
 		"account_data": none,
@@ -56,88 +41,100 @@ func syncFilter() map[string]any {
 	}
 }
 
-type eventList struct {
-	Events []json.RawMessage `json:"events"`
+// loopRoom is what the loop knows of the room of one room object.
+type loopRoom struct {
+	roomID, pool string
+	joined       bool
+	encrypted    bool
+	held         bool      // the pool is not there; its messages wait in Matrix
+	behind       bool      // there may be messages before the sync answer: to be caught up
+	created      time.Time // of the room object; another one is another object
+	looked       time.Time // when it was last joined or refused
+	poolChecked  time.Time
+	name         string
+	members      map[string]string // user id to display name
+	reported     *string           // the reason the status has
 }
 
-type joinedRoom struct {
-	State    eventList `json:"state"`
-	Timeline struct {
-		Events    []json.RawMessage `json:"events"`
-		Limited   bool              `json:"limited"`
-		PrevBatch string            `json:"prev_batch"`
-	} `json:"timeline"`
+func (r *loopRoom) reason() string {
+	switch {
+	case !r.joined:
+		return contract.ReasonNotJoined
+	case r.encrypted:
+		return contract.ReasonEncrypted
+	case r.held:
+		return contract.ReasonPoolNotFound
+	}
+	return ""
 }
 
-type syncResponse struct {
-	NextBatch string `json:"next_batch"`
-	Rooms     struct {
-		Join   map[string]*joinedRoom `json:"join"`
-		Invite map[string]struct {
-			InviteState eventList `json:"invite_state"`
-		} `json:"invite"`
-		Leave map[string]json.RawMessage `json:"leave"`
-	} `json:"rooms"`
+func (r *loopRoom) message() string {
+	switch r.reason() {
+	case contract.ReasonNotJoined:
+		return "the bot is not in the room"
+	case contract.ReasonEncrypted:
+		return "encrypted rooms are not supported"
+	case contract.ReasonPoolNotFound:
+		return fmt.Sprintf("the pool %q or its Secret %q is not found", r.pool, r.pool+"-token")
+	}
+	return ""
 }
 
-// fetchedState is a joined room's full state, read outside the transaction and classified.
-type fetchedState struct {
-	events       []rawEvent
-	info         store.RoomInfo
-	aliasPending bool // the alias check failed in transit: the stored alias stays
+// learn keeps the names and the encryption up to date with the events of a sync answer.
+func (r *loopRoom) learn(jr *joinedRoom) {
+	for _, e := range append(decodeEvents(jr.State.Events), decodeEvents(jr.Timeline.Events)...) {
+		if e.StateKey == nil {
+			continue
+		}
+		switch e.Type {
+		case typeEncryption:
+			r.encrypted = true
+		case typeName:
+			if name := nameOf(e); name != "" {
+				r.name = name
+			}
+		case typeMember:
+			if e.membership() == membershipJoin {
+				r.members[*e.StateKey] = str2(e.Content, "displayname")
+			}
+		}
+	}
 }
 
-// Intake is what the sync loop needs of the policy: the decisions about messages and invites, and
-// whether the bot works in a room at all (to tell a foreign post from an idle room). *policy.Intake
-// is one.
-type Intake interface {
-	contract.Intake
-	contract.SendPolicy
-}
-
-// effect is what a stored row adds to the metrics, counted after the commit.
-type effect struct {
-	status, reason string
-	foreign        bool // a foreign post, with room and event for the log
-	room, event    string
-}
-
-// Syncer reads the homeserver's /sync stream and stores what it finds. One /sync response is
-// applied in one transaction together with its position, so a crash before the commit replays the
-// same response, and an event id is stored once. The position is never saved anywhere else.
-type Syncer struct {
+// Loop reads the sync stream of one connector object and posts the messages of its rooms. It keeps
+// its position and the place of each room (the last event posted or ignored) in the bot's account data. The position is
+// saved only after the messages before it were posted, or their room is held: a held room is read
+// back to its place, also by a later process.
+type Loop struct {
 	c   *Client
-	p   *pgxpool.Pool
-	src settings.Source
-	in  Intake
-	w   contract.Wake
-	m   contract.SyncMetrics
-	cfg config.Matrix
+	con contract.Connector
+	dir contract.Directory
+	op  contract.Operator
+	st  contract.Status
+	m   contract.Metrics
 	log *slog.Logger
 
-	now          func() time.Time
-	sleep        func(context.Context, time.Duration) error
-	backfillPage int
+	now   func() time.Time
+	sleep func(context.Context, time.Duration) error
+	poll  time.Duration
 
-	filterID      string
-	aliasPending  map[string]bool
-	unverifiedLog map[[2]string]bool
-	rooms         map[string]store.Room // read once per room and response
-	pend          []effect              // of the event being applied
-	done          []effect              // of the events stored in this transaction
-	skipped       atomic.Int64
+	checked         bool
+	position, saved string
+	savedAt         time.Time
+	unsaved         bool // messages were handled since the last save
+	rooms           map[string]*loopRoom
+	posted          map[string]string // room id to the last event posted or ignored
 }
 
-// Skipped counts the events that were not stored: not parseable, or refused by Postgres for their
-// own data (SQLSTATE class 22 or 23).
-func (s *Syncer) Skipped() int64 { return s.skipped.Load() }
-
-// NewSyncer makes the sync loop. w is rung when a message waits for a turn.
-func NewSyncer(c *Client, p *pgxpool.Pool, src settings.Source, in Intake, w contract.Wake, m contract.SyncMetrics) *Syncer {
-	return &Syncer{
-		c: c, p: p, src: src, in: in, w: w, m: m, cfg: c.cfg, log: slog.Default(),
-		now: time.Now, sleep: sleepFor, backfillPage: backfillPage,
-		aliasPending: map[string]bool{}, unverifiedLog: map[[2]string]bool{},
+// NewLoop makes the loop; it calls nothing.
+func NewLoop(c *Client, con contract.Connector, dir contract.Directory, op contract.Operator, st contract.Status, m contract.Metrics, log *slog.Logger) *Loop {
+	if log == nil {
+		log = slog.Default()
+	}
+	return &Loop{
+		c: c, con: con, dir: dir, op: op, st: st, m: m,
+		log: log.With(slog.String("namespace", con.Namespace), slog.String("connector", con.Name)),
+		now: time.Now, sleep: sleepFor, poll: pollTimeout, rooms: map[string]*loopRoom{}, posted: map[string]string{},
 	}
 }
 
@@ -152,645 +149,296 @@ func sleepFor(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// Run syncs until ctx ends (it returns nil then). A homeserver that cannot be reached is waited
-// for, 1, 2, 4 ... 60 seconds. A refused token ends it with contract.ErrMatrixAuth, and so does
-// any error that waiting does not cure.
-func (s *Syncer) Run(ctx context.Context) error {
+func (l *Loop) label() string { return l.con.Namespace + "/" + l.con.Name }
+
+// wait sleeps 1, 2, 4 ... 60 seconds, or as long as the other side asks up to 120. With a room it
+// is waiting for, it ends with errRoomGone within a second of the object going.
+func (l *Loop) wait(ctx context.Context, delay *time.Duration, what string, err error, room *contract.Room) error {
+	d := *delay
+	var unavailable *contract.Unavailable
+	if errors.As(err, &unavailable) {
+		d = max(d, min(unavailable.RetryAfter, 2*backoffMax))
+	}
+	*delay = min(*delay*2, backoffMax)
+	l.log.Warn(what, slog.Duration("retry_in", d), slog.String("error_kind", errkind.Of(err)))
+	if room == nil {
+		return l.sleep(ctx, d)
+	}
+	for ; d > 0; d -= time.Second {
+		if err := l.sleep(ctx, min(d, time.Second)); err != nil {
+			return err
+		}
+		if _, ok := l.current(*room); !ok {
+			return errRoomGone
+		}
+	}
+	return nil
+}
+
+// current reads the room object again; it is gone when it was deleted or names another room.
+func (l *Loop) current(room contract.Room) (contract.Room, bool) {
+	now, ok := l.dir.Room(room.Namespace, room.Name)
+	return now, ok && now.RoomID == room.RoomID && now.Connector == room.Connector
+}
+
+// Run syncs until ctx ends (it returns nil then) or the token is refused
+// (contract.ErrMatrixAuth). Everything else is waited out.
+func (l *Loop) Run(ctx context.Context) error {
 	delay := backoffInitial
 	for ctx.Err() == nil {
-		err := s.Once(ctx)
-		var unavailable *contract.Unavailable
+		err := l.once(ctx)
 		switch {
 		case err == nil:
 			delay = backoffInitial
 		case ctx.Err() != nil:
-			return nil
 		case errors.Is(err, contract.ErrMatrixAuth):
-			s.log.Error("matrix token refused")
+			l.log.Error("matrix token refused")
 			return err
-		case errors.As(err, &unavailable):
-			wait := max(delay, min(unavailable.RetryAfter, 2*backoffMax))
-			s.log.Warn("matrix sync unavailable", slog.Duration("retry_in", wait))
-			if s.sleep(ctx, wait) != nil {
+		default:
+			if l.wait(ctx, &delay, "matrix sync failed", err, nil) != nil {
 				return nil
 			}
-			delay = min(delay*2, backoffMax)
-		default:
-			return err
 		}
 	}
 	return nil
 }
 
-// Once makes one /sync call and applies its answer.
-func (s *Syncer) Once(ctx context.Context) error {
-	state, err := store.GetSyncState(ctx, s.p)
-	if err != nil {
-		return err
+// once makes one pass and tells the connector object how it went.
+func (l *Loop) once(ctx context.Context) error {
+	err := l.pass(ctx)
+	var unavailable *contract.Unavailable
+	reason, message := "", ""
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case err == nil:
+	case errors.Is(err, contract.ErrMatrixAuth):
+		reason, message = contract.ReasonTokenRefused, "the homeserver refuses the token, or it is another user's"
+	case errors.As(err, &unavailable):
+		reason, message = contract.ReasonUnreachable, "the homeserver cannot be reached"
+	default:
+		reason, message = contract.ReasonUnreachable, "the homeserver refuses a request"
 	}
-	since := ""
-	if state.NextBatch != nil {
-		since = *state.NextBatch
+	if serr := l.st.SetConnected(ctx, l.con.Namespace, l.con.Name, reason, message); serr != nil {
+		l.log.Warn("cannot write the status of the connector", slog.String("error_kind", errkind.Of(serr)))
 	}
-	if s.filterID == "" {
-		if err := s.useFilter(ctx, state.FilterID); err != nil {
+	return err
+}
+
+func (l *Loop) pass(ctx context.Context) error {
+	if !l.checked {
+		if err := l.c.CheckUser(ctx); err != nil {
 			return err
 		}
+		l.checked = true
 	}
-	resp, err := s.c.sync(ctx, since, s.filterID)
-	if errors.Is(err, contract.ErrMatrixNotFound) {
-		s.log.Warn("sync filter is gone, making a new one", slog.String("filter", s.filterID))
-		if err := s.newFilter(ctx); err != nil {
+	if l.position == "" {
+		p, posted, err := l.c.Position(ctx)
+		if err != nil {
 			return err
 		}
-		resp, err = s.c.sync(ctx, since, s.filterID)
+		l.position, l.saved = p, p
+		if posted != nil {
+			l.posted = posted
+		}
 	}
+	fresh := l.position == ""
+	timeout := l.poll
+	if fresh {
+		timeout = 0
+	}
+	resp, err := l.c.sync(ctx, l.position, syncFilter(), timeout)
 	if err != nil {
 		return err
 	}
 	if resp.NextBatch == "" {
-		s.log.Warn("sync answered without next_batch, nothing applied")
 		return &contract.Unavailable{}
 	}
-	fetched, err := s.fetchStates(ctx, resp.Rooms.Join)
-	if err != nil {
-		return err
-	}
-	var recovered map[string][]rawEvent
-	if since != "" {
-		if recovered, err = s.backfill(ctx, resp.Rooms.Join); err != nil {
-			return err
-		}
-	}
-	at := s.now()
-	s.rooms, s.pend, s.done = map[string]store.Room{}, nil, nil
-	err = store.InTx(ctx, s.p, func(tx pgx.Tx) error {
-		return s.apply(ctx, tx, resp, since != "", fetched, recovered, at)
-	})
-	if err != nil {
-		return err
-	}
-	s.m.Synced(at)
-	wake := false
-	for _, e := range s.done {
-		if e.foreign {
-			s.log.Warn("a message was sent from the bot's account by somebody else", slog.String("room", e.room), slog.String("event", e.event))
-			s.m.ForeignPost()
+	for _, room := range l.objects() {
+		// The object may have gone while an earlier room was waited for.
+		current, ok := l.current(room)
+		if !ok {
+			delete(l.rooms, room.Name)
 			continue
 		}
-		s.m.Inbound(e.status, e.reason)
-		wake = wake || e.status == "new"
-	}
-	if wake {
-		s.w.Ring()
-	}
-	return s.joinInvites(ctx)
-}
-
-// useFilter keeps the stored filter when it is the one wanted, else makes a new one.
-func (s *Syncer) useFilter(ctx context.Context, stored *string) error {
-	if stored != nil {
-		got, err := s.c.getFilter(ctx, *stored)
-		switch {
-		case errors.Is(err, contract.ErrMatrixNotFound):
-		case err != nil:
+		if err := l.room(ctx, current, resp); err != nil {
 			return err
-		default:
-			var have, want any
-			wanted, _ := json.Marshal(syncFilter())
-			if json.Unmarshal(got, &have) == nil && json.Unmarshal(wanted, &want) == nil && reflect.DeepEqual(have, want) {
-				s.filterID = *stored
-				return nil
-			}
-			s.log.Warn("stored sync filter is outdated, making a new one", slog.String("filter", *stored))
 		}
 	}
-	return s.newFilter(ctx)
-}
-
-func (s *Syncer) newFilter(ctx context.Context) error {
-	id, err := s.c.createFilter(ctx, syncFilter())
-	if err != nil {
-		return err
+	l.report(ctx)
+	l.position = resp.NextBatch
+	// What was posted is saved at once; the position stays while a room has messages to be read.
+	next := l.position
+	if l.behind() {
+		next = l.saved
 	}
-	if err := store.SetSyncFilter(ctx, s.p, id); err != nil {
-		return err
+	if l.unsaved || next != l.saved && l.now().Sub(l.savedAt) >= saveEvery {
+		if err := l.c.SavePosition(ctx, next, l.posted); err != nil {
+			return err
+		}
+		l.saved, l.savedAt, l.unsaved = next, l.now(), false
 	}
-	s.filterID = id
+	l.m.Synced(l.label(), l.now())
 	return nil
 }
 
-// skippable says whether a failed read of one room's details may be passed over: a token that
-// is refused and a homeserver that is down are not.
-func skippable(ctx context.Context, err error) bool {
-	var unavailable *contract.Unavailable
-	return ctx.Err() == nil && !errors.Is(err, contract.ErrMatrixAuth) && !errors.As(err, &unavailable)
+// behind says whether a room has missed messages that could not be read yet. A held room does not
+// count: it is read back to its place when its pool returns.
+func (l *Loop) behind() bool {
+	for _, r := range l.rooms {
+		if r.joined && r.behind && !r.held && !r.encrypted {
+			return true
+		}
+	}
+	return false
 }
 
-// fetchStates reads the full state of each joined room not yet classified, whose room info
-// changed, or whose alias check is pending.
-func (s *Syncer) fetchStates(ctx context.Context, joined map[string]*joinedRoom) (map[string]fetchedState, error) {
-	rooms, err := store.ListRooms(ctx, s.p)
-	if err != nil {
-		return nil, err
-	}
-	classified := map[string]bool{}
+// objects are the room objects of this connector, by name. It forgets the rooms of objects that
+// are gone, made again or name another room or pool.
+func (l *Loop) objects() []contract.Room {
+	rooms := slices.DeleteFunc(l.dir.Rooms(l.con.Namespace), func(r contract.Room) bool { return r.Connector != l.con.Name })
+	maps.DeleteFunc(l.rooms, func(name string, _ *loopRoom) bool {
+		return !slices.ContainsFunc(rooms, func(r contract.Room) bool { return r.Name == name })
+	})
 	for _, r := range rooms {
-		classified[r.RoomID] = r.Kind != nil
-	}
-	fetched := map[string]fetchedState{}
-	for _, id := range slices.Sorted(maps.Keys(joined)) {
-		changed := slices.ContainsFunc(stateEvents(joined[id]), func(e rawEvent) bool { return slices.Contains(roomInfoTypes, e.Type) })
-		if classified[id] && !changed && !s.aliasPending[id] {
+		old, known := l.rooms[r.Name]
+		if known && old.roomID == r.RoomID && old.pool == r.PoolRef && old.created.Equal(r.Created) {
 			continue
 		}
-		events, err := s.c.roomState(ctx, id)
-		if err != nil {
-			if !skippable(ctx, err) {
-				return nil, err
-			}
-			s.log.Warn("cannot read the state of a room, it stays unclassified", slog.String("room", id), slog.String("error_kind", errkind.Of(err)))
-			continue
-		}
-		info := classify(events, s.cfg.SelfIDs(), s.cfg.BridgeBots)
-		if info.Alias, err = s.verifiedAlias(ctx, id, info.Alias); err != nil {
-			return nil, err
-		}
-		fetched[id] = fetchedState{events: events, info: info, aliasPending: s.aliasPending[id]}
+		l.rooms[r.Name] = &loopRoom{roomID: r.RoomID, pool: r.PoolRef, created: r.Created, behind: true, members: map[string]string{}}
 	}
-	return fetched, nil
+	return rooms
 }
 
-// stateEvents is the state of a joined room's response: the state block and the timeline's state events.
-func stateEvents(r *joinedRoom) []rawEvent {
-	events := decodeEvents(r.State.Events)
-	for _, e := range decodeEvents(r.Timeline.Events) {
-		if e.StateKey != nil {
-			events = append(events, e)
+// room brings one room up to date: join it when needed, then post what is new in it.
+func (l *Loop) room(ctx context.Context, room contract.Room, resp *syncResponse) error {
+	state := l.rooms[room.Name]
+	jr := resp.Rooms.Join[room.RoomID]
+	_, invited := resp.Rooms.Invite[room.RoomID]
+	if _, left := resp.Rooms.Leave[room.RoomID]; left {
+		state.joined, state.looked = false, l.now()
+		return nil
+	}
+	due := l.now().Sub(state.looked) >= recheck
+	joinNow := !state.joined && (due || invited || jr != nil)
+	if joinNow {
+		if err := l.join(ctx, room, state); err != nil {
+			return err
 		}
+		state.looked = l.now()
 	}
-	return events
-}
-
-// verifiedAlias returns the alias when the room directory resolves it to the room, else "". A
-// room cannot claim another room's alias this way. A transport error marks the check pending and
-// the stored alias stays.
-func (s *Syncer) verifiedAlias(ctx context.Context, roomID, alias string) (string, error) {
-	delete(s.aliasPending, roomID)
-	if alias == "" {
-		return "", nil
+	if !state.joined {
+		return nil
 	}
-	resolved, err := s.c.resolveAlias(ctx, alias)
-	var unavailable *contract.Unavailable
+	if err := l.watchPool(ctx, room, state, joinNow); err != nil {
+		return err
+	}
+	if jr != nil {
+		state.learn(jr)
+	}
+	if jr != nil && jr.Timeline.Limited {
+		state.behind = true
+	}
+	if state.encrypted || state.held {
+		return nil
+	}
 	switch {
-	case errors.Is(err, contract.ErrMatrixAuth) || ctx.Err() != nil:
-		return "", err
-	case errors.As(err, &unavailable):
-		s.log.Warn("cannot resolve the alias of a room, keeping the stored one", slog.String("room", roomID), slog.String("alias", alias))
-		s.aliasPending[roomID] = true
-		return "", nil
-	case err == nil && resolved == roomID:
-		return alias, nil
-	}
-	key := [2]string{roomID, alias}
-	if !s.unverifiedLog[key] {
-		s.unverifiedLog[key] = true
-		s.log.Warn("room has an unverified canonical alias, not stored", slog.String("room", roomID), slog.String("alias", alias))
-	}
-	return "", nil
-}
-
-// backfill reads the messages that a limited timeline left out, oldest first, for each joined room.
-func (s *Syncer) backfill(ctx context.Context, joined map[string]*joinedRoom) (map[string][]rawEvent, error) {
-	recovered := map[string][]rawEvent{}
-	for _, id := range slices.Sorted(maps.Keys(joined)) {
-		tl := joined[id].Timeline
-		if !tl.Limited {
-			continue
-		}
-		if tl.PrevBatch == "" {
-			s.log.Warn("limited timeline has no prev_batch, not backfilled", slog.String("room", id))
-			continue
-		}
-		if slices.ContainsFunc(decodeEvents(tl.Events), func(e rawEvent) bool { return isOwnJoin(e, s.cfg.UserID) }) {
-			continue
-		}
-		events, err := s.backfillRoom(ctx, id, tl.PrevBatch)
-		if err != nil {
-			if !skippable(ctx, err) {
-				return nil, err
-			}
-			s.log.Warn("cannot read the history of a room, not backfilled", slog.String("room", id), slog.String("error_kind", errkind.Of(err)))
-			continue
-		}
-		recovered[id] = events
-	}
-	return recovered, nil
-}
-
-// backfillRoom pages back from the token until an event that is stored, the bot's own join, or
-// MATRIX_BACKFILL_MAX_EVENTS events. The result is oldest first.
-func (s *Syncer) backfillRoom(ctx context.Context, roomID, token string) ([]rawEvent, error) {
-	var read []rawEvent
-	count := 0
-	for count < s.cfg.BackfillMaxEvents {
-		page, err := s.c.Messages(ctx, roomID, token, "b", min(s.backfillPage, s.cfg.BackfillMaxEvents-count), backfillTypes)
-		if err != nil {
-			return nil, err
-		}
-		events := s.decode(page.Events, roomID)
-		count += max(len(events), 1) // an empty page counts too, so the loop ends
-		ids := make([]string, len(events))
-		for i, e := range events {
-			ids[i] = e.EventID
-		}
-		known, err := s.known(ctx, ids)
-		if err != nil {
-			return nil, err
-		}
-		for _, e := range events {
-			if known[e.EventID] || isOwnJoin(e, s.cfg.UserID) {
-				return oldestFirst(read), nil
-			}
-			read = append(read, e)
-		}
-		if page.End == "" {
-			return oldestFirst(read), nil
-		}
-		token = page.End
-	}
-	s.log.Warn("backfill stopped at MATRIX_BACKFILL_MAX_EVENTS, older messages are not processed",
-		slog.String("room", roomID), slog.Int("events", count))
-	return oldestFirst(read), nil
-}
-
-func oldestFirst(newestFirst []rawEvent) []rawEvent {
-	var out []rawEvent
-	for _, e := range slices.Backward(newestFirst) {
-		if e.isMessage() || e.Type == typeRedaction {
-			out = append(out, e)
-		}
-	}
-	return out
-}
-
-func (s *Syncer) known(ctx context.Context, ids []string) (map[string]bool, error) {
-	rows, err := s.p.Query(ctx, "SELECT event_id FROM inbound WHERE event_id = ANY($1)", ids)
-	if err != nil {
-		return nil, err
-	}
-	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	out := map[string]bool{}
-	for _, id := range found {
-		out[id] = true
-	}
-	return out, err
-}
-
-// apply stores one /sync response and its position in the transaction.
-func (s *Syncer) apply(ctx context.Context, tx pgx.Tx, resp *syncResponse, process bool, fetched map[string]fetchedState, recovered map[string][]rawEvent, at time.Time) error {
-	for _, id := range slices.Sorted(maps.Keys(resp.Rooms.Invite)) {
-		inviter := ""
-		stripped := decodeEvents(resp.Rooms.Invite[id].InviteState.Events)
-		for _, e := range stripped {
-			if e.Type == typeMember && e.StateKey != nil && *e.StateKey == s.cfg.UserID && e.Sender != "" {
-				inviter = e.Sender
-			}
-		}
-		// The inviter chose the name, so it goes to room_invites as a claim and never into rooms.name (see UpsertRoom).
-		name := roomName(stripped)
-		if _, err := s.guard(ctx, tx, "invite", id, "", func(sp pgx.Tx) error {
-			return store.UpsertRoom(ctx, sp, store.RoomUpsert{RoomID: id, Membership: membershipInvite, Inviter: inviter, InviteName: name, At: at})
-		}); err != nil {
+	case state.behind:
+		// Without a saved position the read receipt says where to go on.
+		events, cutoff, err := l.catchUp(ctx, room, l.saved == "")
+		switch {
+		case err == nil:
+			state.behind = false
+			return l.deliver(ctx, room, state, events, cutoff)
+		case ctx.Err() != nil, errors.Is(err, contract.ErrMatrixAuth):
 			return err
+		case errors.Is(err, contract.ErrForbidden), errors.Is(err, contract.ErrMatrixNotFound):
+			state.joined = false
 		}
-	}
-	for _, id := range slices.Sorted(maps.Keys(resp.Rooms.Join)) {
-		f, ok := fetched[id]
-		var fp *fetchedState
-		if ok {
-			fp = &f
-		}
-		if err := s.applyJoined(ctx, tx, id, resp.Rooms.Join[id], fp, recovered[id], process, at); err != nil {
-			return err
-		}
-	}
-	for _, id := range slices.Sorted(maps.Keys(resp.Rooms.Leave)) {
-		if err := store.SetMembership(ctx, tx, id, "leave", at); err != nil {
-			return err
-		}
-	}
-	if err := store.SetSyncPosition(ctx, tx, resp.NextBatch, at); err != nil {
-		return err
-	}
-	crash.Point("after-sync-store")
-	return nil
-}
-
-func (s *Syncer) applyJoined(ctx context.Context, tx pgx.Tx, roomID string, room *joinedRoom, fetched *fetchedState, recovered []rawEvent, process bool, at time.Time) error {
-	before, err := store.RoomByID(ctx, tx, roomID)
-	known := err == nil
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return err
-	}
-	newlyJoined := !known || before.Membership != membershipJoin
-	upsert := store.RoomUpsert{RoomID: roomID, Membership: membershipJoin, At: at}
-	var members map[string]store.MemberState
-	if fetched != nil {
-		info := fetched.info
-		if fetched.aliasPending && known && before.Alias != nil {
-			info.Alias = *before.Alias
-		} else if fetched.aliasPending {
-			info.Alias = ""
-		}
-		upsert.Info = &info
-		members = memberships(fetched.events)
-	} else {
-		members = memberships(stateEvents(room))
-	}
-	skipped, err := s.guard(ctx, tx, "room", roomID, "", func(sp pgx.Tx) error { return store.UpsertRoom(ctx, sp, upsert) })
-	if skipped && upsert.Info != nil {
-		// A name or alias Postgres refuses: leave only those two as stored. Kind, encryption and the rest decide
-		// what is stored and who may act, so they stay.
-		info := *upsert.Info
-		info.Name, info.Alias = "", ""
-		if known { // the stored ones stay, so a rule on the alias keeps matching
-			info.Name, info.Alias = deref(before.Name), deref(before.Alias)
-		}
-		upsert.Info = &info
-		skipped, err = s.guard(ctx, tx, "room", roomID, "", func(sp pgx.Tx) error { return store.UpsertRoom(ctx, sp, upsert) })
-	}
-	if err != nil || skipped {
-		return err
-	}
-	delete(s.rooms, roomID)
-	if err := s.upsertMembers(ctx, tx, roomID, members, at); err != nil {
-		return err
-	}
-	timeline := s.decode(room.Timeline.Events, roomID)
-	if len(timeline) == 0 {
-		return nil
-	}
-	last := time.Time{}
-	for _, e := range timeline {
-		if e.at().After(last) {
-			last = e.at()
-		}
-	}
-	if last.IsZero() {
-		last = at
-	}
-	if err := store.TouchRoom(ctx, tx, roomID, last); err != nil {
-		return err
-	}
-	if !process {
-		return nil
-	}
-	if newlyJoined {
-		timeline = afterJoin(decodeEvents(room.State.Events), timeline, s.cfg.UserID)
-	}
-	for _, e := range append(recovered, timeline...) {
-		if err := s.applyOne(ctx, tx, roomID, e); err != nil {
-			return err
-		}
+		l.log.Warn("cannot read the history of the room", slog.String("room", room.Name), slog.String("error_kind", errkind.Of(err)))
+	case jr != nil:
+		return l.deliver(ctx, room, state, afterOwnJoin(jr.Timeline.Events, l.con.UserID), room.Created)
 	}
 	return nil
 }
 
-// applyOne applies an event in a savepoint. An event that Postgres refuses for its own data
-// (SQLSTATE class 22 or 23) is skipped, logged with its id and code and counted, so one odd event
-// never blocks the sync. Any other error ends the transaction.
-func (s *Syncer) applyOne(ctx context.Context, tx pgx.Tx, roomID string, e rawEvent) error {
-	s.pend = nil
-	skipped, err := s.guard(ctx, tx, "event", roomID, e.EventID, func(sp pgx.Tx) error { return s.applyEvent(ctx, sp, roomID, e) })
-	if err == nil && !skipped {
-		s.done = append(s.done, s.pend...)
-	}
-	s.pend = nil
-	return err
-}
-
-// refused tells whether Postgres refused the data itself: SQLSTATE class 22 (data exception), 23
-// (constraint) or 54 (limit exceeded, like an index row that is too big). Anything else is a
-// failure of the connection or the code and ends the transaction.
-func refused(err error) (string, bool) {
-	var pe *pgconn.PgError
-	if errors.As(err, &pe) && (strings.HasPrefix(pe.Code, "22") || strings.HasPrefix(pe.Code, "23") || strings.HasPrefix(pe.Code, "54")) {
-		return pe.Code, true
-	}
-	return "", false
-}
-
-// guard runs f in a savepoint. When Postgres refuses the data (see refused) the savepoint is rolled
-// back, the step is logged with its room, id and SQLSTATE (never content), counted, and skipped is
-// true; no data of a remote user can end the transaction for good.
-func (s *Syncer) guard(ctx context.Context, tx pgx.Tx, what, roomID, id string, f func(pgx.Tx) error) (skipped bool, err error) {
-	sp, err := tx.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	if err := f(sp); err != nil {
-		_ = sp.Rollback(ctx)
-		if code, ok := refused(err); ok {
-			s.skipped.Add(1)
-			s.log.Warn("data not stored, Postgres refuses it", slog.String("what", what), slog.String("room", roomID), slog.String("id", id), slog.String("sqlstate", code))
-			return true, nil
-		}
-		return false, err
-	}
-	return false, sp.Commit(ctx)
-}
-
-// decode reads events; one that is not an event is logged (its id and type, when it has them, and
-// its size) and counted.
-func (s *Syncer) decode(raw []json.RawMessage, roomID string) []rawEvent {
-	out := make([]rawEvent, 0, len(raw))
-	for _, r := range raw {
-		if e, ok := decodeEvent(r); ok {
-			out = append(out, e)
-			continue
-		}
-		var peek struct {
-			EventID string `json:"event_id"`
-			Type    string `json:"type"`
-		}
-		_ = json.Unmarshal(r, &peek)
-		s.skipped.Add(1)
-		s.log.Warn("event not parseable", slog.String("room", roomID), slog.String("event", peek.EventID), slog.String("type", peek.Type), slog.Int("bytes", len(r)))
-	}
-	return out
-}
-
-// applyEvent applies one timeline event: a redaction or an edit changes the stored row, a
-// message is taken in.
-func (s *Syncer) applyEvent(ctx context.Context, tx pgx.Tx, roomID string, e rawEvent) error {
-	if red, ok := ParseRedaction(e.Raw); ok {
-		changed, err := store.ApplyRedaction(ctx, tx, roomID, red.Target)
-		if changed {
-			s.log.Info("event redacted", slog.String("room", roomID), slog.String("event", red.Target))
-		}
-		return err
-	}
-	if !e.isMessage() {
-		return nil
-	}
-	own := e.Sender == s.cfg.UserID
-	if !own && (slices.Contains(s.cfg.SelfIDs(), e.Sender) || slices.Contains(s.cfg.BridgeBots, e.Sender)) {
-		return nil
-	}
-	if edit, ok := ParseEdit(e.Raw); ok {
-		if own {
-			return nil
-		}
-		at := edit.At
-		if at.IsZero() {
-			at = s.now()
-		}
-		snap, err := s.src.Current(ctx)
-		if err != nil {
-			return err
-		}
-		_, err = store.ApplyEdit(ctx, tx, roomID, edit.Target, edit.Sender, truncate(edit.Body, snap.Limits().Turns.MaxInboundChars), at)
-		return err
-	}
-	m, err := ParseMessage(e.Raw)
-	m.RoomID = roomID
-	if m.At.IsZero() {
-		m.At = s.now() // origin_server_ts missing or out of range
-	}
-	switch {
-	case errors.Is(err, ErrNotMessage):
-		return nil
-	case own:
-		return s.checkForeign(ctx, tx, roomID, e)
-	case errors.Is(err, ErrRedacted):
-		return s.store(ctx, tx, store.NewInbound{Message: m, Status: "ignored", Reason: store.ReasonRedacted, Redacted: true})
-	case errors.Is(err, ErrUnsupported):
-		return s.store(ctx, tx, store.NewInbound{Message: m, Status: "ignored", Reason: store.ReasonUnsupportedContent, NoBody: true})
-	}
-	return s.intake(ctx, tx, roomID, e, m)
-}
-
-func (s *Syncer) store(ctx context.Context, tx pgx.Tx, in store.NewInbound) error {
-	inserted, err := store.InsertInbound(ctx, tx, in)
-	if inserted {
-		s.pend = append(s.pend, effect{status: in.Status, reason: in.Reason})
-	}
-	return err
-}
-
-func (s *Syncer) roomFor(ctx context.Context, tx pgx.Tx, roomID string) (store.Room, error) {
-	if r, ok := s.rooms[roomID]; ok {
-		return r, nil
-	}
-	r, err := store.RoomByID(ctx, tx, roomID)
+// join joins the room and reads what it is called. A room that fails stays not joined and is tried
+// again; only a refused token is an error.
+func (l *Loop) join(ctx context.Context, room contract.Room, state *loopRoom) error {
+	err := l.c.Join(ctx, room.RoomID)
+	var info contract.RoomInfo
 	if err == nil {
-		s.rooms[roomID] = r
+		info, err = l.c.RoomInfo(ctx, room.RoomID)
 	}
-	return r, err
+	switch {
+	case err == nil:
+		state.joined, state.name, state.members = true, info.Name, info.Members
+		state.encrypted, state.behind = info.Encrypted, true
+	case ctx.Err() != nil, errors.Is(err, contract.ErrMatrixAuth):
+		return err
+	default:
+		l.log.Warn("cannot join the room", slog.String("room", room.Name), slog.String("error_kind", errkind.Of(err)))
+	}
+	return nil
 }
 
-// intake lets the policy decide about a message and stores it. A text the policy only refuses
-// for now keeps its text, cut at MATRIX_MAX_INBOUND_CHARS; a refusal that withholds the body
-// (see policy.StoresBody) keeps nothing. A room that hides names loses the media's file name.
-func (s *Syncer) intake(ctx context.Context, tx pgx.Tx, roomID string, e rawEvent, m contract.Message) error {
-	// Decide acts on earlier rows (media around a mention), so it runs once per event id (R26).
-	var stored bool
-	if err := tx.QueryRow(ctx, "SELECT EXISTS (SELECT 1 FROM inbound WHERE event_id = $1)", m.EventID).Scan(&stored); err != nil || stored {
-		return err
+// watchPool notices a pool that went, also without a message, and one that came back.
+func (l *Loop) watchPool(ctx context.Context, room contract.Room, state *loopRoom, joinedNow bool) error {
+	every := poolEvery
+	if state.held {
+		every = recheck
 	}
-	room, err := s.roomFor(ctx, tx, roomID)
-	if err != nil {
-		return err
+	due := l.now().Sub(state.poolChecked) >= every || state.held && joinedNow
+	if state.encrypted || !due {
+		return nil
 	}
-	snap, err := s.src.Current(ctx) // the one snapshot of this decision
-	if err != nil {
-		return err
+	state.poolChecked = l.now()
+	err := l.checkPool(ctx, room)
+	switch {
+	case ctx.Err() != nil:
+		return ctx.Err()
+	case state.held:
+		state.held = err != nil
+	case errors.Is(err, contract.ErrOperatorNotFound):
+		l.hold(room, state)
 	}
-	maxChars := snap.Limits().Turns.MaxInboundChars
-	verdict, err := s.in.Decide(ctx, tx, snap, room, m)
-	if err != nil {
-		return err
-	}
-	bundledBody, bundledAt, bundled := BundledEdit(e.Raw)
-	if policy.StoresBody(verdict.Reason) {
-		m.Body = truncate(m.Body, maxChars)
-		if m.Media != nil && snap.Room(roomID).AnonymizeNames {
-			media := *m.Media
-			media.Name = ""
-			m.Media = &media
+	return nil
+}
+
+func (l *Loop) hold(room contract.Room, state *loopRoom) {
+	l.log.Warn("pool not found, room held", slog.String("room", room.Name), slog.String("pool", room.PoolRef))
+	state.held, state.behind, state.poolChecked = true, true, l.now()
+}
+
+// checkPool asks once whether the token of the room's pool opens it; a token that does not is read
+// once more.
+func (l *Loop) checkPool(ctx context.Context, room contract.Room) error {
+	var err error
+	for range 2 {
+		var token string
+		if token, err = l.dir.PoolToken(ctx, room.Namespace, room.PoolRef); err == nil {
+			err = l.op.Pool(ctx, token, room.Namespace, room.PoolRef)
 		}
-	}
-	in := store.NewInbound{Message: m, Mentioned: verdict.Mentioned, Status: verdict.Status, Reason: verdict.Reason, RuleID: verdict.RuleID, NoBody: !policy.StoresBody(verdict.Reason)}
-	inserted, err := store.InsertInbound(ctx, tx, in)
-	if err != nil || !inserted {
-		return err
-	}
-	s.pend = append(s.pend, effect{status: in.Status, reason: in.Reason})
-	if bundled && policy.StoresBody(verdict.Reason) {
-		at := bundledAt
-		_, err = store.ApplyEdit(ctx, tx, roomID, m.EventID, m.Sender, truncate(bundledBody, maxChars), at)
+		if !errors.Is(err, contract.ErrOperatorNotFound) {
+			break
+		}
 	}
 	return err
 }
 
-// checkForeign counts a message from the bot's own account that the connector did not send: a
-// person writes as the bot. A transaction id with the prefix kmc- is ours. Without one the message
-// is ours when an outbound row has its event id, or when the room has an outbound row that was
-// still pending, was tried and has no event id yet (its answer was lost). It counts only in a room the policy lets
-// agents post in.
-func (s *Syncer) checkForeign(ctx context.Context, tx pgx.Tx, roomID string, e rawEvent) error {
-	if txn, ok := str(e.Unsigned, "transaction_id"); ok {
-		if strings.HasPrefix(txn, ownTxnPrefix) {
-			return nil
+// report writes the status of the rooms whose state changed; a failed write is tried again after
+// the next pass.
+func (l *Loop) report(ctx context.Context) {
+	for _, name := range slices.Sorted(maps.Keys(l.rooms)) {
+		state := l.rooms[name]
+		reason := state.reason()
+		if state.reported != nil && *state.reported == reason {
+			continue
 		}
-	} else {
-		var ours bool
-		err := tx.QueryRow(ctx, `
-			SELECT EXISTS (SELECT 1 FROM outbound WHERE event_id = $1)
-			    OR EXISTS (SELECT 1 FROM outbound WHERE room_id = $2 AND event_id IS NULL AND status = 'pending' AND first_try_at IS NOT NULL)`,
-			e.EventID, roomID).Scan(&ours)
-		if err != nil || ours {
-			return err
+		if err := l.st.SetRoom(ctx, l.con.Namespace, name, reason, state.message()); err != nil {
+			l.log.Warn("cannot write the status of the room", slog.String("room", name), slog.String("error_kind", errkind.Of(err)))
+			continue
 		}
+		state.reported = &reason
 	}
-	snap, err := s.src.Current(ctx)
-	if err != nil {
-		return err
-	}
-	reason, err := s.in.AgentMaySend(ctx, tx, snap, roomID)
-	if err != nil || reason != "" {
-		return err
-	}
-	s.pend = append(s.pend, effect{foreign: true, room: roomID, event: e.EventID})
-	return nil
-}
-
-// upsertMembers stores the members at once; when Postgres refuses one of them (an id that no index
-// can hold) it stores them one by one and skips only the refused.
-func (s *Syncer) upsertMembers(ctx context.Context, tx pgx.Tx, roomID string, members map[string]store.MemberState, at time.Time) error {
-	if len(members) == 0 {
-		return nil
-	}
-	skipped, err := s.guard(ctx, tx, "members", roomID, "", func(sp pgx.Tx) error {
-		return store.UpsertMembers(ctx, sp, roomID, members, s.cfg.FacebookID, at)
-	})
-	if err != nil || !skipped {
-		return err
-	}
-	for _, id := range slices.Sorted(maps.Keys(members)) {
-		if _, err := s.guard(ctx, tx, "member", roomID, "", func(sp pgx.Tx) error {
-			return store.UpsertMembers(ctx, sp, roomID, map[string]store.MemberState{id: members[id]}, s.cfg.FacebookID, at)
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func deref(s *string) string {
-	if s == nil {
-		return ""
-	}
-	return *s
 }

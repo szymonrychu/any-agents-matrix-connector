@@ -1,0 +1,12 @@
+apiVersion: v2
+name: any-agents-matrix-connector
+description: "Connects Matrix rooms to agent sessions of a SessionPool. Install any-agents-matrix-connector-crds first."
+type: application
+version: 0.0.0
+appVersion: "0.0.1"
+home: https://github.com/szymonrychu/any-agents-matrix-connector
+sources:
+  - https://github.com/szymonrychu/any-agents-matrix-connector
+license: Apache-2.0
+annotations:
+  org.opencontainers.image.source: https://github.com/szymonrychu/any-agents-matrix-connector

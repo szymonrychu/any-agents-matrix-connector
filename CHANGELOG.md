@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Renamed to `any-agents-matrix-connector`: module, binary, image, charts and archives. No compatibility with the old names, settings or objects.
+- Releases are built for linux only.
+- The chart renders Roles for the listed namespaces, a Service with the ports 8080 (tools), 8081 (file uploads) and 9090 (metrics), and with `networkPolicy.enabled` a plain `NetworkPolicy` for ingress.
+
+### Added
+
+- The CRDs `AgentMatrixConnector` and `AgentMatrixRoom`: rooms feed a `SessionPool` of any-agents-session-operator. `roomID` of a room object cannot be changed.
+- A room that cannot be joined or read, and a pool that is missing, stop only the rooms concerned; their messages are caught up later, also after a restart.
+- MCP tools `matrix_send`, `matrix_send_file`, `matrix_react`, `matrix_attachment` and `matrix_history`, for the room of the calling session.
+- File uploads with curl to a one-time address.
+- Metrics `amc_*`.
+
+### Removed
+
+- kagent, the admin page, the JSON API, the database and everything that needed them.
+
 ## v0.3.0
 
 ### Removed

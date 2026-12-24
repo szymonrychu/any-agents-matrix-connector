@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
-state() { find api charts/kagent-matrix-connector-crds -type f \( -name 'zz_generated*' -o -path '*/templates/matrix.*.yaml' \) -print0 | sort -z | xargs -0 shasum; }
+state() { find api charts/any-agents-matrix-connector-crds -type f \( -name 'zz_generated*' -o -path '*/templates/any-agents.io_*.yaml' \) -print0 | sort -z | xargs -0 shasum; }
 before=$(state)
 scripts/generate.sh
 if [ "$before" != "$(state)" ]; then

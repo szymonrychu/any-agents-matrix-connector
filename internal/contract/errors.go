@@ -6,21 +6,8 @@ import (
 	"time"
 )
 
-// ErrUnauthenticated is the answer of Authenticator to a request without a valid caller.
+// ErrUnauthenticated is the answer to a request without a valid caller.
 var ErrUnauthenticated = errors.New("unauthenticated")
-
-// Errors of Kagent.
-var (
-	ErrBusy        = errors.New("kagent: the session already runs a turn")       // -32004
-	ErrNotFound    = errors.New("kagent: not found")                             // -32001
-	ErrNotAccepted = errors.New("kagent: message not accepted, nothing started") // -32004 with reason KAGENT_SEND_NOT_ACCEPTED: send again with the same message id
-	ErrUnavailable = errors.New("kagent: unavailable")
-	ErrRejected    = errors.New("kagent: request rejected")
-	// ErrAnswerTooLarge: kagent's answer is over the size the client reads (10 MiB), also without the
-	// artifacts of the task. It is not ErrUnavailable: the request was taken, and sending again
-	// would start a second turn.
-	ErrAnswerTooLarge = errors.New("kagent: answer too large")
-)
 
 // Errors of Matrix, beside *Unavailable.
 var (
@@ -28,19 +15,32 @@ var (
 	ErrForbidden      = errors.New("matrix: forbidden")
 	ErrMatrixNotFound = errors.New("matrix: not found")
 	ErrTooLarge       = errors.New("matrix: media too large")
+	ErrMatrixRefused  = errors.New("matrix: request refused") // any other refusal
 )
 
-// Unavailable says that Synapse cannot be reached or asks to wait; a later try may succeed.
+// ErrOperatorNotFound says that the pool, the session or the token for it is not there.
+var ErrOperatorNotFound = errors.New("operator: not found")
+
+// OperatorRefused is a request of the operator that will never succeed.
+type OperatorRefused struct {
+	Status int
+	Code   string
+}
+
+func (e *OperatorRefused) Error() string {
+	return fmt.Sprintf("operator: refused, HTTP %d %s", e.Status, e.Code)
+}
+
+// Unavailable says that the other side cannot be reached or asks to wait; a later try may succeed.
 type Unavailable struct {
-	RetryAfter  time.Duration // the wait the server asked for, 0 when it named none
-	RateLimited bool          // HTTP 429: the call was refused and did nothing
+	RetryAfter time.Duration // the wait the server asked for, 0 when it named none
 }
 
 func (e *Unavailable) Error() string {
 	if e.RetryAfter > 0 {
-		return fmt.Sprintf("matrix: unavailable, retry after %s", e.RetryAfter)
+		return fmt.Sprintf("unavailable, retry after %s", e.RetryAfter)
 	}
-	return "matrix: unavailable"
+	return "unavailable"
 }
 
 // ToolError is a refusal the agent sees as an isError result. Code is one of the fixed refusal

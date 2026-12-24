@@ -1,9 +1,8 @@
-// Package v1alpha1 holds the API types of the connector's settings: MatrixConnector, MatrixRoom and
-// MatrixAccessRule. The contract is docs/plans/kagent-matrix-connector-operator/crd-contract.md of
-// the workbench; the generated CRDs are in charts/kagent-matrix-connector-crds.
+// Package v1alpha1 holds the any-agents.io kinds of the connector: AgentMatrixConnector and
+// AgentMatrixRoom.
 //
 // +kubebuilder:object:generate=true
-// +groupName=matrix.szymonrychu.github.io
+// +groupName=any-agents.io
 package v1alpha1
 
 import (
@@ -12,26 +11,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-// Group is the API group of all three kinds. The generator reads the marker above, which has to
-// be a literal; TestGroupMarkerEqualsConstant keeps the two equal.
-const Group = "matrix.szymonrychu.github.io"
+// GroupVersion of this API.
+var GroupVersion = schema.GroupVersion{Group: "any-agents.io", Version: "v1alpha1"}
 
-var (
-	// GroupVersion is the group and version of the kinds.
-	GroupVersion = schema.GroupVersion{Group: Group, Version: "v1alpha1"}
-
-	// SchemeBuilder registers the kinds.
-	SchemeBuilder = runtime.NewSchemeBuilder(addKnownTypes)
-
-	// AddToScheme adds the kinds to a scheme.
-	AddToScheme = SchemeBuilder.AddToScheme
-)
-
-func addKnownTypes(s *runtime.Scheme) error {
+// AddToScheme registers the kinds of this group.
+func AddToScheme(s *runtime.Scheme) error {
 	s.AddKnownTypes(GroupVersion,
-		&MatrixConnector{}, &MatrixConnectorList{},
-		&MatrixRoom{}, &MatrixRoomList{},
-		&MatrixAccessRule{}, &MatrixAccessRuleList{},
+		&AgentMatrixConnector{}, &AgentMatrixConnectorList{},
+		&AgentMatrixRoom{}, &AgentMatrixRoomList{},
 	)
 	metav1.AddToGroupVersion(s, GroupVersion)
 	return nil

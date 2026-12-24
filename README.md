@@ -1,100 +1,145 @@
-# kagent-matrix-connector
+# any-agents-matrix-connector
 
-Connects Matrix rooms to kagent agents. One Go binary, `kagent-matrix-connector`, built without CGO.
+Connects Matrix rooms to agent sessions of [any-agents-session-operator](https://github.com/szymonrychu/any-agents-session-operator). A message in a room becomes a message for a `SessionPool`, and the agent answers in that room with a tool. Chats of a bridge (for example Messenger) work the same way, because the bridge shows them as Matrix rooms.
 
-It syncs the Matrix account of a bot (bridged Messenger chats included), turns the new messages of an allowed room into a turn of the room's kagent agent, gives agents MCP tools to post, react, read the history, keep room notes, move files and ask for rooms, and has a page where the owner allows chats and decides requests. Every step is stored in Postgres, so a restart goes on without a second turn or a second post.
+It is one Go process. It keeps no database: the messages and its place in them are in Matrix, the queue is in the operator, and the settings are custom resources.
 
-## Use
+## How it behaves
 
-    kagent-matrix-connector serve     # run the service
-    kagent-matrix-connector migrate   # bring the database in DATABASE_URL to the newest schema
-    kagent-matrix-connector room list
-    kagent-matrix-connector room import --room <id> --agent <namespace/name> < room.json
-    kagent-matrix-connector room export --room <id>
-    kagent-matrix-connector room take-over --room <id> --after-event <event id>
-    kagent-matrix-connector config export                # all objects as YAML
-    kagent-matrix-connector room pause --room <id> [--wait] [--wait-timeout 10m] [--show-text]
-    kagent-matrix-connector version
-
-Settings are environment variables; `internal/config/config.go` lists them with their defaults and limits. A missing or wrong one ends the process with exit code 78 and a message that names the variable, never its value. A wrong command line exits 2. `docs/runbook.md` has the switch of a room from another connector, the rollback, the token rotation and the stuck outbox.
-
-| Setting | Default | Meaning |
-|---|---|---|
-| `POD_NAMESPACE` | required | the namespace of the three kinds (the chart sets it from the pod) |
-| `CONNECTOR_NAME` | `kagent-matrix-connector` | the one `MatrixConnector` object that counts (the release name) |
-| `KUBECONFIG` | unset | for tests only; without it the pod's own token is used |
-
-The values of the old limits and defaults (`MATRIX_DEFAULT_POLICY`, `MATRIX_RUN_TIMEOUT_SECONDS` and the rest of the list in the chart) are fields of the `MatrixConnector` object now; `serve` ignores them and logs one warning that names those still set. `serve` is not ready, and answers nothing, until it has read the objects once. The working process writes the `status` of every object (`kubectl get mxr`) and events (`Paused`, `Resumed`, `AccessDenied`, `AgentMissing`, `TurnFailed`, `TurnTimedOut`) on changes only. `room pause` empties the queue only after `status.observedGeneration` shows that the working process has the pause (10 seconds), else it changes no message.
-
-`serve` listens on `TOOLS_ADDR` (`:8080`, the MCP tools at `/mcp` and the file addresses), `PAGE_ADDR` (`:8081`, the page at `/matrix/`) and `METRICS_ADDR` (`:9090`, `/metrics`, `/healthz`, `/readyz`). Only one process works at a time: it holds a Postgres advisory lock, and a second one waits, alive but not ready, until the first one ends. `/readyz` is 200 while the process holds the lock and its last sync is newer than three sync timeouts (at least 30 s). The order at the start is: lock, check that the token belongs to `MATRIX_USER_ID` and `MATRIX_DEVICE_ID`, the open runs, then the sync. A refused token or a lost lock ends the process with 1; SIGTERM ends it with 0 after at most `MATRIX_SHUTDOWN_GRACE_SECONDS`. Settled rows older than `MATRIX_RETENTION_DAYS` are deleted once a day.
-
-The API (off unless `API_CALLERS` is set; a list of ServiceAccount subjects) listens on `API_ADDR` (`:8082`). Settings: `API_AUDIENCE` (`kagent-matrix-connector-api`), `API_CALLER_ISSUER` and `API_JWKS_URL` (the cluster, in-cluster defaults), `API_JWKS_CA_FILE`, `API_JWKS_TOKEN_FILE`, `API_PERSON_CLIENTS` (required: the Keycloak `azp` values of people), `PAGE_OIDC_ISSUER` and `PAGE_OIDC_GROUP` (as the page), `API_ALERT_LINK_PREFIX` (required: alert links must start with it), `API_ALERTS_PER_HOUR` (30).
-
-Metrics (besides the Go and process ones): `kmc_sync_last_success_timestamp_seconds`, `kmc_sync_skipped_total`, `kmc_outbound_oldest_pending_seconds`, `kmc_outbound_unclear_total`, `kmc_run_oldest_starting_seconds`, `kmc_foreign_posts_total`, `kmc_turns_total{result}`, `kmc_turn_duration_seconds`, `kmc_inbound_total{status,reason}`, `kmc_sends_total{result}`, `kmc_config_age_seconds` (time since the snapshot was last seen to equal the objects; grows while the watch is stuck or the API server is away).
+- Only rooms with an `AgentMatrixRoom` count. All others are ignored.
+- One session per room while it lives. After the pool's `idleTimeout` the next message starts a new one, which knows nothing of the old one and reads older messages with `matrix_history`.
+- The agent answers only through the tools. Nothing else reaches the room.
+- Messages of the bot, of its shape on the bridge, of the bridge itself, and of senders not in `allowedSenders` are ignored. Edits and deletions of a posted message are ignored.
+- While the connector or the operator is down, Matrix keeps the messages, and the connector goes on where it stopped.
+- Encrypted rooms are not supported.
 
 ## Install
 
-Image: `ghcr.io/szymonrychu/kagent-matrix-connector:<version>`.
-Charts, both with the same version: `oci://ghcr.io/szymonrychu/charts/kagent-matrix-connector-crds` (the three CRDs, installed first, kept when the release is removed) and `oci://ghcr.io/szymonrychu/charts/kagent-matrix-connector`.
+Needed: any-agents-session-operator with `spec.sessionHeaders` on `AgentMcpServer`. In the values of the operator, add the namespace of the connector to `serviceNamespaces`, and let the connector's pods into the API with `networkPolicy.apiIngressFrom` (label `app.kubernetes.io/name: any-agents-matrix-connector`).
 
-    helm install kagent-matrix-connector-crds oci://ghcr.io/szymonrychu/charts/kagent-matrix-connector-crds --version 0.2.0
-    helm install connector oci://ghcr.io/szymonrychu/charts/kagent-matrix-connector --version 0.2.0 -f values.yaml
+Install the CRD chart first, then the connector:
 
-with the required values (the chart refuses to render without them, and refuses settings it does not know):
+    helm upgrade --install any-agents-matrix-connector-crds oci://ghcr.io/szymonrychu/charts/any-agents-matrix-connector-crds --version <version> -n matrix
+    helm upgrade --install any-agents-matrix-connector oci://ghcr.io/szymonrychu/charts/any-agents-matrix-connector --version <version> -n matrix -f values.yaml
 
-    databaseUrl: {secretName: connector-db, key: uri}
-    secretEnv:
-      MATRIX_ACCESS_TOKEN: {secretName: matrix, key: token}
-    env:
-      MATRIX_HOMESERVER_URL: https://matrix.example.com
-      MATRIX_USER_ID: "@bot:example.com"
-      KAGENT_URL: http://kagent.example.com:8083
-      KAGENT_OWNER_ISSUER: https://sso.example.com/realms/example
-      KAGENT_OWNER_SUBJECT: owner-subject
-      TOOLS_PUBLIC_URL: http://connector.example.com:8080
-      PAGE_PUBLIC_URL: https://kagent.example.com/matrix/
-      PAGE_OIDC_ISSUER: https://sso.example.com/realms/example
+Values (see [values.yaml](charts/any-agents-matrix-connector/values.yaml) for all):
 
-The pod listens on 8080 (tools and files), 8081 (page) and 9090 (health and metrics), and on 8082 (JSON API) with `api.enabled: true`. It runs as one replica with the `Recreate` strategy, as its own ServiceAccount, with a projected token (one hour, renewed by the kubelet) for this pod only.
-
-**Configuration objects.** `connector.spec` is the `MatrixConnector` object, named like the release, always rendered (an empty spec gives `spec: {}`) and copied as given: the chart adds no default, because every field helm writes belongs to git and cannot be changed on the page. The settings that moved there (`MATRIX_DEFAULT_POLICY`, `MATRIX_GROUP_TRIGGER`, `MATRIX_OWNER_ROOM`, the turn, agent, media, notes and history limits) are refused under `env`, with the name of the new field. See `docs/runbook.md` for the install order, the dry run, the move and the way back.
-
-**Rights.** One Role in the release's namespace: `get, list, watch, create, update, patch, delete` on `matrixconnectors`, `matrixrooms` and `matrixaccessrules`; `get, update, patch` on their `status`; `create, patch` on `events` of the group `events.k8s.io`. No Secrets, no ClusterRole.
-
-**JSON API** (`api.enabled`): needs `env.API_CALLERS` (ServiceAccount subjects), `env.API_ALERT_LINK_PREFIX` and `env.API_PERSON_CLIENTS`; `env.API_ALERTS_PER_HOUR` is optional; `API_ADDR` is fixed to `:8082`. The Service gets the port `api` only then.
-
-**Network policies** (`networkPolicy.enabled`, off by default; Cilium). With them on, the pod can reach the API server (`toEntities: kube-apiserver`) and nothing else, because a policy that selects a pod makes deny the default of its direction. The chart therefore refuses to render until you list everything else in `networkPolicy.egress.extra` (database, Matrix homeserver, kagent, OIDC issuers, DNS) and `networkPolicy.ingress.extra` (callers of 8080, the gateway to 8081, metrics on 9090). Port 8082 is open only to the pods that match `networkPolicy.ingress.api`:
-
+    operator:
+      url: http://<operator>-api.<namespace>.svc.cluster.local:8080
+    namespaces: [sessions]            # where the objects, their Secrets and the pools are
+    secrets: [matrix-bot, chat-token] # the only Secrets the connector may read
+    tools:
+      auth:
+        token:
+          secretFrom: {name: matrix-tools, value: token} # or value: <random text>
     networkPolicy:
       enabled: true
-      egress:
-        extra:
-          - toEndpoints:
-              - matchLabels: {"k8s:io.kubernetes.pod.namespace": kube-system, "k8s:k8s-app": kube-dns}
-            toPorts: [{ports: [{port: "53", protocol: ANY}], rules: {dns: [{matchPattern: "*"}]}}]
-          - toFQDNs: [{matchName: matrix.example.com}]
-            toPorts: [{ports: [{port: "443", protocol: TCP}]}]
-          - toEndpoints:
-              - matchLabels: {"k8s:io.kubernetes.pod.namespace": databases}
-            toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
-      ingress:
-        api: {namespace: console, podLabels: {app.kubernetes.io/name: any-agents}}
-        extra:
-          - fromEntities: [cluster]
+      gatewayFrom:                    # the operator's MCP gateway
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: agents}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: any-agents-session-operator
+              app.kubernetes.io/component: mcp-gateway
 
-## Develop
+| Port | What | With `networkPolicy.enabled`, open to |
+|---|---|---|
+| 8080 | MCP tools, `/mcp`, with `Authorization: Bearer <token>` | `networkPolicy.gatewayFrom` |
+| 8081 | file uploads, `PUT /files/<token>` | session pods of `namespaces` |
+| 9090 | `/metrics` (`amc_*`), `/healthz`, `/readyz` | `networkPolicy.metricsFrom` |
 
-Tools come from mise: `mise install`. The tests need a real Postgres, which mise 2026.12.8 or newer downloads prebuilt (older mise compiles it from source and needs a C compiler, readline, zlib, ICU, OpenSSL, bison, flex and pkg-config).
+`secrets` holds the bot token Secret of each connector object and `<pool>-token` of each pool that a room uses. The token of the tools is needed in two places with the same text: in the release namespace for the connector, and in the namespace of the Agents for the `AgentMcpServer`.
 
-    mise run lint
-    mise run test
-    mise run test:race
-    mise run test:critical
-    mise run check:chart      # both charts, the refusals, release.yml; helm only
-    mise run check:hygiene
-    mise run licenses
-    mise run release:snapshot   # needs Docker
+## The objects
 
-## License
+[docs/examples/messenger.yaml](docs/examples/messenger.yaml) has a full set. Create the connector first, then the rooms. A room object that is added later starts at that moment: older messages do not reach the agent. On the first start the connector goes on after the bot's last read message; from then on it keeps its place in each room itself, so another client that marks messages as read changes nothing.
+
+`AgentMatrixConnector` (`amc`) is one Matrix account: `homeserverURL`, `userID`, `accessTokenSecretRef`, `bridge.botIDs` and `bridge.selfIDs` for bridged chats, `startPrompt` and `followupPrompt`.
+
+`AgentMatrixRoom` (`amr`) is one room: `connectorRef`, `roomID`, `poolRef`, `trigger` (`All` or `Mention`), `allowedSenders`, and prompts that win over those of the connector.
+
+`roomID` cannot be changed: make another object. The session of a room is named after its object, so an object deleted and made again under the same name for another room would be joined by a session that is still living. Give it another name, or delete that session first.
+
+The prompts are Go templates with `.room.name`, `.sender.name`, `.eventId` and `.text`. The text comes from whoever writes in the room, so do not start a template with `{{ .text }}`: a message can start with `/`.
+
+Two more objects give the agent its tools. They belong with the Agents, not in the chart of the connector:
+
+    apiVersion: any-agents.io/v1alpha1
+    kind: AgentMcpServer
+    metadata: {name: matrix, namespace: sessions}
+    spec:
+      url: http://any-agents-matrix-connector.matrix.svc.cluster.local:8080/mcp
+      auth:
+        token:
+          secretRef: {name: matrix-tools, key: token}
+      sessionHeaders: true
+    ---
+    apiVersion: any-agents.io/v1alpha1
+    kind: AgentHttpEgress
+    metadata: {name: matrix-files, namespace: sessions}
+    spec:
+      rules:
+        - host: any-agents-matrix-connector.matrix.svc.cluster.local
+          port: 8081
+          scheme: http
+          methods: [PUT]
+          paths: ["/files/*"]
+
+The Agent names them:
+
+    spec:
+      mcpServerRefs: [{name: matrix}]
+      egressRefs: [matrix-files]
+
+### Deleting and missing things
+
+`AgentMatrixConnector` and `AgentMatrixRoom` can be deleted in any order. They have no finalizer, and the chart has no webhook and no hooks, so nothing blocks a deletion or an uninstall. After a room is deleted it gets no new messages, and the tools of a living session of that room answer with an error.
+
+A missing reference shows as `Accepted: False` with the reason. Only the rooms concerned stop, and they recover by themselves:
+
+| Missing | What happens |
+|---|---|
+| the connector of a room | the room: `ConnectorNotFound` |
+| the bot token Secret of a connector | the connector: `SecretNotFound`, its rooms: `ConnectorNotAccepted`. It goes on where it stopped |
+| the pool of a room, or `<pool>-token` | the room: `PoolNotFound`. It is held and caught up when the pool is back, at most 500 events |
+| the bot's access to a room, or its history | that room: `NotJoined`, or a line in the log. The other rooms go on, and it is tried again |
+
+A Secret that is not in `secrets` counts as missing. All reasons are in the [runbook](docs/runbook.md).
+
+## Tools
+
+| Tool | Arguments |
+|---|---|
+| `matrix_send` | `text`, `replyTo` (event id, optional) |
+| `matrix_send_file` | `name`, `text` and `replyTo` optional; answers with a command |
+| `matrix_react` | `eventId`, `key` (the emoji) |
+| `matrix_attachment` | `eventId`: images, PDF, text, up to 5 MiB |
+| `matrix_history` | `limit`, `before` |
+
+No tool takes a room: it is the room of the calling session.
+
+To send a file, the agent calls `matrix_send_file` and runs the command of the answer, `curl -sS --fail-with-body -T <file> http://<connector>:8081/files/<token>`, with the path of the file. The address posts one file, once, and ends after 10 minutes. Above the upload limit of the Matrix server, curl gets 413 with the limit.
+
+## What you have to know
+
+- An active room holds a slot of its pool for up to `idleTimeout` after the last message. `maxSessions` must be at least the number of rooms that are active at once.
+- A new session remembers only what is in the room.
+- Without `allowedSenders` everyone in the room talks to the agent, strangers in a group too.
+- `sessionHeaders: true` tells that server the names of your sessions. Set it only for servers that need it.
+- `/files/<token>` needs no login: who has an upload address can post one file into that room for 10 minutes. The address appears in the history of the run, which is open to whoever reaches the API of the operator.
+- A restart of the connector ends the open upload addresses.
+- Pictures the agent sends keep their metadata, GPS position too.
+- An Agent needs a shell to send files. Messenger takes less (about 25 MB) than the Matrix server.
+- Meta may block the Facebook account of the bot and ask for a login.
+- When two connectors use one Matrix account, a room that both answer gets two answers. Deny the room in the other one first.
+
+## Command line
+
+    any-agents-matrix-connector serve     # run the service
+    any-agents-matrix-connector version
+
+Settings are environment variables, set by the chart; `internal/config/config.go` lists them with their defaults. A missing or wrong one ends the process with exit code 78 and a message that names the variable, never its value. A wrong command line exits 2.
+
+## Licence
 
 Apache-2.0, see `LICENSE`.

@@ -100,22 +100,6 @@ func decodeAny(t testing.TB, data []byte) image.Image {
 	return img
 }
 
-func samePixels(t testing.TB, a, b image.Image) {
-	t.Helper()
-	if a.Bounds() != b.Bounds() {
-		t.Fatalf("bounds %v and %v differ", a.Bounds(), b.Bounds())
-	}
-	for y := a.Bounds().Min.Y; y < a.Bounds().Max.Y; y++ {
-		for x := a.Bounds().Min.X; x < a.Bounds().Max.X; x++ {
-			ar, ag, ab, aa := a.At(x, y).RGBA()
-			br, bg, bb, ba := b.At(x, y).RGBA()
-			if ar != br || ag != bg || ab != bb || aa != ba {
-				t.Fatalf("pixel %d,%d differs", x, y)
-			}
-		}
-	}
-}
-
 // near says that c is close to want in every channel.
 func near(c color.Color, want color.RGBA) bool {
 	r, g, b, _ := c.RGBA()
@@ -210,17 +194,6 @@ func pngChunkOf(kind string, data []byte) []byte {
 	b = append(b, kind...)
 	b = append(b, data...)
 	return binary.BigEndian.AppendUint32(b, crc32.ChecksumIEEE(append([]byte(kind), data...)))
-}
-
-// pngWithMetadata puts text and Exif chunks after the IHDR of a PNG.
-func pngWithMetadata(t testing.TB, p, tiffBlock []byte) []byte {
-	t.Helper()
-	const ihdrEnd = 8 + 4 + 4 + 13 + 4
-	out := append([]byte{}, p[:ihdrEnd]...)
-	out = append(out, pngChunkOf("tEXt", []byte("Author\x00"+fakeDescription))...)
-	out = append(out, pngChunkOf("eXIf", tiffBlock)...)
-	out = append(out, pngChunkOf("tIME", []byte{7, 234, 10, 25, 12, 0, 0})...)
-	return append(out, p[ihdrEnd:]...)
 }
 
 // bitWriter writes bits least significant first, as WebP lossless does.

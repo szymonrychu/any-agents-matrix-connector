@@ -1,1 +1,0 @@
-{"messageId":"{{message}}","role":"ROLE_USER","taskId":"{{task}}","contextId":"{{context}}","parts":[{"text":"blue, s, m"}],"extensions":["https://kagent.dev/extensions/hitl/v1"],"metadata":{"https://kagent.dev/extensions/hitl/v1":{"type":"ask_user_response","id":"ask-1","answers":[{"answer":["blue"]},{"answer":["s","m"]}]}}}

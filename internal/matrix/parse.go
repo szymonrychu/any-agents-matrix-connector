@@ -9,7 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
 )
 
 // What ParseMessage says besides a message. The Message of ErrRedacted and ErrUnsupported has
@@ -41,13 +41,12 @@ type rawEvent struct {
 	TS       float64         `json:"origin_server_ts"`
 	Content  map[string]any  `json:"content"`
 	Unsigned map[string]any  `json:"unsigned"`
-	Redacts  string          `json:"redacts"`
 	Raw      json.RawMessage `json:"-"`
 }
 
-// cleanRaw makes an event storable: Postgres refuses a NUL in text and jsonb and bytes that are
-// not UTF-8, so a \u0000 escape and invalid bytes become U+FFFD. It is the one place every
-// event, and so every body, name, alias and raw event, passes before it reaches the store.
+// cleanRaw makes an event safe to pass on: the operator refuses a NUL, so a \u0000 escape and
+// invalid bytes become U+FFFD. It is the one place every event, and so every body, name and raw
+// event, passes.
 func cleanRaw(raw []byte) []byte {
 	if utf8.Valid(raw) && !bytes.Contains(raw, []byte(`\u0000`)) {
 		return raw
@@ -80,11 +79,11 @@ func decodeEvent(raw json.RawMessage) (rawEvent, bool) {
 	return e, true
 }
 
-// decodeEvents drops what is not an event.
-func decodeEvents(raw []json.RawMessage) []rawEvent {
-	out := make([]rawEvent, 0, len(raw))
-	for _, r := range raw {
-		if e, ok := decodeEvent(r); ok {
+// decodeEvents leaves out what is no event.
+func decodeEvents(raws []json.RawMessage) []rawEvent {
+	out := make([]rawEvent, 0, len(raws))
+	for _, raw := range raws {
+		if e, ok := decodeEvent(raw); ok {
 			out = append(out, e)
 		}
 	}
@@ -92,7 +91,7 @@ func decodeEvents(raw []json.RawMessage) []rawEvent {
 }
 
 // maxEventMS is the last millisecond of the year 9999. An origin_server_ts outside 1..maxEventMS
-// is no time the code or Postgres can hold: it counts as none (the caller uses the arrival time).
+// is no time the code can hold: it counts as none (the caller uses the arrival time).
 const maxEventMS = 253402300799000
 
 func (e rawEvent) at() time.Time {
@@ -135,8 +134,7 @@ func (e rawEvent) replaces() bool {
 func str2(m map[string]any, key string) string { s, _ := str(m, key); return s }
 
 // ParseMessage reads an m.room.message or m.sticker. It does not know whose message it is: the
-// caller leaves out the bot's own and the bridge's. The error says why there is no message to
-// store, see ErrNotMessage, ErrRedacted and ErrUnsupported.
+// caller leaves out the bot's own and the bridge's. The error says why there is no message, see ErrNotMessage, ErrRedacted and ErrUnsupported.
 func ParseMessage(raw json.RawMessage) (contract.Message, error) {
 	e, ok := decodeEvent(raw)
 	if !ok {
@@ -223,70 +221,25 @@ func stripReplyFallback(body string) string {
 	return strings.Join(lines[i:], "\n")
 }
 
-// Edit is an m.replace event: the new text of Target.
-type Edit struct {
-	EventID, RoomID, Sender, Target, Body string
-	At                                    time.Time
-}
-
 func newBody(content map[string]any) (string, bool) {
 	return str(sub(content, "m.new_content"), "body")
 }
 
-// ParseEdit reads an edit; false when the event is none.
-func ParseEdit(raw json.RawMessage) (Edit, bool) {
-	e, ok := decodeEvent(raw)
-	if !ok || !e.isMessage() || !e.replaces() {
-		return Edit{}, false
-	}
-	target, ok := str(sub(e.Content, "m.relates_to"), "event_id")
-	body, ok2 := newBody(e.Content)
-	if !ok || !ok2 {
-		return Edit{}, false
-	}
-	return Edit{EventID: e.EventID, RoomID: e.RoomID, Sender: e.Sender, Target: target, Body: body, At: e.at()}, true
-}
-
 // BundledEdit returns the latest edit the server put into the event (unsigned m.relations
 // m.replace), when the original sender made it.
-func BundledEdit(raw json.RawMessage) (body string, at time.Time, ok bool) {
+func BundledEdit(raw json.RawMessage) (body string, ok bool) {
 	e, found := decodeEvent(raw)
 	if !found {
-		return "", time.Time{}, false
+		return "", false
 	}
 	r := sub(sub(e.Unsigned, "m.relations"), "m.replace")
 	if r == nil || str2(r, "sender") != e.Sender {
-		return "", time.Time{}, false
+		return "", false
 	}
 	body, ok = newBody(sub(r, "content"))
 	ts := integer(r["origin_server_ts"])
 	if !ok || ts <= 0 || ts > maxEventMS {
-		return "", time.Time{}, false
+		return "", false
 	}
-	return body, time.UnixMilli(ts).UTC(), true
-}
-
-// Redaction is an m.room.redaction of Target.
-type Redaction struct{ EventID, Target string }
-
-// ParseRedaction reads a redaction; the target is in the content, or on top level in old room versions.
-func ParseRedaction(raw json.RawMessage) (Redaction, bool) {
-	e, ok := decodeEvent(raw)
-	if !ok || e.Type != "m.room.redaction" {
-		return Redaction{}, false
-	}
-	target, ok := str(e.Content, "redacts")
-	if !ok {
-		target = e.Redacts
-	}
-	return Redaction{EventID: e.EventID, Target: target}, target != ""
-}
-
-// truncate cuts a text to max characters and marks the cut.
-func truncate(body string, max int) string {
-	r := []rune(body)
-	if len(r) <= max {
-		return body
-	}
-	return string(r[:max]) + " [truncated]"
+	return body, true
 }

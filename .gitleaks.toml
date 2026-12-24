@@ -1,4 +1,4 @@
-title = "kagent-matrix-connector gitleaks config"
+title = "any-agents-matrix-connector gitleaks config"
 
 [extend]
 useDefault = true

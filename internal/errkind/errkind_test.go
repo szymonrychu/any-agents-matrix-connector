@@ -6,10 +6,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
-	"github.com/szymonrychu/kagent-matrix-connector/internal/errkind"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/errkind"
 )
 
 // The kind never carries the text of the error: it can hold values, names or what a server sent.
@@ -20,12 +18,13 @@ func TestOf(t *testing.T) {
 		err  error
 		want string
 	}{
-		{"database", fmt.Errorf("x: %w", &pgconn.PgError{Code: "23505", Detail: secret}), "sqlstate 23505"},
 		{"cancelled", fmt.Errorf("%s: %w", secret, context.Canceled), "cancelled"},
 		{"deadline", context.DeadlineExceeded, "deadline"},
 		{"token", fmt.Errorf("%s: %w", secret, contract.ErrMatrixAuth), "matrix_auth"},
 		{"forbidden", contract.ErrForbidden, "matrix_forbidden"},
 		{"not found", contract.ErrMatrixNotFound, "matrix_not_found"},
+		{"unavailable", &contract.Unavailable{}, "unavailable"},
+		{"refused", fmt.Errorf("%s: %w", secret, contract.ErrMatrixRefused), "matrix_refused"},
 		{"other", errors.New(secret), "other"},
 	}
 	for _, tc := range cases {

@@ -26,12 +26,10 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	k8sscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/clientcmd"
-	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 
-	"github.com/szymonrychu/kagent-matrix-connector/api/v1alpha1"
+	"github.com/szymonrychu/any-agents-matrix-connector/api/v1alpha1"
 )
 
 const assetsEnv = "KUBEBUILDER_ASSETS"
@@ -89,29 +87,10 @@ func New(t testing.TB) *Cluster {
 	return &Cluster{Config: env.Config, Client: c, Namespace: ns}
 }
 
-// Kubeconfig writes a kubeconfig file of the API server, as an administrator, into a directory of
-// the test and returns its path. A process under test takes it through KUBECONFIG.
-func (c *Cluster) Kubeconfig(t testing.TB) string { return c.KubeconfigVia(t, c.Config.Host) }
-
-// KubeconfigVia is Kubeconfig for another address of the same API server, such as a proxy of the test.
-func (c *Cluster) KubeconfigVia(t testing.TB, host string) string {
-	t.Helper()
-	cfg := clientcmdapi.NewConfig()
-	cfg.Clusters["envtest"] = &clientcmdapi.Cluster{Server: host, CertificateAuthorityData: c.Config.CAData}
-	cfg.AuthInfos["admin"] = &clientcmdapi.AuthInfo{ClientCertificateData: c.Config.CertData, ClientKeyData: c.Config.KeyData}
-	cfg.Contexts["envtest"] = &clientcmdapi.Context{Cluster: "envtest", AuthInfo: "admin", Namespace: c.Namespace}
-	cfg.CurrentContext = "envtest"
-	path := filepath.Join(t.TempDir(), "kubeconfig")
-	if err := clientcmd.WriteToFile(*cfg, path); err != nil {
-		t.Fatal(err)
-	}
-	return path
-}
-
 // CRDDir is the directory of the generated CRDs, found from this source file.
 func CRDDir() string {
 	_, file, _, _ := goruntime.Caller(0)
-	return filepath.Join(filepath.Dir(file), "..", "..", "charts", "kagent-matrix-connector-crds", "templates")
+	return filepath.Join(filepath.Dir(file), "..", "..", "charts", "any-agents-matrix-connector-crds", "templates")
 }
 
 func start() error {

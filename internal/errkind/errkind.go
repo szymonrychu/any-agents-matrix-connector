@@ -6,20 +6,15 @@ import (
 	"errors"
 	"net"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-
-	"github.com/szymonrychu/kagent-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
 )
 
 // Of names an error for the log without its text, which can hold message text, addresses, names
-// or values: the SQLSTATE of a database error, else its kind.
+// or values.
 func Of(err error) string {
-	var pg *pgconn.PgError
 	var nerr net.Error
+	var unavailable *contract.Unavailable
 	switch {
-	case errors.As(err, &pg):
-		return "sqlstate " + pg.Code
 	case errors.Is(err, context.Canceled):
 		return "cancelled"
 	case errors.Is(err, context.DeadlineExceeded):
@@ -30,10 +25,12 @@ func Of(err error) string {
 		return "matrix_forbidden"
 	case errors.Is(err, contract.ErrMatrixNotFound):
 		return "matrix_not_found"
-	case errors.Is(err, pgx.ErrNoRows):
-		return "no_rows"
+	case errors.Is(err, contract.ErrMatrixRefused):
+		return "matrix_refused"
 	case errors.As(err, &nerr):
 		return "network"
+	case errors.As(err, &unavailable):
+		return "unavailable"
 	}
 	return "other"
 }

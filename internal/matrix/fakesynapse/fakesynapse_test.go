@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func call(t *testing.T, s *Server, method, path, body string, token string) (int, string) {
@@ -39,7 +40,7 @@ func TestTxnIsPerDeviceAndRoomAndForgettable(t *testing.T) {
 		t.Error("another device shares the transaction memory")
 	}
 	s.ForgetTxn()
-	s.DeviceID = "kmc-test-device"
+	s.DeviceID = "amc-test-device"
 	if a4 := put("!a:example.com"); a4 == a1 {
 		t.Error("ForgetTxn did not forget")
 	}
@@ -74,5 +75,34 @@ func TestFailNextCarriesRetryAfter(t *testing.T) {
 	}
 	if st, _ := call(t, s, "GET", "/_matrix/client/v3/account/whoami", "", s.Token); st != 200 {
 		t.Errorf("failure is not one-shot: %d", st)
+	}
+}
+
+func TestCutUploadIsNoUpload(t *testing.T) {
+	s := New(t)
+	r, w := io.Pipe()
+	req, _ := http.NewRequest(http.MethodPost, s.URL+"/_matrix/media/v3/upload", r)
+	req.Header.Set("Authorization", "Bearer "+s.Token)
+	req.ContentLength = 128 << 10
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	if _, err := w.Write(make([]byte, 64<<10)); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); s.UploadedBytes() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the upload is not read as it arrives")
+		}
+	}
+	_ = w.CloseWithError(io.ErrUnexpectedEOF)
+	<-done
+	s.srv.Close() // waits for the handler
+	if up := s.Uploads(); len(up) != 0 {
+		t.Errorf("a cut body became an upload of %d bytes", len(up[0].Data))
 	}
 }

@@ -4,13 +4,10 @@ import (
 	"bytes"
 	"encoding/binary"
 	"hash/crc32"
-	"image"
-	_ "image/gif" // registers the formats image.DecodeConfig reads
-	_ "image/jpeg"
-	_ "image/png"
 	"mime"
 	"path"
 	"strings"
+	"unicode/utf8"
 )
 
 var msgTypes = map[string]string{
@@ -30,54 +27,12 @@ var extensionMimes = map[string]string{
 	".md":   "text/markdown",
 }
 
-// PrepareOutbound readies a file that an agent sends to a room: its type from its bytes, its
-// Matrix message type, a safe name, the size cap of that type (ImageMaxBytes for images,
-// FileMaxBytes for the rest), and for JPEG, PNG, WebP and GIF the removal of everything that
-// is not picture: Exif, XMP, text chunks, comments, thumbnails and trailing data. The pixels are
-// not touched, because the image is not decoded and encoded again. An Exif orientation, which
-// decides which way up a viewer shows the picture, is the one thing that stays, in a block of
-// its own. A file that cannot be inspected is refused; the original never passes on.
-func PrepareOutbound(data []byte, name string, l Limits) (p Prepared, err error) {
-	defer func() {
-		if recover() != nil {
-			p, err = Prepared{}, refused(ReasonUndecodable)
-		}
-	}()
-	m := outboundMime(data, name)
-	msgType := outboundMsgType(m)
-	limit := l.FileMaxBytes
-	if msgType == "m.image" {
-		limit = l.ImageMaxBytes
-	}
-	if int64(len(data)) > limit {
-		return Prepared{}, refused(ReasonTooLarge)
-	}
-	out := Prepared{Data: data, Mime: m, Ext: extOf(m), MsgType: msgType, Name: SafeName(name)}
-	switch m {
-	case "image/jpeg", "image/png", "image/webp", "image/gif":
-		out.Data, out.W, out.H, err = stripMetadata(data, m)
-		if err != nil {
-			return Prepared{}, err
-		}
-		if int64(len(out.Data)) > limit {
-			return Prepared{}, refused(ReasonTooLarge)
-		}
-	}
-	return out, nil
-}
-
-func outboundMsgType(m string) string {
-	if t, ok := msgTypes[m]; ok {
-		return t
-	}
-	return "m.file"
-}
-
-// outboundMime is the sniffed mime; an unrecognised file may take a mime from its extension, but
-// never an image, video or audio one: an extension does not make a file media.
-func outboundMime(data []byte, name string) string {
-	m := Sniff(data)
-	if m != "application/octet-stream" {
+// OutboundMime is the type of a file that an agent sends, from its first bytes (512 are enough).
+// Bytes that only say "text" or nothing may take a mime from the extension, but never an image,
+// video or audio one: an extension does not make a file media.
+func OutboundMime(prefix []byte, name string) string {
+	m := Sniff(wholeRunes(prefix))
+	if m != "application/octet-stream" && m != "text/plain" {
 		return m
 	}
 	ext := strings.ToLower(path.Ext(name))
@@ -91,29 +46,25 @@ func outboundMime(data []byte, name string) string {
 	return m
 }
 
-// stripMetadata returns data of the mime type m without metadata, and the size of the picture.
-func stripMetadata(data []byte, m string) (out []byte, w, h int, err error) {
-	switch m {
-	case "image/jpeg":
-		out, err = stripJPEG(data)
-	case "image/png":
-		out, err = stripPNG(data)
-	case "image/webp":
-		out, w, h, err = stripWebP(data)
-	default: // gif: kept as it is after a check that it is one
-		out = data
-	}
-	if err != nil {
-		return nil, 0, 0, err
-	}
-	if w == 0 {
-		cfg, _, cerr := image.DecodeConfig(bytes.NewReader(out))
-		if cerr != nil {
-			return nil, 0, 0, refused(ReasonUndecodable)
+// wholeRunes drops a UTF-8 rune that the end of a prefix cut in two, so text stays text.
+func wholeRunes(b []byte) []byte {
+	for i := len(b) - 1; i >= 0 && i > len(b)-utf8.UTFMax; i-- {
+		if utf8.RuneStart(b[i]) {
+			if !utf8.FullRune(b[i:]) {
+				return b[:i]
+			}
+			break
 		}
-		w, h = cfg.Width, cfg.Height
 	}
-	return out, w, h, nil
+	return b
+}
+
+// MsgType is the Matrix message type of a file of the mime type.
+func MsgType(m string) string {
+	if t, ok := msgTypes[m]; ok {
+		return t
+	}
+	return "m.file"
 }
 
 // exifOrientation is the orientation (1 to 8) in a TIFF block as Exif and PNG and WebP carry it,
@@ -243,22 +194,6 @@ func jpegSegments(data []byte) ([]jpegSegment, error) {
 	}
 }
 
-// keepJPEGSegment tells whether a segment is part of the picture or of its colours.
-func keepJPEGSegment(data []byte, s jpegSegment) bool {
-	payload := data[s.start+4 : s.end]
-	switch {
-	case s.marker == 0xE0:
-		return bytes.HasPrefix(payload, []byte("JFIF\x00"))
-	case s.marker == 0xE2:
-		return bytes.HasPrefix(payload, []byte("ICC_PROFILE\x00"))
-	case s.marker == 0xEE:
-		return bytes.HasPrefix(payload, []byte("Adobe"))
-	case s.marker >= 0xE1 && s.marker <= 0xEF, s.marker == 0xFE:
-		return false
-	}
-	return true
-}
-
 func jpegOrientation(data []byte, segs []jpegSegment) int {
 	for _, s := range segs {
 		if s.marker == 0xE1 && bytes.HasPrefix(data[s.start+4:s.end], []byte("Exif\x00\x00")) {
@@ -268,35 +203,6 @@ func jpegOrientation(data []byte, segs []jpegSegment) int {
 		}
 	}
 	return 1
-}
-
-func stripJPEG(data []byte) ([]byte, error) {
-	segs, err := jpegSegments(data)
-	if err != nil {
-		return nil, err
-	}
-	o := jpegOrientation(data, segs)
-	out := make([]byte, 0, len(data))
-	out = append(out, 0xFF, 0xD8)
-	placed := o == 1
-	for _, s := range segs {
-		if s.end-s.start > 2 && !keepJPEGSegment(data, s) { // a marker without a length is end of image or the like
-			continue
-		}
-		if !placed && s.marker != 0xE0 { // the orientation block follows the JFIF segment, if there is one
-			out = append(out, exifSegment(o)...)
-			placed = true
-		}
-		out = append(out, data[s.start:s.end]...)
-	}
-	return out, nil
-}
-
-func exifSegment(o int) []byte {
-	payload := append([]byte("Exif\x00\x00"), orientationBlock(o)...)
-	b := []byte{0xFF, 0xE1}
-	b = binary.BigEndian.AppendUint16(b, uint16(len(payload)+2))
-	return append(b, payload...)
 }
 
 // ---- PNG
@@ -338,13 +244,6 @@ func pngChunks(data []byte) ([]pngChunk, error) {
 	return nil, refused(ReasonUndecodable)
 }
 
-// pngKept are the chunks that are picture or colour; the rest (text, time, Exif, unknown) goes.
-var pngKept = map[string]bool{
-	"IHDR": true, "PLTE": true, "IDAT": true, "IEND": true, "tRNS": true, "gAMA": true, "cHRM": true,
-	"sRGB": true, "iCCP": true, "sBIT": true, "bKGD": true, "hIST": true, "pHYs": true,
-	"acTL": true, "fcTL": true, "fdAT": true, "cICP": true, "mDCV": true, "cLLI": true,
-}
-
 func pngOrientation(data []byte, chunks []pngChunk) int {
 	for _, c := range chunks {
 		if c.typ == "eXIf" {
@@ -352,32 +251,6 @@ func pngOrientation(data []byte, chunks []pngChunk) int {
 		}
 	}
 	return 1
-}
-
-func stripPNG(data []byte) ([]byte, error) {
-	chunks, err := pngChunks(data)
-	if err != nil {
-		return nil, err
-	}
-	o := pngOrientation(data, chunks)
-	out := append([]byte{}, pngSignature...)
-	for _, c := range chunks {
-		if !pngKept[c.typ] {
-			continue
-		}
-		out = append(out, data[c.start:c.end]...)
-		if c.typ == "IHDR" && o != 1 {
-			out = append(out, pngChunkBytes("eXIf", orientationBlock(o))...)
-		}
-	}
-	return out, nil
-}
-
-func pngChunkBytes(typ string, data []byte) []byte {
-	b := binary.BigEndian.AppendUint32(nil, uint32(len(data)))
-	b = append(b, typ...)
-	b = append(b, data...)
-	return binary.BigEndian.AppendUint32(b, crc32.ChecksumIEEE(append([]byte(typ), data...)))
 }
 
 // ---- WebP (and other RIFF)
