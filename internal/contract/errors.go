@@ -15,6 +15,7 @@ var (
 	ErrForbidden      = errors.New("matrix: forbidden")
 	ErrMatrixNotFound = errors.New("matrix: not found")
 	ErrTooLarge       = errors.New("matrix: media too large")
+	ErrMatrixRefused  = errors.New("matrix: request refused") // any other refusal
 )
 
 // ErrOperatorNotFound says that the pool, the session or the token for it is not there.
@@ -32,8 +33,7 @@ func (e *OperatorRefused) Error() string {
 
 // Unavailable says that the other side cannot be reached or asks to wait; a later try may succeed.
 type Unavailable struct {
-	RetryAfter  time.Duration // the wait the server asked for, 0 when it named none
-	RateLimited bool          // HTTP 429: the call was refused and did nothing
+	RetryAfter time.Duration // the wait the server asked for, 0 when it named none
 }
 
 func (e *Unavailable) Error() string {

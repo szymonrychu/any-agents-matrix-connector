@@ -11,6 +11,7 @@ import (
 	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
 	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
 	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract/contracttest"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/errkind"
 	"github.com/szymonrychu/any-agents-matrix-connector/internal/matrix/fakesynapse"
 	"github.com/szymonrychu/any-agents-matrix-connector/internal/operator"
 	"github.com/szymonrychu/any-agents-matrix-connector/internal/operator/fakeoperator"
@@ -309,5 +310,34 @@ func TestRoomDeletedWhileItsMessageWaits(t *testing.T) {
 	r.want("other", "there")
 	if len(r.waits) != 5 || slices.Max(r.waits) > time.Second {
 		t.Errorf("waits = %v: the wait outlived the object", r.waits)
+	}
+}
+
+func TestRefusedSyncIsNotConnected(t *testing.T) {
+	r := newRig(t)
+	r.object("owner", roomA, "chat")
+	r.once()
+	r.f.SetAccountData(position, map[string]any{"next_batch": "from-another-server"})
+	r.restart()
+	err := r.loop.once(t.Context())
+	if got := errkind.Of(err); got != "matrix_refused" {
+		t.Errorf("kind = %q", got)
+	}
+	if got := r.st.Connected(ns, conName); got != contract.ReasonUnreachable {
+		t.Errorf("connected = %q", got)
+	}
+}
+
+func TestRemadeRoomObjectIsToldItsState(t *testing.T) {
+	r := newRig(t)
+	r.f.Encrypt(roomA)
+	r.object("owner", roomA, "chat")
+	r.once()
+	delete(r.st.messages, "owner")
+	// Deleted and made again within one long poll: the loop never sees it gone.
+	r.object("owner", roomA, "chat", func(o *contract.Room) { o.Created = time.UnixMilli(5000) })
+	r.once()
+	if r.st.messages["owner"] == "" {
+		t.Error("the new object was not told that its room is encrypted")
 	}
 }

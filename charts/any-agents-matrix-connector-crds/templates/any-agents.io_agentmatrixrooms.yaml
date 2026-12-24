@@ -61,6 +61,9 @@ spec:
                 maxLength: 255
                 pattern: ^!.+$
                 type: string
+                x-kubernetes-validations:
+                - message: roomID cannot change
+                  rule: self == oldSelf
               startPrompt:
                 maxLength: 65536
                 type: string

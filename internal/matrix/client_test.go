@@ -254,24 +254,6 @@ func TestClient_CancelledContext(t *testing.T) {
 	}
 }
 
-func TestUnavailable_RateLimitedOnlyFor429(t *testing.T) {
-	for _, c := range []struct {
-		status int
-		want   bool
-	}{{429, true}, {503, false}, {500, false}} {
-		cl, f := clientRig(t)
-		f.FailNext("/receipt/", c.status, 0)
-		f.FailNext("/receipt/", c.status, 0)
-		f.FailNext("/receipt/", c.status, 0)
-		f.FailNext("/receipt/", c.status, 0)
-		f.FailNext("/receipt/", c.status, 0)
-		var u *contract.Unavailable
-		if err := cl.MarkRead(t.Context(), roomA, "$x"); !errors.As(err, &u) || u.RateLimited != c.want {
-			t.Errorf("status %d: err = %v, want RateLimited %v", c.status, err, c.want)
-		}
-	}
-}
-
 func TestPositionRoundTrip(t *testing.T) {
 	_, f := clientRig(t)
 	named := func(name string) *Client {
@@ -282,16 +264,16 @@ func TestPositionRoundTrip(t *testing.T) {
 		return c
 	}
 	one, two := named("one"), named("two")
-	if got, err := one.Position(t.Context()); err != nil || got != "" {
+	if got, _, err := one.Position(t.Context()); err != nil || got != "" {
 		t.Fatalf("none saved: %q, %v", got, err)
 	}
 	for c, next := range map[*Client]string{one: "s1", two: "s2"} {
-		if err := c.SavePosition(t.Context(), next); err != nil {
+		if err := c.SavePosition(t.Context(), next, map[string]string{roomA: next}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for c, want := range map[*Client]string{one: "s1", two: "s2"} {
-		if got, err := c.Position(t.Context()); err != nil || got != want {
+		if got, posted, err := c.Position(t.Context()); err != nil || got != want || posted[roomA] != want {
 			t.Errorf("position = %q, %v, want %s", got, err, want)
 		}
 	}

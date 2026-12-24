@@ -81,7 +81,7 @@ func TestErrorKinds(t *testing.T) {
 		want error
 	}{
 		{"busy", failing(503), &contract.Unavailable{}},
-		{"rate limited", limited.URL, &contract.Unavailable{RetryAfter: 7 * time.Second, RateLimited: true}},
+		{"rate limited", limited.URL, &contract.Unavailable{RetryAfter: 7 * time.Second}},
 		{"no server", gone.URL, &contract.Unavailable{}},
 		{"too large", failing(413), &contract.OperatorRefused{Status: 413, Code: "too_large"}},
 		{"blocked", failing(422), &contract.OperatorRefused{Status: 422, Code: "blocked_command"}},

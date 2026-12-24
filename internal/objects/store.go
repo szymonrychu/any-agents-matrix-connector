@@ -70,9 +70,6 @@ type Store struct {
 // verdict is a reason of a False condition, or an empty one for True.
 type verdict struct{ reason, message string }
 
-// InClusterConfig is the configuration of the pod's service account.
-func InClusterConfig() (*rest.Config, error) { return rest.InClusterConfig() }
-
 // Open makes the store; Run fills it and keeps it current.
 func Open(_ context.Context, o Options) (*Store, error) {
 	if o.Config == nil || len(o.Namespaces) == 0 {
@@ -267,7 +264,7 @@ func (s *Store) Room(namespace, name string) (contract.Room, bool) {
 	if s.view != nil {
 		for _, r := range s.view.rooms {
 			if r.Namespace == namespace && r.Name == name {
-				return s.withHeld(r), true
+				return r, true
 			}
 		}
 	}
@@ -282,22 +279,11 @@ func (s *Store) Rooms(namespace string) []contract.Room {
 	if s.view != nil {
 		for _, r := range s.view.rooms {
 			if r.Namespace == namespace {
-				out = append(out, s.withHeld(r))
+				out = append(out, r)
 			}
 		}
 	}
 	return out
-}
-
-// withHeld must be called with the lock held.
-func (s *Store) withHeld(r contract.Room) contract.Room {
-	name := types.NamespacedName{Namespace: r.Namespace, Name: r.Name}
-	if said, ok := s.said[name]; ok {
-		r.Held = said.reason == contract.ReasonPoolNotFound
-	} else {
-		r.Held = s.view.held[name]
-	}
-	return r
 }
 
 // PoolToken reads the Secret <pool>-token.

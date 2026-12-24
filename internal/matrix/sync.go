@@ -47,7 +47,8 @@ type loopRoom struct {
 	joined       bool
 	encrypted    bool
 	held         bool      // the pool is not there; its messages wait in Matrix
-	released     bool      // held, and the pool answers again: to be caught up
+	behind       bool      // there may be messages before the sync answer: to be caught up
+	created      time.Time // of the room object; another one is another object
 	looked       time.Time // when it was last joined or refused
 	poolChecked  time.Time
 	name         string
@@ -101,8 +102,9 @@ func (r *loopRoom) learn(jr *joinedRoom) {
 }
 
 // Loop reads the sync stream of one connector object and posts the messages of its rooms. It keeps
-// its position in the bot's account data, saved only after the messages before it were posted or
-// their room is held by a written status.
+// its position and the last posted event of each room in the bot's account data. The position is
+// saved only after the messages before it were posted, or their room is held: a held room is read
+// back to its last posted event, also by a later process.
 type Loop struct {
 	c   *Client
 	con contract.Connector
@@ -121,6 +123,7 @@ type Loop struct {
 	savedAt         time.Time
 	unsaved         bool // messages were handled since the last save
 	rooms           map[string]*loopRoom
+	posted          map[string]string // room id to its last posted event
 }
 
 // NewLoop makes the loop; it calls nothing.
@@ -131,7 +134,7 @@ func NewLoop(c *Client, con contract.Connector, dir contract.Directory, op contr
 	return &Loop{
 		c: c, con: con, dir: dir, op: op, st: st, m: m,
 		log: log.With(slog.String("namespace", con.Namespace), slog.String("connector", con.Name)),
-		now: time.Now, sleep: sleepFor, poll: pollTimeout, rooms: map[string]*loopRoom{},
+		now: time.Now, sleep: sleepFor, poll: pollTimeout, rooms: map[string]*loopRoom{}, posted: map[string]string{},
 	}
 }
 
@@ -214,7 +217,7 @@ func (l *Loop) once(ctx context.Context) error {
 	case errors.As(err, &unavailable):
 		reason, message = contract.ReasonUnreachable, "the homeserver cannot be reached"
 	default:
-		return err
+		reason, message = contract.ReasonUnreachable, "the homeserver refuses a request"
 	}
 	if serr := l.st.SetConnected(ctx, l.con.Namespace, l.con.Name, reason, message); serr != nil {
 		l.log.Warn("cannot write the status of the connector", slog.String("error_kind", errkind.Of(serr)))
@@ -222,33 +225,22 @@ func (l *Loop) once(ctx context.Context) error {
 	return err
 }
 
-func (l *Loop) checkUser(ctx context.Context) error {
-	err := l.c.CheckUser(ctx)
-	var unavailable *contract.Unavailable
-	var refusal *Error
-	switch {
-	case err == nil, ctx.Err() != nil, errors.As(err, &unavailable), errors.As(err, &refusal),
-		errors.Is(err, contract.ErrMatrixAuth), errors.Is(err, contract.ErrForbidden),
-		errors.Is(err, contract.ErrMatrixNotFound), errors.Is(err, contract.ErrTooLarge):
-		return err
-	}
-	// What is left is CheckUser's own refusal. Its text names both users.
-	return contract.ErrMatrixAuth
-}
-
 func (l *Loop) pass(ctx context.Context) error {
 	if !l.checked {
-		if err := l.checkUser(ctx); err != nil {
+		if err := l.c.CheckUser(ctx); err != nil {
 			return err
 		}
 		l.checked = true
 	}
 	if l.position == "" {
-		p, err := l.c.Position(ctx)
+		p, posted, err := l.c.Position(ctx)
 		if err != nil {
 			return err
 		}
 		l.position, l.saved = p, p
+		if posted != nil {
+			l.posted = posted
+		}
 	}
 	fresh := l.position == ""
 	timeout := l.poll
@@ -269,27 +261,40 @@ func (l *Loop) pass(ctx context.Context) error {
 			delete(l.rooms, room.Name)
 			continue
 		}
-		if err := l.room(ctx, current, resp, fresh); err != nil {
+		if err := l.room(ctx, current, resp); err != nil {
 			return err
 		}
 	}
-	// A held room must be written down before the position moves past its messages.
-	if err := l.report(ctx); err != nil {
-		return err
-	}
+	l.report(ctx)
 	l.position = resp.NextBatch
-	if l.position != l.saved && (l.unsaved || l.now().Sub(l.savedAt) >= saveEvery) {
-		if err := l.c.SavePosition(ctx, l.position); err != nil {
+	// What was posted is saved at once; the position stays while a room has messages to be read.
+	next := l.position
+	if l.behind() {
+		next = l.saved
+	}
+	if l.unsaved || next != l.saved && l.now().Sub(l.savedAt) >= saveEvery {
+		if err := l.c.SavePosition(ctx, next, l.posted); err != nil {
 			return err
 		}
-		l.saved, l.savedAt, l.unsaved = l.position, l.now(), false
+		l.saved, l.savedAt, l.unsaved = next, l.now(), false
 	}
 	l.m.Synced(l.label(), l.now())
 	return nil
 }
 
+// behind says whether a room has missed messages that could not be read yet. A held room does not
+// count: it is read back to its last posted event when its pool returns.
+func (l *Loop) behind() bool {
+	for _, r := range l.rooms {
+		if r.joined && r.behind && !r.held && !r.encrypted {
+			return true
+		}
+	}
+	return false
+}
+
 // objects are the room objects of this connector, by name. It forgets the rooms of objects that
-// are gone or name another room or pool.
+// are gone, made again or name another room or pool.
 func (l *Loop) objects() []contract.Room {
 	rooms := slices.DeleteFunc(l.dir.Rooms(l.con.Namespace), func(r contract.Room) bool { return r.Connector != l.con.Name })
 	maps.DeleteFunc(l.rooms, func(name string, _ *loopRoom) bool {
@@ -297,21 +302,16 @@ func (l *Loop) objects() []contract.Room {
 	})
 	for _, r := range rooms {
 		old, known := l.rooms[r.Name]
-		if known && old.roomID == r.RoomID && old.pool == r.PoolRef {
+		if known && old.roomID == r.RoomID && old.pool == r.PoolRef && old.created.Equal(r.Created) {
 			continue
 		}
-		// A new pool does not end a hold: the messages of the room still wait.
-		held := r.Held
-		if known {
-			held = old.held && old.roomID == r.RoomID
-		}
-		l.rooms[r.Name] = &loopRoom{roomID: r.RoomID, pool: r.PoolRef, held: held, members: map[string]string{}}
+		l.rooms[r.Name] = &loopRoom{roomID: r.RoomID, pool: r.PoolRef, created: r.Created, behind: true, members: map[string]string{}}
 	}
 	return rooms
 }
 
 // room brings one room up to date: join it when needed, then post what is new in it.
-func (l *Loop) room(ctx context.Context, room contract.Room, resp *syncResponse, fresh bool) error {
+func (l *Loop) room(ctx context.Context, room contract.Room, resp *syncResponse) error {
 	state := l.rooms[room.Name]
 	jr := resp.Rooms.Join[room.RoomID]
 	_, invited := resp.Rooms.Invite[room.RoomID]
@@ -322,8 +322,6 @@ func (l *Loop) room(ctx context.Context, room contract.Room, resp *syncResponse,
 	due := l.now().Sub(state.looked) >= recheck
 	joinNow := !state.joined && (due || invited || jr != nil)
 	if joinNow {
-		// An aborted join is no look: the next pass tries again, before a held room can be
-		// written down as not joined.
 		if err := l.join(ctx, room, state); err != nil {
 			return err
 		}
@@ -338,40 +336,45 @@ func (l *Loop) room(ctx context.Context, room contract.Room, resp *syncResponse,
 	if jr != nil {
 		state.learn(jr)
 	}
-	if state.encrypted || state.held && !state.released {
+	if jr != nil && jr.Timeline.Limited {
+		state.behind = true
+	}
+	if state.encrypted || state.held {
 		return nil
 	}
 	switch {
-	case fresh || state.released || jr != nil && jr.Timeline.Limited:
-		events, cutoff, err := l.catchUp(ctx, room, fresh)
-		if errors.Is(err, contract.ErrForbidden) || errors.Is(err, contract.ErrMatrixNotFound) {
-			state.joined = false
-			return nil
-		}
-		if err != nil {
+	case state.behind:
+		// Without a saved position the read receipt says where to go on.
+		events, cutoff, err := l.catchUp(ctx, room, l.saved == "")
+		switch {
+		case err == nil:
+			state.behind = false
+			return l.deliver(ctx, room, state, events, cutoff)
+		case ctx.Err() != nil, errors.Is(err, contract.ErrMatrixAuth):
 			return err
+		case errors.Is(err, contract.ErrForbidden), errors.Is(err, contract.ErrMatrixNotFound):
+			state.joined = false
 		}
-		return l.deliver(ctx, room, state, events, cutoff)
+		l.log.Warn("cannot read the history of the room", slog.String("room", room.Name), slog.String("error_kind", errkind.Of(err)))
 	case jr != nil:
 		return l.deliver(ctx, room, state, afterOwnJoin(jr.Timeline.Events, l.con.UserID), room.Created)
 	}
 	return nil
 }
 
-// join joins the room and reads what it is called. A room that refuses stays not joined; only a
-// refused token and a homeserver that is down are errors.
+// join joins the room and reads what it is called. A room that fails stays not joined and is tried
+// again; only a refused token is an error.
 func (l *Loop) join(ctx context.Context, room contract.Room, state *loopRoom) error {
 	err := l.c.Join(ctx, room.RoomID)
 	var info contract.RoomInfo
 	if err == nil {
 		info, err = l.c.RoomInfo(ctx, room.RoomID)
 	}
-	var unavailable *contract.Unavailable
 	switch {
 	case err == nil:
 		state.joined, state.name, state.members = true, info.Name, info.Members
-		state.encrypted = info.Encrypted
-	case ctx.Err() != nil, errors.Is(err, contract.ErrMatrixAuth), errors.As(err, &unavailable):
+		state.encrypted, state.behind = info.Encrypted, true
+	case ctx.Err() != nil, errors.Is(err, contract.ErrMatrixAuth):
 		return err
 	default:
 		l.log.Warn("cannot join the room", slog.String("room", room.Name), slog.String("error_kind", errkind.Of(err)))
@@ -386,7 +389,7 @@ func (l *Loop) watchPool(ctx context.Context, room contract.Room, state *loopRoo
 		every = recheck
 	}
 	due := l.now().Sub(state.poolChecked) >= every || state.held && joinedNow
-	if state.encrypted || state.released || !due {
+	if state.encrypted || !due {
 		return nil
 	}
 	state.poolChecked = l.now()
@@ -395,7 +398,7 @@ func (l *Loop) watchPool(ctx context.Context, room contract.Room, state *loopRoo
 	case ctx.Err() != nil:
 		return ctx.Err()
 	case state.held:
-		state.released = err == nil
+		state.held = err != nil
 	case errors.Is(err, contract.ErrOperatorNotFound):
 		l.hold(room, state)
 	}
@@ -404,7 +407,7 @@ func (l *Loop) watchPool(ctx context.Context, room contract.Room, state *loopRoo
 
 func (l *Loop) hold(room contract.Room, state *loopRoom) {
 	l.log.Warn("pool not found, room held", slog.String("room", room.Name), slog.String("pool", room.PoolRef))
-	state.held, state.released, state.poolChecked = true, false, l.now()
+	state.held, state.behind, state.poolChecked = true, true, l.now()
 }
 
 // checkPool asks once whether the token of the room's pool opens it; a token that does not is read
@@ -423,39 +426,19 @@ func (l *Loop) checkPool(ctx context.Context, room contract.Room) error {
 	return err
 }
 
-// report writes the status of the rooms whose state changed. A hold is tried until it is written,
-// another state is tried again after the next pass.
-func (l *Loop) report(ctx context.Context) error {
+// report writes the status of the rooms whose state changed; a failed write is tried again after
+// the next pass.
+func (l *Loop) report(ctx context.Context) {
 	for _, name := range slices.Sorted(maps.Keys(l.rooms)) {
 		state := l.rooms[name]
 		reason := state.reason()
 		if state.reported != nil && *state.reported == reason {
 			continue
 		}
-		delay := backoffInitial
-		for {
-			err := l.st.SetRoom(ctx, l.con.Namespace, name, reason, state.message())
-			if err == nil {
-				state.reported = &reason
-				break
-			}
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			room, ok := l.dir.Room(l.con.Namespace, name)
-			if !ok || reason != contract.ReasonPoolNotFound {
-				l.log.Warn("cannot write the status of the room", slog.String("room", name), slog.String("error_kind", errkind.Of(err)))
-				break
-			}
-			err = l.wait(ctx, &delay, "cannot write the hold of a room", err, &room)
-			if errors.Is(err, errRoomGone) {
-				delete(l.rooms, name)
-				break
-			}
-			if err != nil {
-				return err
-			}
+		if err := l.st.SetRoom(ctx, l.con.Namespace, name, reason, state.message()); err != nil {
+			l.log.Warn("cannot write the status of the room", slog.String("room", name), slog.String("error_kind", errkind.Of(err)))
+			continue
 		}
+		state.reported = &reason
 	}
-	return nil
 }

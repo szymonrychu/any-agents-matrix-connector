@@ -26,10 +26,9 @@ const (
 
 // view is one snapshot.
 type view struct {
-	connectors []contract.Connector          // sorted by namespace and name
-	rooms      []contract.Room               // the usable ones, sorted by namespace and name; Held is in held
-	held       map[types.NamespacedName]bool // the stored status says PoolNotFound
-	problems   map[types.UID]verdict         // why an object is refused
+	connectors []contract.Connector  // sorted by namespace and name
+	rooms      []contract.Room       // the usable ones, sorted by namespace and name
+	problems   map[types.UID]verdict // why an object is refused
 
 	connectorNames, roomNames map[types.NamespacedName]bool
 }
@@ -45,7 +44,7 @@ func byName(a, b metav1.Object) int {
 // build makes a snapshot. It fails only when a Secret cannot be asked for.
 func (s *Store) build(ctx context.Context, connectors []v1alpha1.AgentMatrixConnector, rooms []v1alpha1.AgentMatrixRoom) (*view, error) {
 	v := &view{
-		held: map[types.NamespacedName]bool{}, problems: map[types.UID]verdict{},
+		problems:       map[types.UID]verdict{},
 		connectorNames: map[types.NamespacedName]bool{}, roomNames: map[types.NamespacedName]bool{},
 	}
 	slices.SortFunc(connectors, func(a, b v1alpha1.AgentMatrixConnector) int { return byName(&a, &b) })
@@ -92,11 +91,6 @@ func (s *Store) build(ctx context.Context, connectors []v1alpha1.AgentMatrixConn
 	for i := range rooms {
 		r := &rooms[i]
 		v.roomNames[key(r)] = true
-		if a := r.Status.Conditions; slices.ContainsFunc(a, func(c metav1.Condition) bool {
-			return c.Type == v1alpha1.ConditionAccepted && c.Reason == contract.ReasonPoolNotFound
-		}) {
-			v.held[key(r)] = true
-		}
 		ref := types.NamespacedName{Namespace: r.Namespace, Name: string(r.Spec.ConnectorRef)}
 		con, found := specs[ref]
 		notAccepted, isRefused := refused[ref]

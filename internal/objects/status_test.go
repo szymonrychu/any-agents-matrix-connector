@@ -47,15 +47,8 @@ func TestStatus(t *testing.T) {
 	if got := accepted(stored(t, c, "owner")); got != contract.ReasonPoolNotFound {
 		t.Fatalf("Accepted %q", got)
 	}
-	if r, _ := s.Room(c.Namespace, "owner"); !r.Held {
-		t.Error("not held")
-	}
-
 	stop()
 	restarted, _ := open(t, c, 50*time.Millisecond)
-	if r, _ := restarted.Room(c.Namespace, "owner"); !r.Held {
-		t.Error("not held after a restart")
-	}
 	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	restarted.RoomEvent(c.Namespace, "owner", at)
 	restarted.RoomEvent(c.Namespace, "owner", at.Add(-time.Hour))
@@ -63,18 +56,11 @@ func TestStatus(t *testing.T) {
 		got := stored(t, c, "owner").LastEventTime
 		return got != nil && got.Time.Equal(at)
 	})
-	if got := accepted(stored(t, c, "owner")); got != contract.ReasonPoolNotFound {
-		t.Errorf("a round of the new process wrote Accepted %q over the hold", got)
-	}
-
 	if err := restarted.SetRoom(t.Context(), c.Namespace, "owner", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if got := accepted(stored(t, c, "owner")); got != "True" {
 		t.Errorf("Accepted %q", got)
-	}
-	if r, _ := restarted.Room(c.Namespace, "owner"); r.Held {
-		t.Error("still held")
 	}
 
 	if err := restarted.SetConnected(t.Context(), c.Namespace, "bot", contract.ReasonTokenRefused, ""); err != nil {

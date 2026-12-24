@@ -108,9 +108,9 @@ func target(ctx context.Context) (contract.Target, error) {
 	return t, nil
 }
 
-// roomEvent reads the event that an agent names. Every such id goes through it, so that nothing
+// RoomEvent reads the event that an agent names. Every such id goes through it, so that nothing
 // is done with an event of another room.
-func roomEvent(ctx context.Context, t contract.Target, eventID string) (json.RawMessage, error) {
+func RoomEvent(ctx context.Context, t contract.Target, eventID string) (json.RawMessage, error) {
 	unknown := refusal("unknown_event", "no event of this room has that id")
 	if !strings.HasPrefix(eventID, "$") {
 		return nil, unknown

@@ -47,7 +47,7 @@ func (c *chat) attachment(ctx context.Context, _ *mcp.CallToolRequest, in attach
 	if err != nil {
 		return nil, nil, err
 	}
-	raw, err := roomEvent(ctx, t, in.EventID)
+	raw, err := RoomEvent(ctx, t, in.EventID)
 	if err != nil {
 		return nil, nil, err
 	}

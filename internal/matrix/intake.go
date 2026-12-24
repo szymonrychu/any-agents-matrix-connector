@@ -78,7 +78,7 @@ func (l *Loop) intake(room contract.Room, raw json.RawMessage, cutoff time.Time)
 	case room.MentionOnly && !policy.MentionsSelf(m, own):
 		l.count(resultIgnored)
 	default:
-		if body, _, ok := BundledEdit(m.Raw); ok && (m.Media == nil || body != m.Media.Name) {
+		if body, ok := BundledEdit(m.Raw); ok && (m.Media == nil || body != m.Media.Name) {
 			m.Body = body
 		}
 		return m, true
@@ -176,6 +176,7 @@ loop:
 		switch {
 		case err == nil:
 			last = m.EventID
+			l.posted[room.RoomID] = last
 			l.count(resultPosted)
 			l.st.RoomEvent(room.Namespace, room.Name, m.At)
 		case errors.Is(err, errPrompt), errors.As(err, &refused):
@@ -194,10 +195,6 @@ loop:
 		default:
 			return err
 		}
-	}
-	// A room that was caught up to the end is no longer held.
-	if state.released {
-		state.held, state.released = false, false
 	}
 	if last == "" {
 		return nil

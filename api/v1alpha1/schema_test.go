@@ -94,3 +94,18 @@ func TestRoomNameLimit(t *testing.T) {
 		}
 	}
 }
+
+// A living session is keyed by the object's name: the object must not move to another room.
+func TestRoomIDCannotChange(t *testing.T) {
+	c := crdtest.New(t)
+	room := object(t, roomExample, c.Namespace)
+	if err := c.Client.Create(t.Context(), room); err != nil {
+		t.Fatal(err)
+	}
+	if err := unstructured.SetNestedField(room.Object, "!other:example.org", "spec", "roomID"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Client.Update(t.Context(), room); !apierrors.IsInvalid(err) {
+		t.Errorf("want an Invalid error, got %v", err)
+	}
+}

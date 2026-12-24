@@ -4,10 +4,10 @@ import (
 	"log/slog"
 
 	"github.com/spf13/cobra"
+	"k8s.io/client-go/rest"
 
 	"github.com/szymonrychu/any-agents-matrix-connector/internal/app"
 	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
-	"github.com/szymonrychu/any-agents-matrix-connector/internal/objects"
 )
 
 func newServeCmd() *cobra.Command {
@@ -22,7 +22,7 @@ func newServeCmd() *cobra.Command {
 				return err
 			}
 			logLevel.Set(cfg.LogLevel)
-			kube, err := objects.InClusterConfig()
+			kube, err := rest.InClusterConfig()
 			if err != nil {
 				slog.Warn("no cluster configuration, the service stays not ready", slog.String("error", err.Error()))
 			}

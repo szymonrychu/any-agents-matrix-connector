@@ -92,6 +92,6 @@ func (c *Client) call(ctx context.Context, token, method, path string, body []by
 		_ = json.NewDecoder(answer).Decode(&refusal)
 		return &contract.OperatorRefused{Status: status, Code: refusal.Error}
 	default:
-		return &contract.Unavailable{RetryAfter: retryafter.Parse(res.Header.Get("Retry-After"), 0), RateLimited: status == http.StatusTooManyRequests}
+		return &contract.Unavailable{RetryAfter: retryafter.Parse(res.Header.Get("Retry-After"), 0)}
 	}
 }

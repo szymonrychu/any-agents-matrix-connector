@@ -109,8 +109,8 @@ func (f *Files) sendFile(ctx context.Context, _ *mcp.CallToolRequest, in sendFil
 		return nil, nil, &contract.ToolError{Code: "invalid_request", Message: fmt.Sprintf("text: at most %d characters", maxText)}
 	}
 	if in.ReplyTo != "" {
-		if _, err := t.Matrix.Event(ctx, t.Room.RoomID, in.ReplyTo); err != nil {
-			return nil, nil, refusal(err)
+		if _, err := tools.RoomEvent(ctx, t, in.ReplyTo); err != nil {
+			return nil, nil, err
 		}
 	}
 	limit, err := t.Matrix.UploadLimit(ctx)
@@ -133,8 +133,6 @@ func (f *Files) sendFile(ctx context.Context, _ *mcp.CallToolRequest, in sendFil
 func refusal(err error) error {
 	var away *contract.Unavailable
 	switch {
-	case errors.Is(err, contract.ErrMatrixNotFound):
-		return &contract.ToolError{Code: "unknown_event", Message: "replyTo: no such event in this room"}
 	case errors.As(err, &away):
 		return &contract.ToolError{Code: "unavailable", Message: "Matrix cannot be reached, try again later"}
 	}

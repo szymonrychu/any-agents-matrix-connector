@@ -87,3 +87,12 @@ func TestReact(t *testing.T) {
 		t.Fatalf("%v", relates)
 	}
 }
+
+func TestSendThatMatrixRefuses(t *testing.T) {
+	w := newWorld(t)
+	w.hs.FailNext("/send/", 403, 0)
+	out := refused(t, w.as("a"), "matrix_send", map[string]any{"text": "x"}, "partly_sent")
+	if msg, _ := out["message"].(string); strings.Contains(msg, "call again") {
+		t.Errorf("message = %q", msg)
+	}
+}

@@ -20,6 +20,7 @@ type AgentMatrixRoomSpec struct {
 	PoolRef ObjectName `json:"poolRef"`
 	// +kubebuilder:validation:MaxLength=255
 	// +kubebuilder:validation:Pattern=`^!.+$`
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="roomID cannot change"
 	RoomID string `json:"roomID"`
 	// +kubebuilder:default=All
 	Trigger MatrixTrigger `json:"trigger,omitempty"`

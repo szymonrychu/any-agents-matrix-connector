@@ -88,7 +88,7 @@ func (c *chat) postText(ctx context.Context, in sendIn) (sendOut, error) {
 		return sendOut{}, refusal("invalid_text", "text: 1 to 16000 characters, not only white space")
 	}
 	if in.ReplyTo != "" {
-		if _, err := roomEvent(ctx, t, in.ReplyTo); err != nil {
+		if _, err := RoomEvent(ctx, t, in.ReplyTo); err != nil {
 			return sendOut{}, err
 		}
 	}
@@ -131,9 +131,14 @@ func (c *chat) postText(ctx context.Context, in sendIn) (sendOut, error) {
 			keep()
 			slog.Warn("send failed", slog.String("namespace", t.Namespace), slog.String("room", t.Room.Name),
 				slog.Int("sent", i), slog.Int("parts", len(parts)), slog.String("error_kind", failure(err)))
+			message := "not every part was posted; call again at once with the same arguments, no part will show twice"
+			var away *contract.Unavailable
+			if !errors.As(err, &away) {
+				message = "not every part was posted: Matrix refuses it, so the same call will not succeed"
+			}
 			return sendOut{}, &contract.ToolError{
 				Code:    "partly_sent",
-				Message: "not every part was posted; call again at once with the same arguments, no part will show twice",
+				Message: message,
 				Details: map[string]any{"sent": i, "parts": len(parts)},
 			}
 		}

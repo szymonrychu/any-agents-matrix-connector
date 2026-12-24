@@ -72,7 +72,7 @@ func readHistory(ctx context.Context, in historyIn) (historyOut, error) {
 	}
 	from := ""
 	if in.Before != "" {
-		if _, err := roomEvent(ctx, t, in.Before); err != nil {
+		if _, err := RoomEvent(ctx, t, in.Before); err != nil {
 			return historyOut{}, err
 		}
 		if from, err = t.Matrix.EventToken(ctx, t.Room.RoomID, in.Before); err != nil {
@@ -129,7 +129,7 @@ func entry(t contract.Target, info contract.RoomInfo, raw json.RawMessage) (hist
 	}
 	out.Name = info.Members[m.Sender]
 	out.Text = m.Body
-	if edited, _, ok := matrix.BundledEdit(raw); ok {
+	if edited, ok := matrix.BundledEdit(raw); ok {
 		out.Text = edited
 	}
 	if utf8.RuneCountInString(out.Text) > historyTextChars {

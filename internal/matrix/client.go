@@ -25,7 +25,6 @@ const (
 	maxRetryWait   = 10 * time.Second
 	redactedToken  = "<redacted>"
 	userAgent      = "any-agents-matrix-connector"
-	messageEvents  = "m.room.message"
 	contextNoLimit = "0"
 	uploadTimeout  = 5 * time.Minute // the library's own 180 s would cut a slow upload
 	positionPrefix = "io.any-agents.matrix-connector."
@@ -44,6 +43,9 @@ type Error struct {
 	ErrCode string
 	Message string
 }
+
+// Is makes every Error a contract.ErrMatrixRefused.
+func (e *Error) Is(target error) bool { return target == contract.ErrMatrixRefused }
 
 func (e *Error) Error() string {
 	return fmt.Sprintf("matrix: HTTP %d %s: %s", e.Status, e.ErrCode, e.Message)
@@ -86,7 +88,7 @@ func (c *Client) CheckUser(ctx context.Context) error {
 		return c.mapError(ctx, err)
 	}
 	if string(who.UserID) != c.con.UserID {
-		return fmt.Errorf("matrix: the token belongs to user %q, the connector names %q", who.UserID, c.con.UserID)
+		return fmt.Errorf("%w: it belongs to user %q, the connector names %q", contract.ErrMatrixAuth, who.UserID, c.con.UserID)
 	}
 	return nil
 }
@@ -116,7 +118,7 @@ func (c *Client) mapError(ctx context.Context, err error) error {
 	case status == http.StatusNotFound:
 		return fmt.Errorf("%w (%s)", contract.ErrMatrixNotFound, code)
 	case status == http.StatusTooManyRequests || status >= 500:
-		return &contract.Unavailable{RetryAfter: retryafter.Parse(he.Response.Header.Get("Retry-After"), 0), RateLimited: status == http.StatusTooManyRequests}
+		return &contract.Unavailable{RetryAfter: retryafter.Parse(he.Response.Header.Get("Retry-After"), 0)}
 	case status == http.StatusRequestEntityTooLarge:
 		return contract.ErrTooLarge
 	}
@@ -215,13 +217,13 @@ func (c *Client) Messages(ctx context.Context, roomID, from string, limit int, t
 		query["filter"] = string(filter)
 	}
 	var out struct {
-		Start, End string
-		Chunk      []json.RawMessage
+		End   string
+		Chunk []json.RawMessage
 	}
 	if err := c.request(ctx, http.MethodGet, []any{"v3", "rooms", roomID, "messages"}, query, nil, &out, 0); err != nil {
 		return contract.Page{}, err
 	}
-	return contract.Page{Events: out.Chunk, Start: out.Start, End: out.End}, nil
+	return contract.Page{Events: out.Chunk, End: out.End}, nil
 }
 
 // Event reads one event of the room; an event of another room is not found.
@@ -260,22 +262,23 @@ func (c *Client) positionType() string {
 }
 
 type savedPosition struct {
-	NextBatch string `json:"next_batch"`
+	NextBatch string            `json:"next_batch"`
+	Posted    map[string]string `json:"posted,omitempty"` // room id to its last posted event
 }
 
-// Position is the saved sync position, empty without one.
-func (c *Client) Position(ctx context.Context) (string, error) {
+// Position is the saved sync position, empty without one, and the last posted event of each room.
+func (c *Client) Position(ctx context.Context) (string, map[string]string, error) {
 	var p savedPosition
 	err := c.mapError(ctx, c.mx.GetAccountData(ctx, c.positionType(), &p))
 	if errors.Is(err, contract.ErrMatrixNotFound) {
-		return "", nil
+		return "", nil, nil
 	}
-	return p.NextBatch, err
+	return p.NextBatch, p.Posted, err
 }
 
-// SavePosition keeps the sync position in the bot's account data.
-func (c *Client) SavePosition(ctx context.Context, next string) error {
-	return c.mapError(ctx, c.mx.SetAccountData(ctx, c.positionType(), savedPosition{next}))
+// SavePosition keeps the sync position and the posted events in the bot's account data.
+func (c *Client) SavePosition(ctx context.Context, next string, posted map[string]string) error {
+	return c.mapError(ctx, c.mx.SetAccountData(ctx, c.positionType(), savedPosition{next, posted}))
 }
 
 // Receipt is the event the bot read last in the room, empty without one. Matrix has no call for it:
@@ -329,20 +332,17 @@ type joinedRoom struct {
 	State     eventList `json:"state"`
 	Ephemeral eventList `json:"ephemeral"`
 	Timeline  struct {
-		Events    []json.RawMessage `json:"events"`
-		Limited   bool              `json:"limited"`
-		PrevBatch string            `json:"prev_batch"`
+		Events  []json.RawMessage `json:"events"`
+		Limited bool              `json:"limited"`
 	} `json:"timeline"`
 }
 
 type syncResponse struct {
 	NextBatch string `json:"next_batch"`
 	Rooms     struct {
-		Join   map[string]*joinedRoom `json:"join"`
-		Invite map[string]struct {
-			InviteState eventList `json:"invite_state"`
-		} `json:"invite"`
-		Leave map[string]json.RawMessage `json:"leave"`
+		Join   map[string]*joinedRoom     `json:"join"`
+		Invite map[string]struct{}        `json:"invite"`
+		Leave  map[string]json.RawMessage `json:"leave"`
 	} `json:"rooms"`
 }
 

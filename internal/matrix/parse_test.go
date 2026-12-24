@@ -130,11 +130,11 @@ func TestBundledEdit(t *testing.T) {
 			"content": map[string]any{"m.new_content": map[string]any{"body": "fixed"}}}}}
 		return ev(t, raw)
 	}
-	body, at, ok := BundledEdit(bundled(alice))
-	if !ok || body != "fixed" || !at.Equal(time.UnixMilli(1700000005000)) {
-		t.Errorf("same sender: %q %v %v", body, at, ok)
+	body, ok := BundledEdit(bundled(alice))
+	if !ok || body != "fixed" {
+		t.Errorf("same sender: %q %v", body, ok)
 	}
-	if _, _, ok := BundledEdit(bundled("@mallory:example.com")); ok {
+	if _, ok := BundledEdit(bundled("@mallory:example.com")); ok {
 		t.Error("another sender's bundled edit was taken")
 	}
 }

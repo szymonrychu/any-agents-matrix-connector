@@ -13,6 +13,7 @@ import (
 // or values.
 func Of(err error) string {
 	var nerr net.Error
+	var unavailable *contract.Unavailable
 	switch {
 	case errors.Is(err, context.Canceled):
 		return "cancelled"
@@ -24,8 +25,12 @@ func Of(err error) string {
 		return "matrix_forbidden"
 	case errors.Is(err, contract.ErrMatrixNotFound):
 		return "matrix_not_found"
+	case errors.Is(err, contract.ErrMatrixRefused):
+		return "matrix_refused"
 	case errors.As(err, &nerr):
 		return "network"
+	case errors.As(err, &unavailable):
+		return "unavailable"
 	}
 	return "other"
 }

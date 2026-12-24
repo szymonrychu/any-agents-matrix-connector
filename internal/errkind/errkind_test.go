@@ -23,6 +23,8 @@ func TestOf(t *testing.T) {
 		{"token", fmt.Errorf("%s: %w", secret, contract.ErrMatrixAuth), "matrix_auth"},
 		{"forbidden", contract.ErrForbidden, "matrix_forbidden"},
 		{"not found", contract.ErrMatrixNotFound, "matrix_not_found"},
+		{"unavailable", &contract.Unavailable{}, "unavailable"},
+		{"refused", fmt.Errorf("%s: %w", secret, contract.ErrMatrixRefused), "matrix_refused"},
 		{"other", errors.New(secret), "other"},
 	}
 	for _, tc := range cases {

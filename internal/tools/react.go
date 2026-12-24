@@ -50,7 +50,7 @@ func (c *chat) postReaction(ctx context.Context, in reactIn) (reactOut, error) {
 	if !validKey(in.Key) {
 		return reactOut{}, refusal("invalid_key", "key: 1 to 16 code points, no ASCII, white space or control characters")
 	}
-	if _, err := roomEvent(ctx, t, in.EventID); err != nil {
+	if _, err := RoomEvent(ctx, t, in.EventID); err != nil {
 		return reactOut{}, err
 	}
 	state := c.rooms.of(t.Room.RoomID)

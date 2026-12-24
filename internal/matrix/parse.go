@@ -41,7 +41,6 @@ type rawEvent struct {
 	TS       float64         `json:"origin_server_ts"`
 	Content  map[string]any  `json:"content"`
 	Unsigned map[string]any  `json:"unsigned"`
-	Redacts  string          `json:"redacts"`
 	Raw      json.RawMessage `json:"-"`
 }
 
@@ -228,19 +227,19 @@ func newBody(content map[string]any) (string, bool) {
 
 // BundledEdit returns the latest edit the server put into the event (unsigned m.relations
 // m.replace), when the original sender made it.
-func BundledEdit(raw json.RawMessage) (body string, at time.Time, ok bool) {
+func BundledEdit(raw json.RawMessage) (body string, ok bool) {
 	e, found := decodeEvent(raw)
 	if !found {
-		return "", time.Time{}, false
+		return "", false
 	}
 	r := sub(sub(e.Unsigned, "m.relations"), "m.replace")
 	if r == nil || str2(r, "sender") != e.Sender {
-		return "", time.Time{}, false
+		return "", false
 	}
 	body, ok = newBody(sub(r, "content"))
 	ts := integer(r["origin_server_ts"])
 	if !ok || ts <= 0 || ts > maxEventMS {
-		return "", time.Time{}, false
+		return "", false
 	}
-	return body, time.UnixMilli(ts).UTC(), true
+	return body, true
 }

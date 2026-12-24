@@ -31,7 +31,6 @@ type Room struct {
 	AllowedSenders              []string
 	StartPrompt, FollowupPrompt string // the room's, else the connector's, else the default
 	Created                     time.Time
-	Held                        bool // its status says PoolNotFound
 }
 
 // Key names the room's session in the operator.
@@ -105,8 +104,8 @@ type RoomInfo struct {
 // Page is one page of a room's timeline, in the order the server gives it. End is the token for
 // the next page in the same direction, empty when there are no more events.
 type Page struct {
-	Events     []json.RawMessage
-	Start, End string
+	Events []json.RawMessage
+	End    string
 }
 
 // Message is a parsed m.room.message or m.sticker.
