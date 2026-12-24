@@ -6,6 +6,14 @@
 
 - Renamed to `any-agents-matrix-connector`: module, binary, image, charts and archives. No compatibility with the old names, settings or objects.
 - Releases are built for linux only.
+- The chart renders Roles for the listed namespaces, a Service with the ports 8080 (tools), 8081 (file uploads) and 9090 (metrics), and with `networkPolicy.enabled` a plain `NetworkPolicy` for ingress.
+
+### Added
+
+- The CRDs `AgentMatrixConnector` and `AgentMatrixRoom`: rooms feed a `SessionPool` of any-agents-session-operator.
+- MCP tools `matrix_send`, `matrix_send_file`, `matrix_react`, `matrix_attachment` and `matrix_history`, for the room of the calling session.
+- File uploads with curl to a one-time address.
+- Metrics `amc_*`.
 
 ### Removed
 

@@ -1,0 +1,64 @@
+# One bot account, one bridged chat, and what an Agent needs for the tools. Change the namespace,
+# the ids and the names. The connector runs as release any-agents-matrix-connector in the namespace
+# matrix.
+#
+# Two Secrets must be in the namespace of these objects:
+#   matrix-bot    key token: the access token of the bot
+#   matrix-tools  key token: the same text as tools.auth.token of the chart
+# The chart value secrets names what the connector may read: [matrix-bot, chat-token]
+# (chat-token is made by the operator for the SessionPool chat).
+#
+# Create the connector first, then the rooms.
+apiVersion: any-agents.io/v1alpha1
+kind: AgentMatrixConnector
+metadata:
+  name: messenger
+  namespace: sessions
+spec:
+  homeserverURL: https://matrix.example.com
+  userID: "@bot:example.com"
+  accessTokenSecretRef: {name: matrix-bot, key: token}
+  bridge: # only for bridged chats
+    botIDs: ["@facebookbot:example.com"] # the bridge itself
+    selfIDs: ["@facebook_1000:example.com"] # the bot as the bridge shows it
+---
+apiVersion: any-agents.io/v1alpha1
+kind: AgentMatrixRoom
+metadata:
+  name: owner
+  namespace: sessions
+spec:
+  connectorRef: messenger
+  roomID: "!abc:example.com"
+  poolRef: chat # a SessionPool of this namespace
+  trigger: All # Mention: only when the bot is named
+  allowedSenders: ["@facebook_2000:example.com"] # without it: everyone in the room
+---
+# The next two objects belong with the Agents, not with the connector, so the chart does not make
+# them. The Agent names them in mcpServerRefs and egressRefs.
+apiVersion: any-agents.io/v1alpha1
+kind: AgentMcpServer
+metadata:
+  name: matrix
+  namespace: sessions
+spec:
+  url: http://any-agents-matrix-connector.matrix.svc.cluster.local:8080/mcp
+  auth:
+    token:
+      secretRef: {name: matrix-tools, key: token}
+  # The gateway tells the connector which session calls. Without it no tool works.
+  sessionHeaders: true
+---
+# For file uploads with curl. No secret: the address holds the login.
+apiVersion: any-agents.io/v1alpha1
+kind: AgentHttpEgress
+metadata:
+  name: matrix-files
+  namespace: sessions
+spec:
+  rules:
+    - host: any-agents-matrix-connector.matrix.svc.cluster.local
+      port: 8081
+      scheme: http
+      methods: [PUT]
+      paths: ["/files/*"]
