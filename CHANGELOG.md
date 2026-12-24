@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- Renamed to `any-agents-matrix-connector`: module, binary, image, charts and archives. No compatibility with the old names, settings or objects.
+- Releases are built for linux only.
+
+### Removed
+
+- kagent, the admin page, the JSON API, the database and everything that needed them.
+
 ## v0.3.0
 
 ### Removed

@@ -11,8 +11,8 @@ bad() { echo "hygiene: $*" >&2; fail=1; }
 # Hosts in tracked text files. github.com and the registries are limited to the
 # owner paths this project uses; Go module paths in .go, go.mod and go.sum are
 # covered by `go list -m all` below and the licenses job.
-public='www.apache.org|json-schema.org|matrix.to|kagent\.dev|pkg\.go\.dev|git\.k8s\.io|kubernetes\.default\.svc\.cluster\.local'
-allowed_paths='github\.com/(szymonrychu/(any-agents-matrix-connector|any-sdd|any-rag)|gitleaks/gitleaks|google/go-licenses|kagent-dev/kagent$)|github\.com/segmentio/asm$|ghcr\.io/szymonrychu/(any-agents-matrix-connector|any-sdd|any-rag|charts)|docker\.io/example/|gcr\.io/distroless/'
+public='www.apache.org|json-schema.org|matrix.to|pkg\.go\.dev|git\.k8s\.io|([A-Za-z0-9-]+\.)+matrix\.svc\.cluster\.local'
+allowed_paths='github\.com/(szymonrychu/(any-agents-matrix-connector|any-agents-session-operator|any-sdd|any-rag)|gitleaks/gitleaks|google/go-licenses)|github\.com/segmentio/asm$|ghcr\.io/szymonrychu/(any-agents-matrix-connector|any-agents-session-operator|any-sdd|any-rag|charts)|docker\.io/example/|gcr\.io/distroless/'
 scan() { git ls-files -z -- . ':!*_test.go' "$@" | xargs -0 grep -IhoE "$pat" | sort -u; }
 host_of() { sed -E 's#^https?://##; s#[/?\#].*##; s#.*@##; s#[^A-Za-z0-9.-].*##'; }
 pat='https?://[^][[:space:]"'"'"'<>()`]+'
@@ -50,7 +50,7 @@ others=$(go list -m all | awk '{print $1}' | grep -E '^github\.com/szymonrychu/'
 for f in LICENSE AGENTS.md MEMORY.md ROADMAP.md CHANGELOG.md mise.toml; do
   [ -s "$f" ] || bad "$f missing"
 done
-for t in install test test:race test:critical lint fmt licenses check:chart check:hygiene smoke:image release:snapshot; do
+for t in install test test:race lint fmt licenses check:chart check:hygiene smoke:image release:snapshot; do
   grep -qE "^\[tasks\.\"?$t\"?\]" mise.toml || bad "mise task $t missing"
 done
 

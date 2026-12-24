@@ -17,7 +17,6 @@ concurrency:
 
 env:
   CGO_ENABLED: "0"
-  MISE_DISABLE_TOOLS: postgres
 
 jobs:
   release:

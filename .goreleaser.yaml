@@ -16,7 +16,7 @@ builds:
     binary: any-agents-matrix-connector
     env:
       - CGO_ENABLED=0
-    goos: [linux, darwin, windows]
+    goos: [linux]
     goarch: [amd64, arm64]
     flags: [-trimpath]
     tags: [nodynamic]

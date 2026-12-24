@@ -12,8 +12,6 @@ permissions:
 
 env:
   CGO_ENABLED: "0"
-  # Only the test job needs the Postgres tool.
-  MISE_DISABLE_TOOLS: postgres
 
 jobs:
   lint:
@@ -27,21 +25,14 @@ jobs:
       - run: mise run check:generate
 
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    env:
-      MISE_DISABLE_TOOLS: ""
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: jdx/mise-action@7e2b3c3d1450331892809a84e22e30e3f52c1e92 # v5.5.0
         with:
           version: 2026.12.8
-      - run: mise run test
-      - name: Race detector against Postgres
-        run: mise run test:race
+      - run: mise run test:race
 
   licenses:
     runs-on: ubuntu-latest
@@ -69,7 +60,7 @@ jobs:
       - name: Zips, checksums and notices
         run: |
           cd dist
-          for p in linux_amd64 linux_arm64 darwin_amd64 darwin_arm64 windows_amd64 windows_arm64; do
+          for p in linux_amd64 linux_arm64; do
             z=$(ls any-agents-matrix-connector_*_"$p".zip)
             test -s "$z.sbom.json" || { echo "$z.sbom.json missing or empty" >&2; exit 1; }
           done

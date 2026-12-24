@@ -2,7 +2,6 @@ version: "2"
 run:
   build-tags:
     - nodynamic
-    - crashtest
 linters:
   default: standard
   enable:
