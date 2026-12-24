@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "amc.fullname" . }}
+  labels:
+    {{- include "amc.labels" . | nindent 4 }}
+spec:
+  selector:
+    {{- include "amc.selector" . | nindent 4 }}
+  ports:
+    - {name: tools, port: {{ int .Values.tools.port }}, targetPort: tools}
+    - {name: files, port: {{ int .Values.files.port }}, targetPort: files}
+    - {name: metrics, port: 9090, targetPort: metrics}
