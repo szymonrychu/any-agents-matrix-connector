@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.2 - 2026-12-25
+
+No CRD change.
+
+### Fixed
+
+- An invisible character no longer gets a file reference, a subagent or a slash command past the filter. Claude Code drops such characters (control, format, default ignorable and variation selectors) before it reads the prompt, and turns U+0085 into a new line. The text itself reaches the agent unchanged apart from the added `\`.
+
 ## v0.5.1 - 2026-12-25
 
 Upgrade the CRD chart too: the description of `enableAtCommands` changed.
