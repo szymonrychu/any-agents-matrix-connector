@@ -150,6 +150,17 @@ func TestNeutralize(t *testing.T) {
 		{none, `@agent-tester, @agent-general-purpose. @"tester (agent)"`, `\@agent-tester, \@agent-general-purpose. \@"tester (agent)"`},
 		{none, `@agent @agent smith @agentka @agent- @Agent-tester @"agent-x" @"tester (Agent)"`, `@agent @agent smith @agentka @agent- @Agent-tester @"agent-x" @"tester (Agent)"`},
 		{at, "@agent-tester", "@agent-tester"},
+		// The paste drops invisible characters: they hide neither an "@" nor a "/".
+		{none, "a \u200b@/etc/passwd", "a \u200b\\@/etc/passwd"},
+		{none, "a \ufe0f@/etc/passwd", "a \ufe0f\\@/etc/passwd"},
+		{none, "a \u3164\u034f@/etc/passwd", "a \u3164\u034f\\@/etc/passwd"},
+		{none, "a\u0085@/etc/passwd", "a\u0085\\@/etc/passwd"},
+		{none, "@\u200b/etc/passwd @\u200b\"my file.txt\" @\u3164agent-tester", "\\@\u200b/etc/passwd \\@\u200b\"my file.txt\" \\@\u3164agent-tester"},
+		{none, "\U0001F468\u200d\U0001F469 \u2764\ufe0f za\u017c\u00f3\u0142\u0107 @alice a\u200b@example.org", "\U0001F468\u200d\U0001F469 \u2764\ufe0f za\u017c\u00f3\u0142\u0107 @alice a\u200b@example.org"},
+		{none, " \u3164/compact x", slash + " \u3164compact x"},
+		{none, "/compact\u0085/etc", slash + "compact\u0085/etc"},
+		{none, "@\ufeffsecret.txt", "\\@\ufeffsecret.txt"},
+		{none, "/\ufeffzzz", slash + "\ufeffzzz"},
 		{slashes, "/compact x", "/compact x"},
 		{at, "@/etc/hosts", "@/etc/hosts"},
 	} {
