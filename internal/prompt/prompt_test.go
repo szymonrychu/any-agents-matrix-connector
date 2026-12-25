@@ -142,7 +142,11 @@ func TestNeutralize(t *testing.T) {
 		{none, "see @../x", `see \@../x`},
 		{none, "@~/k, @.env and @notes.md.", `\@~/k, \@.env and \@notes.md.`},
 		{none, "ok\u3002@a/b \x1b@c/d", "ok\u3002\\@a/b \x1b\\@c/d"},
-		{none, `@"my file.txt" @db:users`, `\@"my file.txt" \@db:users`},
+		{none, `@"my file.txt" @db:file://x`, `\@"my file.txt" \@db:file://x`},
+		{none, "@application.properties @x.dockerignore @SECRET.TXT", `\@application.properties \@x.dockerignore \@SECRET.TXT`},
+		{none, "@jan.kowalski hej, @anna.nowak: ok, kto? @ola.k @anna.h", "@jan.kowalski hej, @anna.nowak: ok, kto? @ola.k @anna.h"},
+		{none, "@example.com @10:30 spotkanie @bob:jutro @db:users", "@example.com @10:30 spotkanie @bob:jutro @db:users"},
+		{none, "@\x01.. @secret\x01.txt", "\\@\x01.. \\@secret\x01.txt"},
 		{slashes, "/compact x", "/compact x"},
 		{at, "@/etc/hosts", "@/etc/hosts"},
 	} {

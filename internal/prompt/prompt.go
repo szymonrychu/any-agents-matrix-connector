@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
+	"path"
 	"strings"
 	"text/template"
 	"unicode"
@@ -197,11 +197,18 @@ func guard(prompt, own string, allowed contract.Allowed) string {
 	return noSlash + prompt[:at] + prompt[at+1:]
 }
 
-var (
-	extension = regexp.MustCompile(`\.[0-9]*[A-Za-z][A-Za-z0-9]{0,7}$`)
-	resource  = regexp.MustCompile(`^[A-Za-z0-9_-]+:.`)
-	matrixID  = regexp.MustCompile(`^[a-z0-9._=+-]+:([A-Za-z0-9-]+\.)+[A-Za-z]{2,}(:[0-9]+)?$`)
-)
+// fileEndings are the endings that make a word after "@" a file. Endings that are also common in
+// addresses and names (com, pl, app, a single letter) are not among them.
+var fileEndings = func() map[string]bool {
+	out := map[string]bool{}
+	for _, e := range strings.Fields("txt md markdown log csv tsv json jsonl yaml yml toml xml ini cfg conf env properties lock " +
+		"go mod sum py js mjs cjs ts tsx jsx java kt cpp hpp cs rb rs php swift sh bash zsh sql html htm css scss vue " +
+		"pdf doc docx xls xlsx ppt pptx odt ods png jpg jpeg gif webp svg heic bmp mp3 mp4 mov wav zip tar gz tgz 7z " +
+		"pem key crt pub p12 kubeconfig tf tfvars tfstate db sqlite dockerfile dockerignore gitignore") {
+		out["."+e] = true
+	}
+	return out
+}()
 
 // References puts "\" before every "@" that would make Claude Code attach a path, unless the room
 // allows it. Claude Code (2.1.346) takes an "@" only at the start, after white space or after one
@@ -225,7 +232,8 @@ func References(s string, allowed contract.Allowed) string {
 	return b.String()
 }
 
-// isPath tells whether what follows an "@" reads as a path or an MCP resource, not as a name.
+// isPath tells whether what follows an "@" reads as a path, not as a name. A resource address with
+// "://" holds a "/".
 func isPath(rest string) bool {
 	token, quoted := "", false
 	if after, ok := strings.CutPrefix(rest, `"`); ok {
@@ -237,6 +245,13 @@ func isPath(rest string) bool {
 			token = token[:end]
 		}
 	}
+	// The paste drops control characters, so they hide nothing.
+	token = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cc, r) {
+			return -1
+		}
+		return r
+	}, token)
 	if strings.HasPrefix(token, ".") || strings.HasPrefix(token, "~") {
 		return true
 	}
@@ -246,10 +261,7 @@ func isPath(rest string) bool {
 		})
 		token, _, _ = strings.Cut(token, "#")
 	}
-	if matrixID.MatchString(token) {
-		return false
-	}
-	return strings.Contains(token, "/") || extension.MatchString(token) || resource.MatchString(token)
+	return strings.Contains(token, "/") || fileEndings[strings.ToLower(path.Ext(token))]
 }
 
 func compile(name, text, fallback string) (*template.Template, error) {
