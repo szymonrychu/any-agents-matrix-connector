@@ -81,6 +81,11 @@ func TestForAgent(t *testing.T) {
 		"account name beside a list":  {contract.Message{Body: "Alice Example Bot"}, []string{"robot"}, false, false},
 		"caption":                     {contract.Message{Body: "robot look", Media: &contract.Media{}}, []string{"robot"}, false, true},
 		"file without a caption":      {contract.Message{MentionIDs: mentioned, Media: &contract.Media{}}, nil, false, false},
+		// A client copies the mentions of the quoted message into a reply; only a link is picked.
+		"reply to another, mentions copied":     {contract.Message{Body: "thanks", ReplyTo: "$q", MentionIDs: mentioned}, nil, false, false},
+		"the same beside a list the name holds": {contract.Message{Body: "thanks", ReplyTo: "$q", MentionIDs: mentioned}, []string{"bot"}, false, false},
+		"reply to another with a picked name": {contract.Message{Body: "thanks", ReplyTo: "$q",
+			FormattedBody: `<a href="https://matrix.to/#/` + selfIDs[0] + `">x</a>`}, nil, false, true},
 	} {
 		if got := ForAgent(tt.m, selfIDs, tt.words, names, tt.toOwn); got != tt.want {
 			t.Errorf("%s: %v", name, got)

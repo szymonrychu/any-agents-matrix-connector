@@ -52,6 +52,10 @@ func ForAgent(m contract.Message, selfIDs, words, names []string, toOwn bool) bo
 	if AliasMentioned(m.Body, search) {
 		return true
 	}
+	// In a reply m.mentions can be copied from the quoted message: only a link counts.
+	if m.ReplyTo != "" {
+		m.MentionIDs = nil
+	}
 	// A real mention counts beside a list only when the list means the account it names.
 	return MentionsSelf(m, selfIDs) &&
 		(len(words) == 0 || slices.ContainsFunc(names, func(name string) bool { return AliasMentioned(name, words) }))
