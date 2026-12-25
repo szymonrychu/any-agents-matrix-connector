@@ -26,13 +26,13 @@ const (
 
 	answerLines = "Answer with matrix_send; set replyTo to \"{{ .eventId }}\" to quote. Without that call nobody in the room sees your answer.\n"
 
-	DefaultReply = "{{ .sender.name }} replied in {{ .room.name }} (event {{ .eventId }}) to " +
+	DefaultReply = "New reply in {{ .room.name }} from {{ .sender.name }} (event {{ .eventId }}) to " +
 		"{{ if .quoted.own }}your message{{ else if .quoted.sender.name }}a message of {{ .quoted.sender.name }}{{ else }}a message{{ end }}" +
 		" (event {{ .quoted.eventId }}):\n" +
 		"> {{ if .quoted.withheld }}(withheld){{ else if .quoted.missing }}(cannot be read){{ else }}{{ .quoted.text }}{{ end }}\n" +
 		"{{ .text }}\n" + answerLines
 
-	DefaultFile = "{{ .sender.name }} sent a file in {{ .room.name }} (event {{ .eventId }}): " +
+	DefaultFile = "New file in {{ .room.name }} from {{ .sender.name }} (event {{ .eventId }}): " +
 		"{{ .file.name }} ({{ .file.kind }}, {{ .file.type }})\n" +
 		"{{ if .text }}Caption: {{ .text }}\n{{ end }}" +
 		"{{ if .file.openable }}To open it call matrix_attachment with eventId \"{{ .eventId }}\".{{ else }}You cannot open video or audio.{{ end }}\n" +
@@ -47,7 +47,6 @@ const (
 
 	unknownType = "application/octet-stream"
 	noSlash     = "[slash command not allowed in this room] "
-	noShell     = "[shell command not allowed in this room] "
 )
 
 var (
@@ -99,13 +98,13 @@ func Compile(s Sources) (*Prompts, error) {
 }
 
 // Fill gives both prompts for one message, without what Claude Code would act on and the room
-// does not allow. A "!" is not allowed yet.
+// does not allow.
 func (p *Prompts) Fill(d Data) (start, followup string, err error) {
 	safe := d.safe()
 	if start, followup, err = p.render(safe); err != nil {
 		return "", "", err
 	}
-	// What the templates give without the stranger's words shows which marker is the owner's own.
+	// What the templates give without the stranger's words shows which "/" is the owner's own.
 	ownStart, ownFollowup, err := p.render(safe.harmless())
 	if err != nil {
 		ownStart, ownFollowup = "", ""
@@ -185,26 +184,17 @@ func (d Data) harmless() Data {
 	return d
 }
 
-// guard puts a note in place of the "/" of a command or the "!" that the finished prompt starts
-// with, unless the template itself starts with it.
+// guard puts a note in place of the "/" of a command that the finished prompt starts with, unless
+// the template itself starts with it.
 func guard(prompt, own string, allowed contract.Allowed) string {
+	if allowed.Slash || !policy.IsCommand(prompt) {
+		return prompt
+	}
+	if i := policy.Visible(own); i >= 0 && own[i] == '/' {
+		return prompt
+	}
 	at := policy.Visible(prompt)
-	if at < 0 {
-		return prompt
-	}
-	var note string
-	switch {
-	case prompt[at] == '!':
-		note = noShell
-	case !allowed.Slash && policy.IsCommand(prompt):
-		note = noSlash
-	default:
-		return prompt
-	}
-	if i := policy.Visible(own); i >= 0 && own[i] == prompt[at] {
-		return prompt
-	}
-	return note + prompt[:at] + prompt[at+1:]
+	return noSlash + prompt[:at] + prompt[at+1:]
 }
 
 var (
@@ -217,7 +207,7 @@ var (
 // allows it. Claude Code (2.1.346) takes an "@" only at the start, after white space or after one
 // of four full stops and marks, and drops the punctuation behind the path.
 func References(s string, allowed contract.Allowed) string {
-	if allowed.Files {
+	if allowed.At {
 		return s
 	}
 	var b strings.Builder

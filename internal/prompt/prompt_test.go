@@ -43,7 +43,7 @@ func TestDefaultPrompts(t *testing.T) {
 }
 
 func TestReplyPrompt(t *testing.T) {
-	const head = "Alice Example replied in Family (event $e1) to "
+	const head = "New reply in Family from Alice Example (event $e1) to "
 	tests := map[string]struct {
 		quoted prompt.Quoted
 		want   string
@@ -68,7 +68,7 @@ func TestReplyPrompt(t *testing.T) {
 }
 
 func TestFilePrompt(t *testing.T) {
-	const head = "Alice Example sent a file in Family (event $e1): "
+	const head = "New file in Family from Alice Example (event $e1): "
 	const open = "To open it call matrix_attachment with eventId \"$e1\".\n"
 	tests := map[string]struct {
 		data prompt.Data
@@ -85,7 +85,7 @@ func TestFilePrompt(t *testing.T) {
 		"reply with a file": {
 			prompt.Data{Text: "see", File: &prompt.File{Kind: "file", Name: "a.pdf", Type: "application/pdf"},
 				Quoted: &prompt.Quoted{EventID: "$q", Sender: "Carol", Text: "send it"}},
-			[]string{"replied in Family (event $e1) to a message of Carol (event $q):\n> send it\n" + head, "Caption: see\n"},
+			[]string{"New reply in Family from Alice Example (event $e1) to a message of Carol (event $q):\n> send it\n" + head, "Caption: see\n"},
 		},
 	}
 	for name, tt := range tests {
@@ -118,43 +118,39 @@ func TestOwnTemplate(t *testing.T) {
 	}
 }
 
-// The filter acts only where Claude Code would: a command or "!" at the start of the finished
-// prompt, and an "@" that would attach a path.
+// The filter acts only where Claude Code would: a command at the start of the finished prompt, and
+// an "@" that would attach a path.
 func TestNeutralize(t *testing.T) {
-	const slash, shell = "[slash command not allowed in this room] ", "[shell command not allowed in this room] "
-	for _, text := range []string{"@alice hi", "@robot hello", "a@example.org", "https://example.org/@user/post", "/compact", "!ls", "@alice: ok"} {
+	const slash = "[slash command not allowed in this room] "
+	for _, text := range []string{"@alice hi", "@robot hello", "a@example.org", "https://example.org/@user/post", "/compact", "@alice: ok"} {
 		if start, followup := fill(t, "", "", text); !strings.Contains(start, "\n"+text+"\n") || followup != start {
 			t.Errorf("%q with the default templates: %q", text, followup)
 		}
 	}
-	none, slashes, files := contract.Allowed{}, contract.Allowed{Slash: true}, contract.Allowed{Files: true}
+	none, slashes, at := contract.Allowed{}, contract.Allowed{Slash: true}, contract.Allowed{At: true}
 	for _, tt := range []struct {
 		allowed  contract.Allowed
 		in, want string
 	}{
 		{none, "/etc/hosts", "/etc/hosts"},
 		{none, "/ 5", "/ 5"},
-		{none, "hi /x !y", "hi /x !y"},
+		{none, "hi /x", "hi /x"},
 		{none, "@Makefile @bob:example.com x(@/a `@/b`", "@Makefile @bob:example.com x(@/a `@/b`"},
 		{none, "/compact x", slash + "compact x"},
-		{none, "!ls", shell + "ls"},
-		{none, " \u200b!ls", shell + " \u200bls"},
-		{none, "!!ls", shell + "!ls"},
-		{none, "/!ls", "/!ls"},
+		{none, " \u200b/x", slash + " \u200bx"},
 		{none, "@/etc/hosts", `\@/etc/hosts`},
 		{none, "see @../x", `see \@../x`},
 		{none, "@~/k, @.env and @notes.md.", `\@~/k, \@.env and \@notes.md.`},
 		{none, "ok\u3002@a/b \x1b@c/d", "ok\u3002\\@a/b \x1b\\@c/d"},
 		{none, `@"my file.txt" @db:users`, `\@"my file.txt" \@db:users`},
 		{slashes, "/compact x", "/compact x"},
-		{slashes, "!ls", shell + "ls"},
-		{files, "@/etc/hosts", "@/etc/hosts"},
+		{at, "@/etc/hosts", "@/etc/hosts"},
 	} {
 		if got, _ := fillWith(t, prompt.Sources{Start: "{{ .text }}"}, prompt.Data{Text: tt.in, Allowed: tt.allowed}); got != tt.want {
 			t.Errorf("%q, %+v: %q, want %q", tt.in, tt.allowed, got, tt.want)
 		}
 	}
-	if start, _ := fill(t, "/review {{ .text }}", "", "!x"); start != "/review !x" {
+	if start, _ := fill(t, "/review {{ .text }}", "", "x"); start != "/review x" {
 		t.Errorf("the owner's own command: %q", start)
 	}
 }

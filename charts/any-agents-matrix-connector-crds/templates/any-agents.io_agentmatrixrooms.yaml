@@ -50,15 +50,9 @@ spec:
                 maxLength: 253
                 minLength: 1
                 type: string
-              enableFileReferences:
+              enableAtCommands:
                 default: false
                 type: boolean
-              enableShellCommands:
-                default: false
-                type: boolean
-                x-kubernetes-validations:
-                - message: enableShellCommands needs a newer session operator
-                  rule: '!self'
               enableSlashCommands:
                 default: false
                 type: boolean

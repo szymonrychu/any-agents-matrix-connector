@@ -39,7 +39,7 @@ type Room struct {
 // Allowed is what a room lets a stranger's text do in Claude Code.
 type Allowed struct {
 	Slash bool // a leading "/" is a command
-	Files bool // "@path" attaches the file
+	At    bool // "@path" attaches the file
 }
 
 // Key names the room's session in the operator.

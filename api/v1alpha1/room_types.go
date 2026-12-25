@@ -36,14 +36,9 @@ type AgentMatrixRoomSpec struct {
 	// EnableSlashCommands lets a message that starts with "/" run as a command of Claude Code.
 	// +kubebuilder:default=false
 	EnableSlashCommands bool `json:"enableSlashCommands,omitempty"`
-	// EnableFileReferences lets "@path" in a message attach that file of the session.
+	// EnableAtCommands lets "@path" in a message attach that file of the session.
 	// +kubebuilder:default=false
-	EnableFileReferences bool `json:"enableFileReferences,omitempty"`
-	// EnableShellCommands is planned: today's session operators block "!" anyway, a newer one will
-	// let it through, and then a connector release accepts true. Until then true is refused.
-	// +kubebuilder:default=false
-	// +kubebuilder:validation:XValidation:rule="!self",message="enableShellCommands needs a newer session operator"
-	EnableShellCommands bool `json:"enableShellCommands,omitempty"`
+	EnableAtCommands bool `json:"enableAtCommands,omitempty"`
 	// AllowedSenders are the only users heard; everyone in the room when unset.
 	// +kubebuilder:validation:MinItems=1
 	AllowedSenders []string `json:"allowedSenders,omitempty"`

@@ -149,15 +149,10 @@ func TestEnabledSlashCommandRunsRaw(t *testing.T) {
 	})
 	r.once()
 	r.say("@robot /compact @x/y")
-	r.say("@robot !ls")
 	r.once()
 	got := r.posted("chat")
-	if len(got) != 2 || got[0].FollowupText != `/compact \@x/y` || !strings.Contains(got[0].Text, `@robot /compact \@x/y`) {
-		t.Fatalf("posted %+v", got)
-	}
-	// Only a slash command is typed as it is.
-	if !strings.HasPrefix(got[1].FollowupText, "New message") {
-		t.Errorf("followup = %q", got[1].FollowupText)
+	if len(got) != 1 || got[0].FollowupText != `/compact \@x/y` || !strings.Contains(got[0].Text, `@robot /compact \@x/y`) {
+		t.Errorf("posted %+v", got)
 	}
 }
 
