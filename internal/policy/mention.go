@@ -136,11 +136,17 @@ var commandName = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9:_-]*$`)
 // IsSpace is white space as Claude Code's parser (JavaScript) has it.
 func IsSpace(r rune) bool { return r == '\ufeff' || r != '\u0085' && unicode.IsSpace(r) }
 
-// Visible is the index of the first character that a reader sees, -1 without one: white space,
-// control and format characters are passed over.
+// Invisible tells whether r shows nothing: the paste into Claude Code drops it before the prompt
+// is parsed. Some of these are white space too.
+func Invisible(r rune) bool {
+	return unicode.In(r, unicode.Cc, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+}
+
+// Visible is the index of the first character that a reader sees, -1 without one: white space
+// and invisible characters are passed over.
 func Visible(s string) int {
 	return strings.IndexFunc(s, func(r rune) bool {
-		return !unicode.IsSpace(r) && !unicode.Is(unicode.Cc, r) && !unicode.Is(unicode.Cf, r)
+		return !unicode.IsSpace(r) && !Invisible(r)
 	})
 }
 
@@ -152,11 +158,12 @@ func IsCommand(text string) bool {
 		return false
 	}
 	name := text[at+1:]
-	if end := strings.IndexFunc(name, IsSpace); end >= 0 {
+	// Claude Code turns U+0085 into a new line, which ends the name.
+	if end := strings.IndexFunc(name, func(r rune) bool { return IsSpace(r) || r == '\u0085' }); end >= 0 {
 		name = name[:end]
 	}
 	return commandName.MatchString(strings.Map(func(r rune) rune {
-		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) {
+		if Invisible(r) {
 			return -1
 		}
 		return r
