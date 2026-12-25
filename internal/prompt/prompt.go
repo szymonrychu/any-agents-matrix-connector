@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"regexp"
 	"strings"
 	"text/template"
 	"unicode"
@@ -210,7 +211,7 @@ var fileEndings = func() map[string]bool {
 	return out
 }()
 
-// References puts "\" before every "@" that would make Claude Code attach a path, unless the room
+// References puts "\" before every "@" that would make Claude Code attach a path or start a subagent, unless the room
 // allows it. Claude Code (2.1.346) takes an "@" only at the start, after white space or after one
 // of four full stops and marks, and drops the punctuation behind the path.
 func References(s string, allowed contract.Allowed) string {
@@ -232,7 +233,13 @@ func References(s string, allowed contract.Allowed) string {
 	return b.String()
 }
 
-// isPath tells whether what follows an "@" reads as a path, not as a name. A resource address with
+// agentMention is how Claude Code (2.1.346) starts a subagent, apart from @"name (agent)". Both
+// forms are case sensitive.
+var agentMention = regexp.MustCompile(`^agent-[A-Za-z0-9_:.@-]*[A-Za-z0-9_]`)
+
+const quotedAgent = " (agent)"
+
+// isPath tells whether what follows an "@" acts as a file or a subagent, not as a name. A resource address with
 // "://" holds a "/".
 func isPath(rest string) bool {
 	token, quoted := "", false
@@ -255,7 +262,13 @@ func isPath(rest string) bool {
 	if strings.HasPrefix(token, ".") || strings.HasPrefix(token, "~") {
 		return true
 	}
+	if quoted && len(token) > len(quotedAgent) && strings.HasSuffix(token, quotedAgent) {
+		return true
+	}
 	if !quoted {
+		if agentMention.MatchString(token) {
+			return true
+		}
 		token = strings.TrimRightFunc(token, func(r rune) bool {
 			return r != '/' && r != '_' && (r > unicode.MaxASCII || !unicode.IsLetter(r) && !unicode.IsDigit(r))
 		})

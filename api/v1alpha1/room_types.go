@@ -36,7 +36,8 @@ type AgentMatrixRoomSpec struct {
 	// EnableSlashCommands lets a message that starts with "/" run as a command of Claude Code.
 	// +kubebuilder:default=false
 	EnableSlashCommands bool `json:"enableSlashCommands,omitempty"`
-	// EnableAtCommands lets "@path" in a message attach that file of the session.
+	// EnableAtCommands lets an "@" in a message act on files and subagents: "@path" attaches that
+	// file of the session, "@agent-name" starts that subagent.
 	// +kubebuilder:default=false
 	EnableAtCommands bool `json:"enableAtCommands,omitempty"`
 	// EnableExclCommands types a message that starts with "!" as it is, without a template. It runs

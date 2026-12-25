@@ -74,15 +74,18 @@ func (l *Loop) quoted(ctx context.Context, room contract.Room, state *loopRoom, 
 	case errors.Is(err, contract.ErrMatrixAuth):
 		return nil, err
 	case errors.As(err, &unavailable):
-		if state.unread != m.EventID {
-			state.unread, state.unreadSince = m.EventID, l.now()
+		// The patience is the room's: it does not add up over several replies.
+		now := l.now()
+		if now.Sub(state.unreadLast) >= quotePatience {
+			state.unreadSince = now
 		}
-		if l.now().Sub(state.unreadSince) < quotePatience {
+		state.unread, state.unreadLast = m.EventID, now
+		if now.Sub(state.unreadSince) < quotePatience {
 			return nil, err
 		}
 		l.log.Warn("quoted message given up", slog.String("room", room.Name), slog.String("event", m.EventID))
-	case state.unread == m.EventID:
-		state.unread = ""
+	case state.unread == m.EventID: // the homeserver answers again
+		state.unread, state.unreadLast = "", time.Time{}
 	}
 	e, ok := decodeEvent(raw)
 	if err != nil || !ok {

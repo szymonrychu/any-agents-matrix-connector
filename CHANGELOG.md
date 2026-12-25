@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.5.1 - 2026-12-25
+
+Upgrade the CRD chart too: the description of `enableAtCommands` changed.
+
+### Fixed
+
+- With `enableAtCommands` off, `@agent-name` and `@"name (agent)"` in a message no longer start a subagent. The flag covers files and subagents.
+- The 5 minutes for a quoted message that cannot be read are counted once for a room, not once for each reply.
+
 ## v0.5.0 - 2026-12-25
 
 Upgrade the CRD chart first, or the new fields are dropped.

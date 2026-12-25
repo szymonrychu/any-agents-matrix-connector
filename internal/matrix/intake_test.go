@@ -143,27 +143,65 @@ func TestReplyIsKeptWhileTheQuotedEventFails(t *testing.T) {
 	}
 }
 
-// A quoted event that always fails holds its room for five minutes, not for good.
+// A quoted event that always fails holds its room for five minutes, not for good, however many
+// replies meet it.
 func TestUnreadableQuotedEventIsGivenUp(t *testing.T) {
 	r := newRig(t)
 	r.object("owner", roomA, "chat")
 	r.once()
 	first := r.say("first")
+	second := r.say("second")
 	r.once()
-	for range 20 {
-		r.f.FailNext("/event/", 500, 0)
+	for range 40 {
+		r.f.FailNext("/event/"+first, 500, 0)
 	}
-	r.f.Post(roomA, alice, replyContent(first, "why?"))
+	for _, reply := range [][2]string{{first, "why 1"}, {second, "readable"}, {first, "why 2"}, {first, "why 3"}} {
+		r.f.Post(roomA, alice, replyContent(reply[0], reply[1]))
+	}
 	r.say("after")
 	r.once()
 	r.clock = r.clock.Add(4 * time.Minute)
 	r.once()
-	if got := r.texts(); len(got) != 1 {
+	if got := r.texts(); len(got) != 2 {
 		t.Fatalf("posted within the five minutes: %q", got)
 	}
 	r.clock = r.clock.Add(2 * time.Minute)
 	r.once()
-	if got := r.texts(); len(got) != 3 || !strings.Contains(got[1], "(cannot be read)") || !strings.Contains(got[2], "after") {
+	got := r.texts()
+	want := []string{"first", "second", "why 1", "readable", "why 2", "why 3", "after"}
+	if len(got) != len(want) {
+		t.Fatalf("posted %q", got)
+	}
+	for i := range want {
+		if !strings.Contains(got[i], "\n"+want[i]+"\n") || strings.Contains(got[i], "(cannot be read)") != strings.HasPrefix(want[i], "why") {
+			t.Errorf("message %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+// An outage that has ended leaves nothing behind: the next failure gets its own five minutes.
+func TestQuotedEventFailureAfterAnOutageWaitsAgain(t *testing.T) {
+	r := newRig(t)
+	r.object("owner", roomA, "chat")
+	r.once()
+	first := r.say("first")
+	r.once()
+	r.f.FailNext("/event/", 500, 0)
+	r.f.Post(roomA, alice, replyContent(first, "why?"))
+	r.once()
+	r.clock = r.clock.Add(4 * time.Minute)
+	r.f.FailNext("/event/", 500, 0)
+	r.once()
+	r.once()
+	r.clock = r.clock.Add(2 * time.Minute)
+	r.f.FailNext("/event/", 500, 0)
+	r.f.Post(roomA, alice, replyContent(first, "again?"))
+	r.once()
+	if got := r.texts(); len(got) != 2 {
+		t.Fatalf("posted after one failure: %q", got)
+	}
+	r.once()
+	if got := r.texts(); len(got) != 3 || !strings.Contains(got[1], "> first\nwhy?") || !strings.Contains(got[2], "> first\nagain?") {
 		t.Errorf("posted %q", got)
 	}
 }
