@@ -40,6 +40,7 @@ type Room struct {
 type Allowed struct {
 	Slash bool // a leading "/" is a command
 	At    bool // "@path" attaches the file
+	Excl  bool // a "!" message is typed as it is
 }
 
 // Key names the room's session in the operator.

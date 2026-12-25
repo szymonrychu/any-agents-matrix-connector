@@ -142,17 +142,39 @@ func TestReplyIsKeptWhileTheQuotedEventFails(t *testing.T) {
 	}
 }
 
-func TestEnabledSlashCommandRunsRaw(t *testing.T) {
-	r := newRig(t)
-	r.object("owner", roomA, "chat", func(o *contract.Room) {
-		o.MentionOnly, o.MentionWords, o.Allowed.Slash = true, []string{"robot"}, true
-	})
-	r.once()
-	r.say("@robot /compact @x/y")
-	r.once()
-	got := r.posted("chat")
-	if len(got) != 1 || got[0].FollowupText != `/compact \@x/y` || !strings.Contains(got[0].Text, `@robot /compact \@x/y`) {
-		t.Errorf("posted %+v", got)
+// Each command flag sends its own kind of command as typed, without a template.
+func TestEnabledCommandsRunRaw(t *testing.T) {
+	const slash, excl = `/compact \@x/y`, `!cat \@x/y`
+	for name, tt := range map[string]struct {
+		allowed contract.Allowed
+		raw     []string // the later message of "/..." and of "!...", empty: through the template
+	}{
+		"slash on": {contract.Allowed{Slash: true}, []string{slash, ""}},
+		"excl on":  {contract.Allowed{Excl: true}, []string{"", excl}},
+		"each off": {contract.Allowed{}, []string{"", ""}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t)
+			r.object("owner", roomA, "chat", func(o *contract.Room) {
+				o.MentionOnly, o.MentionWords, o.Allowed = true, []string{"robot"}, tt.allowed
+			})
+			r.once()
+			r.say("@robot /compact @x/y")
+			r.say("@robot !cat @x/y")
+			r.once()
+			got := r.posted("chat")
+			if len(got) != 2 || !strings.Contains(got[0].Text, `@robot /compact \@x/y`) || !strings.Contains(got[1].Text, `@robot !cat \@x/y`) {
+				t.Fatalf("posted %+v", got)
+			}
+			for i, want := range tt.raw {
+				if want == "" {
+					want = got[i].Text
+				}
+				if got[i].FollowupText != want {
+					t.Errorf("followup %d = %q, want %q", i, got[i].FollowupText, want)
+				}
+			}
+		})
 	}
 }
 

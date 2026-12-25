@@ -168,12 +168,12 @@ func (l *Loop) post(ctx context.Context, room contract.Room, state *loopRoom, m 
 		return errPrompt
 	}
 	// An allowed command is typed as it is, so that it runs in the living session.
-	if room.Allowed.Slash && m.Media == nil {
+	if m.Media == nil {
 		var words []string
 		if room.MentionOnly {
 			words = append(slices.Clone(room.MentionWords), state.accountNames(l.own())...)
 		}
-		if command, ok := policy.Command(m.Body, words); ok {
+		if command, ok := policy.Command(m.Body, words, room.Allowed); ok {
 			followup = prompt.References(command, room.Allowed)
 		}
 	}

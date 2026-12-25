@@ -159,10 +159,13 @@ func IsCommand(text string) bool {
 	}, name))
 }
 
-// Command gives a message without one leading mention word, and whether it is a slash command.
-func Command(body string, mentionWords []string) (string, bool) {
+// Command gives a message without one leading mention word, and whether it is a command that the
+// room lets run: a slash command, or a "!" with something visible behind it.
+func Command(body string, mentionWords []string, allowed contract.Allowed) (string, bool) {
 	text := stripMention(body, mentionWords)
-	return text, IsCommand(text)
+	at := Visible(text)
+	excl := at >= 0 && text[at] == '!' && Visible(text[at+1:]) >= 0
+	return text, allowed.Slash && IsCommand(text) || allowed.Excl && excl
 }
 
 // stripMention removes a mention word from the start of body, with or without "@", as a whole

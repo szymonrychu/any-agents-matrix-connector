@@ -39,6 +39,11 @@ type AgentMatrixRoomSpec struct {
 	// EnableAtCommands lets "@path" in a message attach that file of the session.
 	// +kubebuilder:default=false
 	EnableAtCommands bool `json:"enableAtCommands,omitempty"`
+	// EnableExclCommands types a message that starts with "!" as it is, without a template. It runs
+	// only with a session operator that lets "!" through (a version after 0.12.0); with older ones
+	// it arrives as text.
+	// +kubebuilder:default=false
+	EnableExclCommands bool `json:"enableExclCommands,omitempty"`
 	// AllowedSenders are the only users heard; everyone in the room when unset.
 	// +kubebuilder:validation:MinItems=1
 	AllowedSenders []string `json:"allowedSenders,omitempty"`

@@ -10,6 +10,7 @@ Upgrade the CRD chart first, or the new fields are dropped.
 - A reply to a message of the bot counts, and a reply carries the quoted message.
 - `replyPrompt` and `filePrompt` on the connector and the room.
 - `enableSlashCommands` and `enableAtCommands` on a room, off by default.
+- `enableExclCommands` on a room, off by default: a message that starts with `!` is typed as it is, without a template. It runs only with a session operator that lets `!` through (a version after 0.12.0); with older ones it arrives as text.
 
 ### Changed
 
@@ -18,7 +19,7 @@ Upgrade the CRD chart first, or the new fields are dropped.
 - `Mention` rooms: the typed display name of the bot now triggers, and so does a reply to the bot from a client that does not name it.
 - A reply costs one more call to the homeserver.
 - By default a prompt that starts with a command gets a note in place of its `/`, and an `@path` reaches Claude Code as `\@path`.
-- A `!` is not checked: a template of your own must not start with `{{ .text }}` or another field a stranger can write, because coming versions of the session operator no longer block `!`.
+- With `enableExclCommands` off, `!` is not checked: a template of your own must not start with `{{ .text }}` or another field a stranger can write, because coming versions of the session operator no longer block `!`.
 
 ## v0.4.0 - 2026-12-24
 

@@ -53,6 +53,9 @@ spec:
               enableAtCommands:
                 default: false
                 type: boolean
+              enableExclCommands:
+                default: false
+                type: boolean
               enableSlashCommands:
                 default: false
                 type: boolean

@@ -56,7 +56,7 @@ Values (see [values.yaml](charts/any-agents-matrix-connector/values.yaml) for al
 
 `AgentMatrixConnector` (`amc`) is one Matrix account: `homeserverURL`, `userID`, `accessTokenSecretRef`, `bridge.botIDs` and `bridge.selfIDs` for bridged chats, `startPrompt` and `followupPrompt`.
 
-`AgentMatrixRoom` (`amr`) is one room: `connectorRef`, `roomID`, `poolRef`, `trigger` (`All` or `Mention`), `allowedSenders`, and prompts that win over those of the connector, plus `mentionWords`, `enableSlashCommands` and `enableAtCommands`.
+`AgentMatrixRoom` (`amr`) is one room: `connectorRef`, `roomID`, `poolRef`, `trigger` (`All` or `Mention`), `allowedSenders`, and prompts that win over those of the connector, plus `mentionWords`, `enableSlashCommands`, `enableAtCommands` and `enableExclCommands`.
 
 `roomID` cannot be changed: make another object. The session of a room is named after its object, so an object deleted and made again under the same name for another room would be joined by a session that is still living. Give it another name, or delete that session first.
 
@@ -94,6 +94,9 @@ Claude Code acts on some of what it is given. The room says what strangers may u
 |---|---|---|
 | `enableSlashCommands` | a prompt that starts with a command, like `/compact`, gets a note in place of the `/` | a message that is a command (after one mention word in a `Mention` room) is typed as it is into the living session. `/exit`, `/quit`, `/login` and `/logout` are refused by the operator |
 | `enableAtCommands` | `@path` gets a `\` in front, so no file of the session is attached | left as typed |
+| `enableExclCommands` | nothing is checked: a `!` message goes through the templates like any other | a message that starts with `!` (after one mention word in a `Mention` room) is typed as it is into the living session, without a template; `enableAtCommands` still applies to it |
+
+`enableExclCommands` runs a command only with a session operator that lets `!` through (a version after 0.12.0). With older ones the message arrives as text. As the first message of a session it goes through `startPrompt` as text and does not run, the same as a slash command.
 
 With the built in templates text stands before the message, so a `/` in it changes nothing and is left. The note also appears where a template of yours starts with `{{ .text }}` or a name; a `/` that the template itself starts with stays.
 
@@ -103,7 +106,7 @@ With the built in templates text stands before the message, so a `/` in it chang
 - A message in a thread carries a fallback reply and is treated as a reply.
 - A suffix that a bridge adds to the display name is part of the name; list `mentionWords` then.
 - A word next to a letter does not match, emoji words too.
-- A `!` is not checked. The text that the templates put in front of the message is what keeps it from running, so a template of your own must not start with `{{ .text }}` or another field a stranger can write; coming versions of the session operator no longer block `!`.
+- With `enableExclCommands` off, `!` is not checked. The text that the templates put in front of the message is what keeps it from running, so a template of your own must not start with `{{ .text }}` or another field a stranger can write; coming versions of the session operator no longer block `!`.
 - A bare name after `@`, such as `@Makefile` or a directory without `/`, is left as typed, and Claude Code attaches it.
 - An MCP resource written like a Matrix user id (`server:name.tld`) is left as typed.
 

@@ -122,7 +122,7 @@ func (s *Store) build(ctx context.Context, connectors []v1alpha1.AgentMatrixConn
 				MentionOnly: r.Spec.Trigger == v1alpha1.TriggerMention, AllowedSenders: r.Spec.AllowedSenders,
 				StartPrompt: start, FollowupPrompt: followup, ReplyPrompt: reply, FilePrompt: file,
 				MentionWords: policy.NormalizeWords(r.Spec.MentionWords),
-				Allowed:      contract.Allowed{Slash: r.Spec.EnableSlashCommands, At: r.Spec.EnableAtCommands},
+				Allowed:      contract.Allowed{Slash: r.Spec.EnableSlashCommands, At: r.Spec.EnableAtCommands, Excl: r.Spec.EnableExclCommands},
 				Created:      r.CreationTimestamp.Time,
 			})
 		}

@@ -46,7 +46,7 @@ spec:
 #   poolRef: chat
 #   trigger: Mention
 #   mentionWords: ["robot", "assistant"] # without them: the display names of the bot
-#   enableSlashCommands: false # also enableAtCommands; both off by default
+#   enableSlashCommands: false # also enableAtCommands, enableExclCommands; off by default
 # ---
 # The next two objects belong with the Agents, not with the connector, so the chart does not make
 # them. The Agent names them in mcpServerRefs and egressRefs.
