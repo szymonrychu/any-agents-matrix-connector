@@ -50,12 +50,35 @@ spec:
                 maxLength: 253
                 minLength: 1
                 type: string
+              enableAtCommands:
+                default: false
+                type: boolean
+              enableExclCommands:
+                default: false
+                type: boolean
+              enableSlashCommands:
+                default: false
+                type: boolean
+              filePrompt:
+                maxLength: 65536
+                type: string
               followupPrompt:
                 maxLength: 65536
                 type: string
+              mentionWords:
+                items:
+                  maxLength: 64
+                  minLength: 1
+                  pattern: ^[^\p{Cc}]*[^\p{Cc}\p{Z}][^\p{Cc}]*$
+                  type: string
+                maxItems: 10
+                type: array
               poolRef:
                 maxLength: 253
                 minLength: 1
+                type: string
+              replyPrompt:
+                maxLength: 65536
                 type: string
               roomID:
                 maxLength: 255
@@ -78,6 +101,10 @@ spec:
             - poolRef
             - roomID
             type: object
+            x-kubernetes-validations:
+            - message: 'mentionWords needs trigger: Mention'
+              rule: '!has(self.mentionWords) || (has(self.trigger) && self.trigger
+                == ''Mention'')'
           status:
             properties:
               conditions:

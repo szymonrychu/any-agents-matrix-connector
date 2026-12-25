@@ -14,6 +14,8 @@ const (
 )
 
 // AgentMatrixRoomSpec ties one Matrix room to a SessionPool.
+//
+// +kubebuilder:validation:XValidation:rule="!has(self.mentionWords) || (has(self.trigger) && self.trigger == 'Mention')",message="mentionWords needs trigger: Mention"
 type AgentMatrixRoomSpec struct {
 	ConnectorRef ObjectName `json:"connectorRef"`
 	// PoolRef is a SessionPool of this namespace.
@@ -24,6 +26,24 @@ type AgentMatrixRoomSpec struct {
 	RoomID string `json:"roomID"`
 	// +kubebuilder:default=All
 	Trigger MatrixTrigger `json:"trigger,omitempty"`
+	// MentionWords are the words that reach the agent with trigger Mention; the account names of
+	// the bot when unset.
+	// +kubebuilder:validation:MaxItems=10
+	// +kubebuilder:validation:items:MinLength=1
+	// +kubebuilder:validation:items:MaxLength=64
+	// +kubebuilder:validation:items:Pattern=`^[^\p{Cc}]*[^\p{Cc}\p{Z}][^\p{Cc}]*$`
+	MentionWords []string `json:"mentionWords,omitempty"`
+	// EnableSlashCommands lets a message that starts with "/" run as a command of Claude Code.
+	// +kubebuilder:default=false
+	EnableSlashCommands bool `json:"enableSlashCommands,omitempty"`
+	// EnableAtCommands lets "@path" in a message attach that file of the session.
+	// +kubebuilder:default=false
+	EnableAtCommands bool `json:"enableAtCommands,omitempty"`
+	// EnableExclCommands types a message that starts with "!" as it is, without a template. It runs
+	// only with a session operator that lets "!" through (a version after 0.12.0); with older ones
+	// it arrives as text.
+	// +kubebuilder:default=false
+	EnableExclCommands bool `json:"enableExclCommands,omitempty"`
 	// AllowedSenders are the only users heard; everyone in the room when unset.
 	// +kubebuilder:validation:MinItems=1
 	AllowedSenders []string `json:"allowedSenders,omitempty"`
@@ -33,6 +53,12 @@ type AgentMatrixRoomSpec struct {
 	// FollowupPrompt wins over that of the connector.
 	// +kubebuilder:validation:MaxLength=65536
 	FollowupPrompt string `json:"followupPrompt,omitempty"`
+	// ReplyPrompt wins over that of the connector. It is a Go template for a message that replies to another one.
+	// +kubebuilder:validation:MaxLength=65536
+	ReplyPrompt string `json:"replyPrompt,omitempty"`
+	// FilePrompt wins over that of the connector. It is a Go template for a message with a file.
+	// +kubebuilder:validation:MaxLength=65536
+	FilePrompt string `json:"filePrompt,omitempty"`
 }
 
 // AgentMatrixRoomStatus is written by the connector.

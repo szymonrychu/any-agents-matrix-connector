@@ -11,6 +11,7 @@ import (
 	"github.com/szymonrychu/any-agents-matrix-connector/api/v1alpha1"
 	"github.com/szymonrychu/any-agents-matrix-connector/internal/config"
 	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/policy"
 	"github.com/szymonrychu/any-agents-matrix-connector/internal/prompt"
 )
 
@@ -54,7 +55,7 @@ func (s *Store) build(ctx context.Context, connectors []v1alpha1.AgentMatrixConn
 		c := &connectors[i]
 		v.connectorNames[key(c)] = true
 		specs[key(c)] = c.Spec
-		if _, err := prompt.Compile(c.Spec.StartPrompt, c.Spec.FollowupPrompt); err != nil {
+		if _, err := prompt.Compile(prompt.Sources{Start: c.Spec.StartPrompt, Followup: c.Spec.FollowupPrompt, Reply: c.Spec.ReplyPrompt, File: c.Spec.FilePrompt}); err != nil {
 			v.problems[c.UID] = verdict{reasonInvalidPrompt, err.Error()}
 		}
 		ref := c.Spec.AccessTokenSecretRef
@@ -100,10 +101,12 @@ func (s *Store) build(ctx context.Context, connectors []v1alpha1.AgentMatrixConn
 		}
 		start := cmp.Or(r.Spec.StartPrompt, con.StartPrompt, prompt.DefaultStart)
 		followup := cmp.Or(r.Spec.FollowupPrompt, con.FollowupPrompt, prompt.DefaultFollowup)
+		reply := cmp.Or(r.Spec.ReplyPrompt, con.ReplyPrompt, prompt.DefaultReply)
+		file := cmp.Or(r.Spec.FilePrompt, con.FilePrompt, prompt.DefaultFile)
 		where := chat{ref, r.Spec.RoomID}
 		duplicate := taken[where]
 		taken[where] = true
-		if _, err := prompt.Compile(start, followup); err != nil {
+		if _, err := prompt.Compile(prompt.Sources{Start: start, Followup: followup, Reply: reply, File: file}); err != nil {
 			v.problems[r.UID] = verdict{reasonInvalidPrompt, err.Error()}
 		} else if !found {
 			v.problems[r.UID] = verdict{reasonConnectorNotFound, "there is no AgentMatrixConnector " + ref.Name}
@@ -117,7 +120,10 @@ func (s *Store) build(ctx context.Context, connectors []v1alpha1.AgentMatrixConn
 				Namespace: r.Namespace, Name: r.Name, Connector: ref.Name,
 				RoomID: r.Spec.RoomID, PoolRef: string(r.Spec.PoolRef),
 				MentionOnly: r.Spec.Trigger == v1alpha1.TriggerMention, AllowedSenders: r.Spec.AllowedSenders,
-				StartPrompt: start, FollowupPrompt: followup, Created: r.CreationTimestamp.Time,
+				StartPrompt: start, FollowupPrompt: followup, ReplyPrompt: reply, FilePrompt: file,
+				MentionWords: policy.NormalizeWords(r.Spec.MentionWords),
+				Allowed:      contract.Allowed{Slash: r.Spec.EnableSlashCommands, At: r.Spec.EnableAtCommands, Excl: r.Spec.EnableExclCommands},
+				Created:      r.CreationTimestamp.Time,
 			})
 		}
 	}

@@ -1,5 +1,26 @@
 # Changelog
 
+## v0.5.0 - 2026-12-25
+
+Upgrade the CRD chart first, or the new fields are dropped.
+
+### Added
+
+- `mentionWords` of a room, with `trigger: Mention`.
+- A reply to a message of the bot counts, and a reply carries the quoted message.
+- `replyPrompt` and `filePrompt` on the connector and the room.
+- `enableSlashCommands` and `enableAtCommands` on a room, off by default.
+- `enableExclCommands` on a room, off by default: a message that starts with `!` is typed as it is, without a template. It runs only with a session operator that lets `!` through (a version after 0.12.0); with older ones it arrives as text.
+
+### Changed
+
+- Every room: replies and files get new prompt texts. A `followupPrompt` of your own no longer applies to them; set `replyPrompt` and `filePrompt`.
+- Every room with the built in prompts: later messages name `matrix_history`.
+- `Mention` rooms: the typed display name of the bot now triggers, and so does a reply to the bot from a client that does not name it. A reply to somebody else counts as a real mention only by the link of a picked name.
+- A reply costs one more call to the homeserver.
+- By default a prompt that starts with a command gets a note in place of its `/`, and an `@` before a path (with `/`, `~`, `.` or a common file ending) reaches Claude Code as `\@`.
+- With `enableExclCommands` off, `!` is not checked: a template of your own must not start with `{{ .text }}` or another field a stranger can write, because coming versions of the session operator no longer block `!`.
+
 ## v0.4.0 - 2026-12-24
 
 ### Changed

@@ -1,6 +1,7 @@
 package v1alpha1_test
 
 import (
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -107,5 +108,30 @@ func TestRoomIDCannotChange(t *testing.T) {
 	}
 	if err := c.Client.Update(t.Context(), room); !apierrors.IsInvalid(err) {
 		t.Errorf("want an Invalid error, got %v", err)
+	}
+}
+
+func TestMentionWordsNeedTriggerMention(t *testing.T) {
+	c := crdtest.New(t)
+	for i, tt := range []struct {
+		field, refusal string
+		value          any
+		trigger        v1alpha1.MatrixTrigger
+	}{
+		{"mentionWords", "mentionWords needs trigger: Mention", []any{"robot"}, v1alpha1.TriggerAll},
+		{"mentionWords", "", []any{"\U0001F916"}, v1alpha1.TriggerMention},
+		{"mentionWords", "spec.mentionWords", []any{"   "}, v1alpha1.TriggerMention},
+	} {
+		room := object(t, roomExample, c.Namespace)
+		room.SetName(fmt.Sprintf("room-%d", i))
+		spec := room.Object["spec"].(map[string]any)
+		spec[tt.field], spec["trigger"] = tt.value, string(tt.trigger)
+		err := c.Client.Create(t.Context(), room)
+		switch {
+		case tt.refusal == "" && err != nil:
+			t.Errorf("%s %v refused: %v", tt.field, tt.value, err)
+		case tt.refusal != "" && (!apierrors.IsInvalid(err) || !strings.Contains(err.Error(), tt.refusal)):
+			t.Errorf("%s %v: error = %v", tt.field, tt.value, err)
+		}
 	}
 }

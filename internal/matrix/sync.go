@@ -22,6 +22,8 @@ const (
 	recheck        = 30 * time.Second // held rooms and rooms not joined
 	poolEvery      = time.Minute      // the pool of an accepted room
 	saveEvery      = time.Minute      // the position, while no message is handled
+	quoteTimeout   = 30 * time.Second // the quoted message of a reply, tries included
+	quotePatience  = 5 * time.Minute  // then a quoted message that still fails counts as gone
 )
 
 // The event types the sync asks for.
@@ -54,6 +56,8 @@ type loopRoom struct {
 	name         string
 	members      map[string]string // user id to display name
 	reported     *string           // the reason the status has
+	unread       string            // the reply whose quoted message cannot be read
+	unreadSince  time.Time         // its first failure
 }
 
 func (r *loopRoom) reason() string {
@@ -101,6 +105,17 @@ func (r *loopRoom) learn(jr *joinedRoom) {
 	}
 }
 
+// accountNames are what the users of own are called in the room.
+func (r *loopRoom) accountNames(own []string) []string {
+	var out []string
+	for _, id := range own {
+		if name := r.members[id]; name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 // Loop reads the sync stream of one connector object and posts the messages of its rooms. It keeps
 // its position and the place of each room (the last event posted or ignored) in the bot's account data. The position is
 // saved only after the messages before it were posted, or their room is held: a held room is read
@@ -118,6 +133,8 @@ type Loop struct {
 	sleep func(context.Context, time.Duration) error
 	poll  time.Duration
 
+	quoteLimit time.Duration
+
 	checked         bool
 	position, saved string
 	savedAt         time.Time
@@ -134,7 +151,7 @@ func NewLoop(c *Client, con contract.Connector, dir contract.Directory, op contr
 	return &Loop{
 		c: c, con: con, dir: dir, op: op, st: st, m: m,
 		log: log.With(slog.String("namespace", con.Namespace), slog.String("connector", con.Name)),
-		now: time.Now, sleep: sleepFor, poll: pollTimeout, rooms: map[string]*loopRoom{}, posted: map[string]string{},
+		now: time.Now, sleep: sleepFor, poll: pollTimeout, quoteLimit: quoteTimeout, rooms: map[string]*loopRoom{}, posted: map[string]string{},
 	}
 }
 
