@@ -54,7 +54,7 @@ func (s *Store) build(ctx context.Context, connectors []v1alpha1.AgentMatrixConn
 		c := &connectors[i]
 		v.connectorNames[key(c)] = true
 		specs[key(c)] = c.Spec
-		if _, err := prompt.Compile(c.Spec.StartPrompt, c.Spec.FollowupPrompt); err != nil {
+		if _, err := prompt.Compile(prompt.Sources{Start: c.Spec.StartPrompt, Followup: c.Spec.FollowupPrompt}); err != nil {
 			v.problems[c.UID] = verdict{reasonInvalidPrompt, err.Error()}
 		}
 		ref := c.Spec.AccessTokenSecretRef
@@ -103,7 +103,7 @@ func (s *Store) build(ctx context.Context, connectors []v1alpha1.AgentMatrixConn
 		where := chat{ref, r.Spec.RoomID}
 		duplicate := taken[where]
 		taken[where] = true
-		if _, err := prompt.Compile(start, followup); err != nil {
+		if _, err := prompt.Compile(prompt.Sources{Start: start, Followup: followup}); err != nil {
 			v.problems[r.UID] = verdict{reasonInvalidPrompt, err.Error()}
 		} else if !found {
 			v.problems[r.UID] = verdict{reasonConnectorNotFound, "there is no AgentMatrixConnector " + ref.Name}

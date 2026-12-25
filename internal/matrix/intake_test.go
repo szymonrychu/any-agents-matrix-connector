@@ -45,15 +45,15 @@ func TestMentionTrigger(t *testing.T) {
 func TestAttachmentText(t *testing.T) {
 	tests := map[string]struct {
 		content map[string]any
-		want    string
+		want    []string
 	}{
 		"PNG without caption": {
 			map[string]any{"msgtype": "m.image", "body": "cat.png", "url": "mxc://example.com/1", "info": map[string]any{"mimetype": "image/png"}},
-			"[attachment cat.png, image/png: read it with matrix_attachment]",
+			[]string{"cat.png", "image/png", "matrix_attachment with eventId"},
 		},
 		"PDF with caption": {
 			map[string]any{"msgtype": "m.file", "body": "the bill", "filename": "bill.pdf", "url": "mxc://example.com/2", "info": map[string]any{"mimetype": "application/pdf"}},
-			"[attachment bill.pdf, application/pdf: read it with matrix_attachment]\nthe bill",
+			[]string{"bill.pdf", "application/pdf", "Caption: the bill", "matrix_attachment with eventId"},
 		},
 	}
 	for name, tt := range tests {
@@ -64,8 +64,13 @@ func TestAttachmentText(t *testing.T) {
 			r.f.Post(roomA, alice, tt.content)
 			r.once()
 			got := r.posted("chat")
-			if len(got) != 1 || got[0].Text != tt.want {
-				t.Errorf("posted = %+v, want text %q", got, tt.want)
+			if len(got) != 1 {
+				t.Fatalf("posted = %+v", got)
+			}
+			for _, want := range tt.want {
+				if !strings.Contains(got[0].Text, want) {
+					t.Errorf("text %q does not hold %q", got[0].Text, want)
+				}
 			}
 		})
 	}

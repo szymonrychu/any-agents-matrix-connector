@@ -30,7 +30,15 @@ type Room struct {
 	MentionOnly                 bool
 	AllowedSenders              []string
 	StartPrompt, FollowupPrompt string // the room's, else the connector's, else the default
+	ReplyPrompt, FilePrompt     string
+	Allowed                     Allowed
 	Created                     time.Time
+}
+
+// Allowed is what a room lets a stranger's text do in Claude Code.
+type Allowed struct {
+	Slash bool // a leading "/" is a command
+	Files bool // "@path" attaches the file
 }
 
 // Key names the room's session in the operator.

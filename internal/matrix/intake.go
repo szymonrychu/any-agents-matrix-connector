@@ -15,12 +15,6 @@ import (
 	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
 	"github.com/szymonrychu/any-agents-matrix-connector/internal/policy"
 	"github.com/szymonrychu/any-agents-matrix-connector/internal/prompt"
-	"github.com/szymonrychu/any-agents-matrix-connector/internal/safetext"
-)
-
-const (
-	maxAttachmentName = 200
-	unknownMime       = "application/octet-stream"
 )
 
 // What became of a message, as Metrics counts it.
@@ -86,24 +80,6 @@ func (l *Loop) intake(room contract.Room, raw json.RawMessage, cutoff time.Time)
 	return m, false
 }
 
-// messageText is what the templates see as the text.
-func messageText(m contract.Message) string {
-	if m.Media == nil {
-		return m.Body
-	}
-	mime := m.Media.Mime
-	if mime == "" {
-		mime = unknownMime
-	}
-	// Name and type are a stranger's: they must not break out of the line.
-	text := "[attachment " + safetext.Limit(m.Media.Name, maxAttachmentName) + ", " +
-		safetext.Limit(mime, maxAttachmentName) + ": read it with matrix_attachment]"
-	if m.Body != "" {
-		text += "\n" + m.Body
-	}
-	return text
-}
-
 var (
 	errRoomGone = errors.New("matrix: the room object is gone")
 	errPrompt   = errors.New("matrix: the prompt cannot be filled")
@@ -113,7 +89,7 @@ var (
 // never take it (*contract.OperatorRefused, errPrompt), or is not there
 // (contract.ErrOperatorNotFound), or the room object or ctx ended.
 func (l *Loop) post(ctx context.Context, room contract.Room, state *loopRoom, m contract.Message) error {
-	prompts, err := prompt.Compile(room.StartPrompt, room.FollowupPrompt)
+	prompts, err := prompt.Compile(prompt.Sources{Start: room.StartPrompt, Followup: room.FollowupPrompt, Reply: room.ReplyPrompt, File: room.FilePrompt})
 	if err != nil {
 		return errPrompt
 	}
@@ -124,7 +100,11 @@ func (l *Loop) post(ctx context.Context, room contract.Room, state *loopRoom, m 
 	if sender == "" {
 		sender = m.Sender
 	}
-	start, followup, err := prompts.Fill(prompt.Data{Room: name, Sender: sender, EventID: m.EventID, Text: messageText(m)})
+	data := prompt.Data{Room: name, Sender: sender, EventID: m.EventID, Text: m.Body, Allowed: room.Allowed}
+	if f := m.Media; f != nil {
+		data.File = &prompt.File{Kind: f.Kind, Name: f.Name, Type: f.Mime}
+	}
+	start, followup, err := prompts.Fill(data)
 	if err != nil {
 		return errPrompt
 	}
