@@ -34,6 +34,20 @@ spec:
   trigger: All # Mention: only when the bot is named
   allowedSenders: ["@facebook_2000:example.com"] # without it: everyone in the room
 ---
+# A group where the agent answers only when it is meant.
+# apiVersion: any-agents.io/v1alpha1
+# kind: AgentMatrixRoom
+# metadata:
+#   name: family
+#   namespace: sessions
+# spec:
+#   connectorRef: messenger
+#   roomID: "!def:example.com"
+#   poolRef: chat
+#   trigger: Mention
+#   mentionWords: ["robot", "assistant"] # without them: the display names of the bot
+#   enableSlashCommands: false # also enableFileReferences; all off by default
+# ---
 # The next two objects belong with the Agents, not with the connector, so the chart does not make
 # them. The Agent names them in mcpServerRefs and egressRefs.
 apiVersion: any-agents.io/v1alpha1

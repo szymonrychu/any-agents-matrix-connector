@@ -56,11 +56,58 @@ Values (see [values.yaml](charts/any-agents-matrix-connector/values.yaml) for al
 
 `AgentMatrixConnector` (`amc`) is one Matrix account: `homeserverURL`, `userID`, `accessTokenSecretRef`, `bridge.botIDs` and `bridge.selfIDs` for bridged chats, `startPrompt` and `followupPrompt`.
 
-`AgentMatrixRoom` (`amr`) is one room: `connectorRef`, `roomID`, `poolRef`, `trigger` (`All` or `Mention`), `allowedSenders`, and prompts that win over those of the connector.
+`AgentMatrixRoom` (`amr`) is one room: `connectorRef`, `roomID`, `poolRef`, `trigger` (`All` or `Mention`), `allowedSenders`, and prompts that win over those of the connector, plus `mentionWords`, `enableSlashCommands`, `enableFileReferences` and `enableShellCommands`.
 
 `roomID` cannot be changed: make another object. The session of a room is named after its object, so an object deleted and made again under the same name for another room would be joined by a session that is still living. Give it another name, or delete that session first.
 
-The prompts are Go templates with `.room.name`, `.sender.name`, `.eventId` and `.text`. The text comes from whoever writes in the room, so do not start a template with `{{ .text }}`: a message can start with `/`.
+### What reaches the agent
+
+With `trigger: All`, every message. With `trigger: Mention`, one of:
+
+- a reply to a message of the bot (its user or a `bridge.selfIDs` user);
+- a text or caption that holds a word: a whole word, case ignored, `@` optional. The words are `mentionWords`, or, without them, the display names of the bot in that room. Polish letters and inflected forms must match exactly;
+- a real mention, when `mentionWords` is empty or a display name of the bot holds one of the words.
+
+A file without a caption counts only as a reply to the bot. Edits and the quote inside a reply do not count. `mentionWords` takes at most 10 words of 1 to 64 characters and needs `trigger: Mention`.
+
+### Prompts
+
+`startPrompt` opens a session, `followupPrompt` is each later message. A message that replies to another one uses `replyPrompt`, a message with a file uses `filePrompt`, a reply with a file puts the filled `filePrompt` into `.text` of `replyPrompt`. For the first message of a session the filled reply or file prompt is `.text` of `startPrompt`; later it is sent alone, not through `followupPrompt`. The room's template wins over the connector's, and both over the built in one.
+
+They are Go templates with these fields, empty where they do not apply:
+
+| Field | What |
+|---|---|
+| `.room.name`, `.sender.name`, `.eventId` | the room, who wrote, the message |
+| `.text` | the message, or the caption of a file |
+| `.quoted.eventId`, `.quoted.sender.name`, `.quoted.text` | the message replied to, at most 500 characters |
+| `.quoted.own`, `.quoted.withheld`, `.quoted.missing` | it is the bot's; its sender is not in `allowedSenders`, so only its id is there; it cannot be read |
+| `.file.kind`, `.file.name`, `.file.type`, `.file.openable` | `image`, `file`, `video`, `audio` or `sticker`; false for video and audio |
+
+`json` quotes a value.
+
+### What a message can make Claude Code do
+
+Claude Code acts on some of what it is given. The room says what strangers may use, each flag off by default. The filter changes a message only where it would take effect; all other text arrives as typed.
+
+| Flag | Off | On |
+|---|---|---|
+| `enableSlashCommands` | a prompt that starts with a command, like `/compact`, gets a note in place of the `/` | a message that is a command (after one mention word in a `Mention` room) is typed as it is into the living session. `/exit`, `/quit`, `/login` and `/logout` are refused by the operator |
+| `enableFileReferences` | `@path` gets a `\` in front, so no file of the session is attached | left as typed |
+| `enableShellCommands` | a prompt that starts with `!` gets a note in place of the `!` | refused: `enableShellCommands needs a newer session operator` |
+
+With the built in templates text stands before the message, so a `/` or `!` in it changes nothing and is left. The note also appears where a template of yours starts with `{{ .text }}` or a name; a `/` or `!` that the template itself starts with stays.
+
+Today's session operators block a leading `!` anyway. A newer one will let it through, and then a release of the connector accepts `enableShellCommands: true`.
+
+### Known limits
+
+- With the built in `startPrompt`, a reply or file that opens a session repeats the header and the answer lines.
+- A message in a thread carries a fallback reply and is treated as a reply.
+- A suffix that a bridge adds to the display name is part of the name; list `mentionWords` then.
+- A word next to a letter does not match, emoji words too.
+- A bare name after `@`, such as `@Makefile` or a directory without `/`, is left as typed, and Claude Code attaches it.
+- An MCP resource written like a Matrix user id (`server:name.tld`) is left as typed.
 
 Two more objects give the agent its tools. They belong with the Agents, not in the chart of the connector:
 

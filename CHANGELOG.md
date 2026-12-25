@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.5.0 - 2026-12-25
+
+Upgrade the CRD chart first, or the new fields are dropped.
+
+### Added
+
+- `mentionWords` of a room, with `trigger: Mention`.
+- A reply to a message of the bot counts, and a reply carries the quoted message.
+- `replyPrompt` and `filePrompt` on the connector and the room.
+- `enableSlashCommands` and `enableFileReferences` on a room, off by default. `enableShellCommands` is there for later and `true` is refused: today's session operators block a leading `!` anyway, a newer one will let it through, and then a release of the connector accepts the flag.
+
+### Changed
+
+- Every room: replies and files get new prompt texts. A `followupPrompt` of your own no longer applies to them; set `replyPrompt` and `filePrompt`.
+- Every room with the built in prompts: later messages name `matrix_history`.
+- `Mention` rooms: the typed display name of the bot now triggers, and so does a reply to the bot from a client that does not name it.
+- A reply costs one more call to the homeserver.
+- By default a prompt that starts with a command or `!` gets a note in its place, and an `@path` reaches Claude Code as `\@path`.
+
 ## v0.4.0 - 2026-12-24
 
 ### Changed
