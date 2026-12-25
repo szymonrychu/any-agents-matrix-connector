@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
 )
@@ -138,6 +139,50 @@ func TestReplyIsKeptWhileTheQuotedEventFails(t *testing.T) {
 	r.once()
 	r.once()
 	if got := r.texts(); len(got) != 2 || !strings.Contains(got[1], "> first\nwhy?") {
+		t.Errorf("posted %q", got)
+	}
+}
+
+// A quoted event that always fails holds its room for five minutes, not for good.
+func TestUnreadableQuotedEventIsGivenUp(t *testing.T) {
+	r := newRig(t)
+	r.object("owner", roomA, "chat")
+	r.once()
+	first := r.say("first")
+	r.once()
+	for range 20 {
+		r.f.FailNext("/event/", 500, 0)
+	}
+	r.f.Post(roomA, alice, replyContent(first, "why?"))
+	r.say("after")
+	r.once()
+	r.clock = r.clock.Add(4 * time.Minute)
+	r.once()
+	if got := r.texts(); len(got) != 1 {
+		t.Fatalf("posted within the five minutes: %q", got)
+	}
+	r.clock = r.clock.Add(2 * time.Minute)
+	r.once()
+	if got := r.texts(); len(got) != 3 || !strings.Contains(got[1], "(cannot be read)") || !strings.Contains(got[2], "after") {
+		t.Errorf("posted %q", got)
+	}
+}
+
+func TestSlowQuotedEventIsKept(t *testing.T) {
+	r := newRig(t)
+	r.object("owner", roomA, "chat")
+	r.once()
+	first := r.say("first")
+	r.once()
+	r.loop.quoteLimit = time.Nanosecond
+	r.f.Post(roomA, alice, replyContent(first, "why?"))
+	r.once()
+	if got := r.texts(); len(got) != 1 {
+		t.Fatalf("posted without the quoted message: %q", got)
+	}
+	r.loop.quoteLimit = quoteTimeout
+	r.once()
+	if got := r.texts(); len(got) != 2 || !strings.Contains(got[1], "> first") {
 		t.Errorf("posted %q", got)
 	}
 }

@@ -51,21 +51,38 @@ func (l *Loop) count(result string) {
 func (l *Loop) own() []string { return append([]string{l.con.UserID}, l.con.SelfIDs...) }
 
 // quoted reads the message that m replies to. It fails only when the homeserver may answer a later
-// try, or when the token is refused; a message that cannot be had is Missing.
+// try, or when the token is refused; a message that cannot be had, or has failed for too long, is
+// Missing.
 func (l *Loop) quoted(ctx context.Context, room contract.Room, state *loopRoom, m contract.Message) (*prompt.Quoted, error) {
 	own := l.own()
 	q := &prompt.Quoted{EventID: m.ReplyTo}
 	var raw json.RawMessage
 	err := error(contract.ErrMatrixNotFound)
 	if strings.HasPrefix(m.ReplyTo, "$") { // anything else is no event id and could change the path
-		raw, err = l.c.Event(ctx, room.RoomID, m.ReplyTo)
+		call, cancel := context.WithTimeout(ctx, l.quoteLimit)
+		defer cancel()
+		raw, err = l.c.Event(call, room.RoomID, m.ReplyTo)
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		err = &contract.Unavailable{}
 	}
 	var unavailable *contract.Unavailable
 	switch {
-	case ctx.Err() != nil:
-		return nil, ctx.Err()
-	case errors.As(err, &unavailable), errors.Is(err, contract.ErrMatrixAuth):
+	case errors.Is(err, contract.ErrMatrixAuth):
 		return nil, err
+	case errors.As(err, &unavailable):
+		if state.unread != m.EventID {
+			state.unread, state.unreadSince = m.EventID, l.now()
+		}
+		if l.now().Sub(state.unreadSince) < quotePatience {
+			return nil, err
+		}
+		l.log.Warn("quoted message given up", slog.String("room", room.Name), slog.String("event", m.EventID))
+	case state.unread == m.EventID:
+		state.unread = ""
 	}
 	e, ok := decodeEvent(raw)
 	if err != nil || !ok {
