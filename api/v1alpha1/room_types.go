@@ -39,10 +39,10 @@ type AgentMatrixRoomSpec struct {
 	// EnableFileReferences lets "@path" in a message attach that file of the session.
 	// +kubebuilder:default=false
 	EnableFileReferences bool `json:"enableFileReferences,omitempty"`
-	// EnableShellCommands is planned: true is refused until a session operator supports shell
-	// commands, which none does yet.
+	// EnableShellCommands is planned: today's session operators block "!" anyway, a newer one will
+	// let it through, and then a connector release accepts true. Until then true is refused.
 	// +kubebuilder:default=false
-	// +kubebuilder:validation:XValidation:rule="!self",message="enableShellCommands needs a session operator that supports shell commands; none does yet"
+	// +kubebuilder:validation:XValidation:rule="!self",message="enableShellCommands needs a newer session operator"
 	EnableShellCommands bool `json:"enableShellCommands,omitempty"`
 	// AllowedSenders are the only users heard; everyone in the room when unset.
 	// +kubebuilder:validation:MinItems=1

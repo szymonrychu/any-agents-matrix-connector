@@ -57,8 +57,7 @@ spec:
                 default: false
                 type: boolean
                 x-kubernetes-validations:
-                - message: enableShellCommands needs a session operator that supports
-                    shell commands; none does yet
+                - message: enableShellCommands needs a newer session operator
                   rule: '!self'
               enableSlashCommands:
                 default: false

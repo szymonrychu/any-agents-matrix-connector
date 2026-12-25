@@ -121,7 +121,7 @@ func TestMentionWordsNeedTriggerMention(t *testing.T) {
 		{"mentionWords", "mentionWords needs trigger: Mention", []any{"robot"}, v1alpha1.TriggerAll},
 		{"mentionWords", "", []any{"\U0001F916"}, v1alpha1.TriggerMention},
 		{"mentionWords", "spec.mentionWords", []any{"   "}, v1alpha1.TriggerMention},
-		{"enableShellCommands", "enableShellCommands needs a session operator that supports shell commands; none does yet", true, v1alpha1.TriggerAll},
+		{"enableShellCommands", "enableShellCommands needs a newer session operator", true, v1alpha1.TriggerAll},
 	} {
 		room := object(t, roomExample, c.Namespace)
 		room.SetName(fmt.Sprintf("room-%d", i))

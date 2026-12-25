@@ -136,13 +136,20 @@ func TestNeutralize(t *testing.T) {
 		{slashes, "/compact @x", `/compact \@x`},
 		{slashes, "!ls", shell + "ls"},
 		{files, "/x @y", slash + "x @y"},
+		{none, "!ls", shell + "ls"},
+		{none, " \u200b!ls", shell + " \u200bls"},
+		{none, "!!ls", shell + "!ls"},
+		{none, "! /x", shell + " /x"},
+		{none, "/!ls", slash + "!ls"},
+		{none, "/ !ls", slash + " !ls"},
 	} {
 		if got := prompt.Neutralize(tt.in, tt.allowed); got != tt.want {
 			t.Errorf("Neutralize(%q, %+v) = %q, want %q", tt.in, tt.allowed, got, tt.want)
 		}
 	}
-	start, _ := fillWith(t, prompt.Sources{Start: "{{ .text }}"}, prompt.Data{Text: "/x @y"})
-	if want := slash + `x \@y`; start != want {
-		t.Errorf("start = %q, want %q", start, want)
+	for text, want := range map[string]string{"/x @y": slash + `x \@y`, "!ls": shell + "ls"} {
+		if start, _ := fillWith(t, prompt.Sources{Start: "{{ .text }}"}, prompt.Data{Text: text}); start != want {
+			t.Errorf("start = %q, want %q", start, want)
+		}
 	}
 }
