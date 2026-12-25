@@ -79,11 +79,13 @@ func (l *Loop) quoted(ctx context.Context, room contract.Room, state *loopRoom, 
 		if now.Sub(state.unreadLast) >= quotePatience {
 			state.unreadSince = now
 		}
-		state.unreadLast = now
+		state.unread, state.unreadLast = m.EventID, now
 		if now.Sub(state.unreadSince) < quotePatience {
 			return nil, err
 		}
 		l.log.Warn("quoted message given up", slog.String("room", room.Name), slog.String("event", m.EventID))
+	case state.unread == m.EventID: // the homeserver answers again
+		state.unread, state.unreadLast = "", time.Time{}
 	}
 	e, ok := decodeEvent(raw)
 	if err != nil || !ok {
