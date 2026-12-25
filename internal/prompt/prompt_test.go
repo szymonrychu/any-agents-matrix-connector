@@ -147,6 +147,9 @@ func TestNeutralize(t *testing.T) {
 		{none, "@jan.kowalski hej, @anna.nowak: ok, kto? @ola.k @anna.h", "@jan.kowalski hej, @anna.nowak: ok, kto? @ola.k @anna.h"},
 		{none, "@example.com @10:30 spotkanie @bob:jutro @db:users", "@example.com @10:30 spotkanie @bob:jutro @db:users"},
 		{none, "@\x01.. @secret\x01.txt", "\\@\x01.. \\@secret\x01.txt"},
+		{none, `@agent-tester, @agent-general-purpose. @"tester (agent)"`, `\@agent-tester, \@agent-general-purpose. \@"tester (agent)"`},
+		{none, `@agent @agent smith @agentka @agent- @Agent-tester @"agent-x" @"tester (Agent)"`, `@agent @agent smith @agentka @agent- @Agent-tester @"agent-x" @"tester (Agent)"`},
+		{at, "@agent-tester", "@agent-tester"},
 		{slashes, "/compact x", "/compact x"},
 		{at, "@/etc/hosts", "@/etc/hosts"},
 	} {
