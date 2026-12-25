@@ -221,22 +221,20 @@ func References(s string, allowed contract.Allowed) string {
 	var b strings.Builder
 	prev := ' '
 	for i, r := range s {
-		if r == '@' && (isBreak(prev) || strings.ContainsRune("\u3002\u3001\uff1f\uff01", prev)) && isPath(s[i+1:]) {
+		if r == '@' && (unicode.IsSpace(prev) || strings.ContainsRune("\u3002\u3001\uff1f\uff01", prev)) && isPath(s[i+1:]) {
 			b.WriteByte('\\')
 		}
 		b.WriteRune(r)
-		if isBreak(r) || !policy.Invisible(r) {
+		if unicode.IsSpace(r) || !policy.Invisible(r) {
 			prev = r
 		}
 	}
 	return b.String()
 }
 
-// isBreak is white space as it reaches the parser of Claude Code, which gets a new line for U+0085.
-func isBreak(r rune) bool { return policy.IsSpace(r) || r == '\u0085' }
-
-// hidden is a character that the paste drops and that separates nothing.
-func hidden(r rune) bool { return policy.Invisible(r) && !isBreak(r) }
+// hidden is a character that the paste drops and that separates nothing. unicode.IsSpace holds
+// U+0085, which Claude Code turns into a new line, and not U+FEFF, which it drops.
+func hidden(r rune) bool { return policy.Invisible(r) && !unicode.IsSpace(r) }
 
 // agentMention is how Claude Code (2.1.346) starts a subagent, apart from @"name (agent)". Both
 // forms are case sensitive.
@@ -254,7 +252,7 @@ func isPath(rest string) bool {
 	}
 	if !quoted {
 		token = rest
-		if end := strings.IndexFunc(token, isBreak); end >= 0 {
+		if end := strings.IndexFunc(token, unicode.IsSpace); end >= 0 {
 			token = token[:end]
 		}
 	}

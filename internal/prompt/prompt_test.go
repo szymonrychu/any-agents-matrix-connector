@@ -159,6 +159,8 @@ func TestNeutralize(t *testing.T) {
 		{none, "\U0001F468\u200d\U0001F469 \u2764\ufe0f za\u017c\u00f3\u0142\u0107 @alice a\u200b@example.org", "\U0001F468\u200d\U0001F469 \u2764\ufe0f za\u017c\u00f3\u0142\u0107 @alice a\u200b@example.org"},
 		{none, " \u3164/compact x", slash + " \u3164compact x"},
 		{none, "/compact\u0085/etc", slash + "compact\u0085/etc"},
+		{none, "@\ufeffsecret.txt", "\\@\ufeffsecret.txt"},
+		{none, "/\ufeffzzz", slash + "\ufeffzzz"},
 		{slashes, "/compact x", "/compact x"},
 		{at, "@/etc/hosts", "@/etc/hosts"},
 	} {

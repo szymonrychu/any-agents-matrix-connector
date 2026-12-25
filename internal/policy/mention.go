@@ -133,9 +133,6 @@ func linksTo(html, id string) bool {
 
 var commandName = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9:_-]*$`)
 
-// IsSpace is white space as Claude Code's parser (JavaScript) has it.
-func IsSpace(r rune) bool { return r == '\ufeff' || r != '\u0085' && unicode.IsSpace(r) }
-
 // Invisible tells whether r shows nothing: the paste into Claude Code drops it before the prompt
 // is parsed. Some of these are white space too.
 func Invisible(r rune) bool {
@@ -158,8 +155,9 @@ func IsCommand(text string) bool {
 		return false
 	}
 	name := text[at+1:]
-	// Claude Code turns U+0085 into a new line, which ends the name.
-	if end := strings.IndexFunc(name, func(r rune) bool { return IsSpace(r) || r == '\u0085' }); end >= 0 {
+	// unicode.IsSpace holds U+0085, which Claude Code turns into a new line, and not U+FEFF, which
+	// it drops.
+	if end := strings.IndexFunc(name, unicode.IsSpace); end >= 0 {
 		name = name[:end]
 	}
 	return commandName.MatchString(strings.Map(func(r rune) rune {
