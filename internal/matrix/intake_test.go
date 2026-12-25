@@ -32,14 +32,133 @@ func TestIgnoredSenders(t *testing.T) {
 	}
 }
 
+func replyContent(to, body string) map[string]any {
+	return map[string]any{"msgtype": "m.text", "body": body, "m.relates_to": map[string]any{"m.in_reply_to": map[string]any{"event_id": to}}}
+}
+
+// texts are the whole later messages that reached the pool.
+func (r *rig) texts() []string {
+	var out []string
+	for _, m := range r.posted("chat") {
+		out = append(out, m.FollowupText)
+	}
+	return out
+}
+
+func mentionRoom(r *rig, words ...string) {
+	r.object("owner", roomA, "chat", func(o *contract.Room) { o.MentionOnly, o.MentionWords = true, words })
+}
+
 func TestMentionTrigger(t *testing.T) {
 	r := newRig(t)
-	r.object("owner", roomA, "chat", func(o *contract.Room) { o.MentionOnly = true })
+	mentionRoom(r)
 	r.once()
-	r.say("to nobody")
-	r.f.Post(roomA, alice, map[string]any{"msgtype": "m.text", "body": "to the bot", "m.mentions": map[string]any{"user_ids": []string{bot}}})
+	own := r.f.Post(roomA, bot, text("done"))
+	other := r.say("to nobody")
+	r.f.Post(roomA, alice, map[string]any{"msgtype": "m.text", "body": "by mention", "m.mentions": map[string]any{"user_ids": []string{bot}}})
+	r.say("by name, Bot")
+	r.f.Post(roomA, alice, replyContent(own, "by reply"))
+	r.f.Post(roomA, alice, replyContent(other, "to alice"))
 	r.once()
-	r.want("chat", "to the bot")
+	mentionRoom(r, "robot")
+	r.say("by word, robot")
+	r.once()
+	got := r.texts()
+	want := []string{"by mention", "by name", "by reply", "by word"}
+	if len(got) != len(want) {
+		t.Fatalf("posted %q", got)
+	}
+	for i := range want {
+		if !strings.Contains(got[i], want[i]) {
+			t.Errorf("message %d = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestQuotedFallbackDoesNotCount(t *testing.T) {
+	r := newRig(t)
+	mentionRoom(r)
+	r.once()
+	content := replyContent(r.say("first"), "agreed")
+	content["format"] = "org.matrix.custom.html"
+	content["formatted_body"] = `<mx-reply><blockquote><a href="https://matrix.to/#/` + bot + `">them</a></blockquote></mx-reply>agreed`
+	r.f.Post(roomA, alice, content)
+	r.once()
+	if got := r.texts(); len(got) != 0 {
+		t.Errorf("posted %q", got)
+	}
+}
+
+func TestGoneQuotedEventFallsBackToMentions(t *testing.T) {
+	r := newRig(t)
+	mentionRoom(r, "robot")
+	r.once()
+	content := replyContent("$gone:example.com", "why?")
+	content["m.mentions"] = map[string]any{"user_ids": []string{bot}}
+	r.f.Post(roomA, alice, content)
+	r.once()
+	if got := r.texts(); len(got) != 1 || !strings.Contains(got[0], "your message") || !strings.Contains(got[0], "(cannot be read)") {
+		t.Errorf("posted %q", got)
+	}
+}
+
+func TestQuotedStrangerIsWithheld(t *testing.T) {
+	const stranger = "@mallory:example.com"
+	r := newRig(t)
+	r.f.SetMember(roomA, stranger, "join", "Mallory Example")
+	r.object("owner", roomA, "chat", func(o *contract.Room) { o.AllowedSenders = []string{alice} })
+	r.once()
+	r.f.Post(roomA, alice, replyContent(r.f.Post(roomA, stranger, text("hidden words")), "what is that?"))
+	r.once()
+	got := r.texts()
+	if len(got) != 1 || !strings.Contains(got[0], "(withheld)") || strings.Contains(got[0], "hidden words") || strings.Contains(got[0], "Mallory") {
+		t.Errorf("posted %q", got)
+	}
+}
+
+func TestReplyIsKeptWhileTheQuotedEventFails(t *testing.T) {
+	r := newRig(t)
+	r.f.AddRoom(roomB, nil, map[string]string{bot: "Bot", alice: "Alice Example"})
+	r.pool("other", "other-token")
+	r.object("a", roomA, "chat")
+	r.object("b", roomB, "other")
+	r.once()
+	first := r.say("first")
+	r.once()
+	for range 5 { // every try of one call
+		r.f.FailNext("/event/", 502, 0)
+	}
+	r.f.Post(roomA, alice, replyContent(first, "why?"))
+	r.f.Post(roomB, alice, text("there"))
+	r.once()
+	r.want("other", "there")
+	if got := r.texts(); len(got) != 1 {
+		t.Fatalf("posted while the quoted message could not be read: %q", got)
+	}
+	r.once()
+	r.once()
+	if got := r.texts(); len(got) != 2 || !strings.Contains(got[1], "> first\nwhy?") {
+		t.Errorf("posted %q", got)
+	}
+}
+
+func TestEnabledSlashCommandRunsRaw(t *testing.T) {
+	r := newRig(t)
+	r.object("owner", roomA, "chat", func(o *contract.Room) {
+		o.MentionOnly, o.MentionWords, o.Allowed.Slash = true, []string{"robot"}, true
+	})
+	r.once()
+	r.say("@robot /compact @x/y")
+	r.say("@robot !ls")
+	r.once()
+	got := r.posted("chat")
+	if len(got) != 2 || got[0].FollowupText != `/compact \@x/y` || !strings.Contains(got[0].Text, `@robot /compact \@x/y`) {
+		t.Fatalf("posted %+v", got)
+	}
+	// Only a slash command is typed as it is.
+	if !strings.HasPrefix(got[1].FollowupText, "New message") {
+		t.Errorf("followup = %q", got[1].FollowupText)
+	}
 }
 
 func TestAttachmentText(t *testing.T) {

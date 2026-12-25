@@ -174,6 +174,9 @@ func ParseMessage(raw json.RawMessage) (contract.Message, error) {
 	}
 	m.Body = body
 	m.FormattedBody, _ = str(e.Content, "formatted_body")
+	if m.ReplyTo != "" {
+		m.FormattedBody = stripHTMLReplyFallback(m.FormattedBody)
+	}
 	if ids, ok := sub(e.Content, "m.mentions")["user_ids"].([]any); ok {
 		for _, id := range ids {
 			if s, ok := id.(string); ok {
@@ -219,6 +222,16 @@ func stripReplyFallback(body string) string {
 		i++
 	}
 	return strings.Join(lines[i:], "\n")
+}
+
+// stripHTMLReplyFallback drops the quote in front of the formatted body of a reply. It can link to
+// the people of the quoted message.
+func stripHTMLReplyFallback(html string) string {
+	const open, end = "<mx-reply>", "</mx-reply>"
+	if i := strings.LastIndex(html, end); strings.HasPrefix(html, open) && i >= 0 {
+		return html[i+len(end):]
+	}
+	return html
 }
 
 func newBody(content map[string]any) (string, bool) {

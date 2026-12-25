@@ -101,6 +101,17 @@ func (r *loopRoom) learn(jr *joinedRoom) {
 	}
 }
 
+// accountNames are what the users of own are called in the room.
+func (r *loopRoom) accountNames(own []string) []string {
+	var out []string
+	for _, id := range own {
+		if name := r.members[id]; name != "" {
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
 // Loop reads the sync stream of one connector object and posts the messages of its rooms. It keeps
 // its position and the place of each room (the last event posted or ignored) in the bot's account data. The position is
 // saved only after the messages before it were posted, or their room is held: a held room is read
