@@ -143,17 +143,20 @@ func TestReplyIsKeptWhileTheQuotedEventFails(t *testing.T) {
 	}
 }
 
-// A quoted event that always fails holds its room for five minutes, not for good.
+// A quoted event that always fails holds its room for five minutes, not for good, however many
+// replies meet it.
 func TestUnreadableQuotedEventIsGivenUp(t *testing.T) {
 	r := newRig(t)
 	r.object("owner", roomA, "chat")
 	r.once()
 	first := r.say("first")
 	r.once()
-	for range 20 {
+	for range 40 {
 		r.f.FailNext("/event/", 500, 0)
 	}
-	r.f.Post(roomA, alice, replyContent(first, "why?"))
+	for _, body := range []string{"why 1", "why 2", "why 3"} {
+		r.f.Post(roomA, alice, replyContent(first, body))
+	}
 	r.say("after")
 	r.once()
 	r.clock = r.clock.Add(4 * time.Minute)
@@ -163,8 +166,15 @@ func TestUnreadableQuotedEventIsGivenUp(t *testing.T) {
 	}
 	r.clock = r.clock.Add(2 * time.Minute)
 	r.once()
-	if got := r.texts(); len(got) != 3 || !strings.Contains(got[1], "(cannot be read)") || !strings.Contains(got[2], "after") {
-		t.Errorf("posted %q", got)
+	got := r.texts()
+	want := []string{"first", "why 1", "why 2", "why 3", "after"}
+	if len(got) != len(want) {
+		t.Fatalf("posted %q", got)
+	}
+	for i := range want {
+		if !strings.Contains(got[i], "\n"+want[i]+"\n") || strings.Contains(got[i], "(cannot be read)") != strings.HasPrefix(want[i], "why") {
+			t.Errorf("message %d = %q, want %q", i, got[i], want[i])
+		}
 	}
 }
 

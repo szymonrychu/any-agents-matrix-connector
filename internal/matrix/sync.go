@@ -56,8 +56,8 @@ type loopRoom struct {
 	name         string
 	members      map[string]string // user id to display name
 	reported     *string           // the reason the status has
-	unread       string            // the reply whose quoted message cannot be read
-	unreadSince  time.Time         // its first failure
+	unreadSince  time.Time         // the first failure to read a quoted message
+	unreadLast   time.Time         // and the last one; five quiet minutes start anew
 }
 
 func (r *loopRoom) reason() string {
