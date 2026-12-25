@@ -25,6 +25,12 @@ type AgentMatrixConnectorSpec struct {
 	// FollowupPrompt is a Go template for the messages after it.
 	// +kubebuilder:validation:MaxLength=65536
 	FollowupPrompt string `json:"followupPrompt,omitempty"`
+	// ReplyPrompt is a Go template for a message that replies to another one.
+	// +kubebuilder:validation:MaxLength=65536
+	ReplyPrompt string `json:"replyPrompt,omitempty"`
+	// FilePrompt is a Go template for a message with a file.
+	// +kubebuilder:validation:MaxLength=65536
+	FilePrompt string `json:"filePrompt,omitempty"`
 }
 
 // AgentMatrixConnectorStatus is written by the connector.

@@ -152,8 +152,8 @@ func (d Data) safe() Data {
 }
 
 // Neutralize takes from a text what Claude Code would act on and the room does not allow: a "/" or
-// "!" at the start, also behind white space and invisible characters, and "@path". A "!" is never
-// allowed.
+// "!" at the start, also behind white space and invisible characters, and "@path". A "!" is not
+// allowed yet.
 func Neutralize(s string, allowed contract.Allowed) string {
 	at := strings.IndexFunc(s, func(r rune) bool {
 		return !unicode.IsSpace(r) && !unicode.Is(unicode.Cc, r) && !unicode.Is(unicode.Cf, r)

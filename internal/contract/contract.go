@@ -28,6 +28,7 @@ type Room struct {
 	Connector                   string
 	RoomID, PoolRef             string
 	MentionOnly                 bool
+	MentionWords                []string
 	AllowedSenders              []string
 	StartPrompt, FollowupPrompt string // the room's, else the connector's, else the default
 	ReplyPrompt, FilePrompt     string

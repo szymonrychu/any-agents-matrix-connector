@@ -67,11 +67,17 @@ spec:
                       type: string
                     type: array
                 type: object
+              filePrompt:
+                maxLength: 65536
+                type: string
               followupPrompt:
                 maxLength: 65536
                 type: string
               homeserverURL:
                 pattern: ^https?://[^/?#@]+(/[^?#]*)?$
+                type: string
+              replyPrompt:
+                maxLength: 65536
                 type: string
               startPrompt:
                 maxLength: 65536
