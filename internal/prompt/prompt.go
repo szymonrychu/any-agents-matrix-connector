@@ -6,12 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"text/template"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/szymonrychu/any-agents-matrix-connector/internal/contract"
+	"github.com/szymonrychu/any-agents-matrix-connector/internal/policy"
 	"github.com/szymonrychu/any-agents-matrix-connector/internal/safetext"
 )
 
@@ -97,23 +98,30 @@ func Compile(s Sources) (*Prompts, error) {
 	return p, nil
 }
 
-// Fill gives both prompts for one message. A reply or a file is its own text: it is the whole
-// later message, and the .text of the start prompt.
+// Fill gives both prompts for one message, without what Claude Code would act on and the room
+// does not allow. A "!" is not allowed yet.
 func (p *Prompts) Fill(d Data) (start, followup string, err error) {
-	d = d.safe()
-	switch {
-	case d.File != nil && d.Quoted != nil:
+	safe := d.safe()
+	if start, followup, err = p.render(safe); err != nil {
+		return "", "", err
+	}
+	// What the templates give without the stranger's words shows which marker is the owner's own.
+	ownStart, ownFollowup, err := p.render(safe.harmless())
+	if err != nil {
+		ownStart, ownFollowup = "", ""
+	}
+	return guard(start, ownStart, d.Allowed), guard(followup, ownFollowup, d.Allowed), nil
+}
+
+// render fills the templates. A reply or a file is its own text: it is the whole later message,
+// and the .text of the start prompt.
+func (p *Prompts) render(d Data) (start, followup string, err error) {
+	if d.File != nil {
 		if d.Text, err = fill(p.file, d); err != nil {
 			return "", "", fmt.Errorf("filePrompt: %w", err)
 		}
-		if d.Text, err = fill(p.reply, d); err != nil {
-			return "", "", fmt.Errorf("replyPrompt: %w", err)
-		}
-	case d.File != nil:
-		if d.Text, err = fill(p.file, d); err != nil {
-			return "", "", fmt.Errorf("filePrompt: %w", err)
-		}
-	case d.Quoted != nil:
+	}
+	if d.Quoted != nil {
 		if d.Text, err = fill(p.reply, d); err != nil {
 			return "", "", fmt.Errorf("replyPrompt: %w", err)
 		}
@@ -130,11 +138,11 @@ func (p *Prompts) Fill(d Data) (start, followup string, err error) {
 	return start, followup, nil
 }
 
-// safe cuts and disarms every field a stranger chose.
+// safe cuts every field a stranger chose and takes the file references out of it.
 func (d Data) safe() Data {
-	line := func(s string, n int) string { return Neutralize(safetext.Limit(s, n), d.Allowed) }
+	line := func(s string, n int) string { return References(safetext.Limit(s, n), d.Allowed) }
 	d.Room, d.Sender = line(d.Room, maxName), line(d.Sender, maxName)
-	d.Text = Neutralize(d.Text, d.Allowed)
+	d.Text = References(d.Text, d.Allowed)
 	if d.Quoted != nil {
 		q := *d.Quoted
 		q.EventID, q.Sender, q.Text = line(q.EventID, maxEventID), line(q.Sender, maxName), line(q.Text, maxQuoted)
@@ -151,34 +159,107 @@ func (d Data) safe() Data {
 	return d
 }
 
-// Neutralize takes from a text what Claude Code would act on and the room does not allow: a "/" or
-// "!" at the start, also behind white space and invisible characters, and "@path". A "!" is not
-// allowed yet.
-func Neutralize(s string, allowed contract.Allowed) string {
-	at := strings.IndexFunc(s, func(r rune) bool {
-		return !unicode.IsSpace(r) && !unicode.Is(unicode.Cc, r) && !unicode.Is(unicode.Cf, r)
-	})
-	if at >= 0 {
-		switch {
-		case s[at] == '/' && !allowed.Slash:
-			s = noSlash + s[:at] + s[at+1:]
-		case s[at] == '!':
-			s = noShell + s[:at] + s[at+1:]
+// harmless is d with a stand-in for every word of a stranger.
+func (d Data) harmless() Data {
+	x := func(s *string) {
+		if *s != "" {
+			*s = "x"
 		}
 	}
+	x(&d.Room)
+	x(&d.Sender)
+	x(&d.Text)
+	if d.Quoted != nil {
+		q := *d.Quoted
+		x(&q.EventID)
+		x(&q.Sender)
+		x(&q.Text)
+		d.Quoted = &q
+	}
+	if d.File != nil {
+		f := *d.File
+		x(&f.Name)
+		x(&f.Type)
+		d.File = &f
+	}
+	return d
+}
+
+// guard puts a note in place of the "/" of a command or the "!" that the finished prompt starts
+// with, unless the template itself starts with it.
+func guard(prompt, own string, allowed contract.Allowed) string {
+	at := policy.Visible(prompt)
+	if at < 0 {
+		return prompt
+	}
+	var note string
+	switch {
+	case prompt[at] == '!':
+		note = noShell
+	case !allowed.Slash && policy.IsCommand(prompt):
+		note = noSlash
+	default:
+		return prompt
+	}
+	if i := policy.Visible(own); i >= 0 && own[i] == prompt[at] {
+		return prompt
+	}
+	return note + prompt[:at] + prompt[at+1:]
+}
+
+var (
+	extension = regexp.MustCompile(`\.[0-9]*[A-Za-z][A-Za-z0-9]{0,7}$`)
+	resource  = regexp.MustCompile(`^[A-Za-z0-9_-]+:.`)
+	matrixID  = regexp.MustCompile(`^[a-z0-9._=+-]+:([A-Za-z0-9-]+\.)+[A-Za-z]{2,}(:[0-9]+)?$`)
+)
+
+// References puts "\" before every "@" that would make Claude Code attach a path, unless the room
+// allows it. Claude Code (2.1.346) takes an "@" only at the start, after white space or after one
+// of four full stops and marks, and drops the punctuation behind the path.
+func References(s string, allowed contract.Allowed) string {
 	if allowed.Files {
 		return s
 	}
 	var b strings.Builder
-	prev := utf8.RuneError
-	for _, r := range s {
-		if r == '@' && !unicode.IsLetter(prev) && !unicode.IsDigit(prev) {
+	prev := ' '
+	for i, r := range s {
+		if r == '@' && (policy.IsSpace(prev) || strings.ContainsRune("\u3002\u3001\uff1f\uff01", prev)) && isPath(s[i+1:]) {
 			b.WriteByte('\\')
 		}
 		b.WriteRune(r)
-		prev = r
+		// The paste into the terminal drops control characters.
+		if policy.IsSpace(r) || !unicode.Is(unicode.Cc, r) {
+			prev = r
+		}
 	}
 	return b.String()
+}
+
+// isPath tells whether what follows an "@" reads as a path or an MCP resource, not as a name.
+func isPath(rest string) bool {
+	token, quoted := "", false
+	if after, ok := strings.CutPrefix(rest, `"`); ok {
+		token, _, quoted = strings.Cut(after, `"`)
+	}
+	if !quoted {
+		token = rest
+		if end := strings.IndexFunc(token, policy.IsSpace); end >= 0 {
+			token = token[:end]
+		}
+	}
+	if strings.HasPrefix(token, ".") || strings.HasPrefix(token, "~") {
+		return true
+	}
+	if !quoted {
+		token = strings.TrimRightFunc(token, func(r rune) bool {
+			return r != '/' && r != '_' && (r > unicode.MaxASCII || !unicode.IsLetter(r) && !unicode.IsDigit(r))
+		})
+		token, _, _ = strings.Cut(token, "#")
+	}
+	if matrixID.MatchString(token) {
+		return false
+	}
+	return strings.Contains(token, "/") || extension.MatchString(token) || resource.MatchString(token)
 }
 
 func compile(name, text, fallback string) (*template.Template, error) {

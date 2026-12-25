@@ -226,7 +226,7 @@ func TestRunEndsOnAnotherUser(t *testing.T) {
 
 func TestMessageAfterARefusedOneArrives(t *testing.T) {
 	r := newRig(t)
-	r.object("owner", roomA, "chat", func(o *contract.Room) { o.Allowed.Slash = true })
+	r.object("owner", roomA, "chat")
 	r.once()
 	r.op.RefuseText("/exit")
 	r.say("/exit")

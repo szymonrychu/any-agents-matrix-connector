@@ -118,38 +118,43 @@ func TestOwnTemplate(t *testing.T) {
 	}
 }
 
-// Claude Code runs a "/" or "!" at the start as a command and attaches the file of an "@path".
+// The filter acts only where Claude Code would: a command or "!" at the start of the finished
+// prompt, and an "@" that would attach a path.
 func TestNeutralize(t *testing.T) {
 	const slash, shell = "[slash command not allowed in this room] ", "[shell command not allowed in this room] "
+	for _, text := range []string{"@alice hi", "@robot hello", "a@example.org", "https://example.org/@user/post", "/compact", "!ls", "@alice: ok"} {
+		if start, followup := fill(t, "", "", text); !strings.Contains(start, "\n"+text+"\n") || followup != start {
+			t.Errorf("%q with the default templates: %q", text, followup)
+		}
+	}
 	none, slashes, files := contract.Allowed{}, contract.Allowed{Slash: true}, contract.Allowed{Files: true}
 	for _, tt := range []struct {
 		allowed  contract.Allowed
 		in, want string
 	}{
-		{none, "/compact keep", slash + "compact keep"},
-		{none, "\u200b\n /x", slash + "\u200b\n x"},
+		{none, "/etc/hosts", "/etc/hosts"},
+		{none, "/ 5", "/ 5"},
 		{none, "hi /x !y", "hi /x !y"},
-		{none, "@/etc/hosts", `\@/etc/hosts`},
-		{none, "see @a", `see \@a`},
-		{none, "a@example.org", "a@example.org"},
-		{none, " !ls @a", shell + ` ls \@a`},
-		{slashes, "/compact @x", `/compact \@x`},
-		{slashes, "!ls", shell + "ls"},
-		{files, "/x @y", slash + "x @y"},
+		{none, "@Makefile @bob:example.com x(@/a `@/b`", "@Makefile @bob:example.com x(@/a `@/b`"},
+		{none, "/compact x", slash + "compact x"},
 		{none, "!ls", shell + "ls"},
 		{none, " \u200b!ls", shell + " \u200bls"},
 		{none, "!!ls", shell + "!ls"},
-		{none, "! /x", shell + " /x"},
-		{none, "/!ls", slash + "!ls"},
-		{none, "/ !ls", slash + " !ls"},
+		{none, "/!ls", "/!ls"},
+		{none, "@/etc/hosts", `\@/etc/hosts`},
+		{none, "see @../x", `see \@../x`},
+		{none, "@~/k, @.env and @notes.md.", `\@~/k, \@.env and \@notes.md.`},
+		{none, "ok\u3002@a/b \x1b@c/d", "ok\u3002\\@a/b \x1b\\@c/d"},
+		{none, `@"my file.txt" @db:users`, `\@"my file.txt" \@db:users`},
+		{slashes, "/compact x", "/compact x"},
+		{slashes, "!ls", shell + "ls"},
+		{files, "@/etc/hosts", "@/etc/hosts"},
 	} {
-		if got := prompt.Neutralize(tt.in, tt.allowed); got != tt.want {
-			t.Errorf("Neutralize(%q, %+v) = %q, want %q", tt.in, tt.allowed, got, tt.want)
+		if got, _ := fillWith(t, prompt.Sources{Start: "{{ .text }}"}, prompt.Data{Text: tt.in, Allowed: tt.allowed}); got != tt.want {
+			t.Errorf("%q, %+v: %q, want %q", tt.in, tt.allowed, got, tt.want)
 		}
 	}
-	for text, want := range map[string]string{"/x @y": slash + `x \@y`, "!ls": shell + "ls"} {
-		if start, _ := fillWith(t, prompt.Sources{Start: "{{ .text }}"}, prompt.Data{Text: text}); start != want {
-			t.Errorf("start = %q, want %q", start, want)
-		}
+	if start, _ := fill(t, "/review {{ .text }}", "", "!x"); start != "/review !x" {
+		t.Errorf("the owner's own command: %q", start)
 	}
 }

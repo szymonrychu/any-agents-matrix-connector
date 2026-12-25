@@ -129,21 +129,40 @@ func linksTo(html, id string) bool {
 
 var commandName = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9:_-]*$`)
 
-// Command gives the slash command of a message, without one leading mention word, and whether it
-// is one: a "/" first, also behind white space and invisible characters, then a command name.
+// IsSpace is white space as Claude Code's parser (JavaScript) has it.
+func IsSpace(r rune) bool { return r == '\ufeff' || r != '\u0085' && unicode.IsSpace(r) }
+
+// Visible is the index of the first character that a reader sees, -1 without one: white space,
+// control and format characters are passed over.
+func Visible(s string) int {
+	return strings.IndexFunc(s, func(r rune) bool {
+		return !unicode.IsSpace(r) && !unicode.Is(unicode.Cc, r) && !unicode.Is(unicode.Cf, r)
+	})
+}
+
+// IsCommand tells whether Claude Code would run text as a slash command: a "/" first, then a
+// command name. Invisible characters count for nothing.
+func IsCommand(text string) bool {
+	at := Visible(text)
+	if at < 0 || text[at] != '/' {
+		return false
+	}
+	name := text[at+1:]
+	if end := strings.IndexFunc(name, IsSpace); end >= 0 {
+		name = name[:end]
+	}
+	return commandName.MatchString(strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, name))
+}
+
+// Command gives a message without one leading mention word, and whether it is a slash command.
 func Command(body string, mentionWords []string) (string, bool) {
 	text := stripMention(body, mentionWords)
-	start := strings.TrimLeftFunc(text, func(r rune) bool {
-		return unicode.IsSpace(r) || unicode.Is(unicode.Cc, r) || unicode.Is(unicode.Cf, r)
-	})
-	rest, ok := strings.CutPrefix(start, "/")
-	if !ok {
-		return "", false
-	}
-	if end := strings.IndexFunc(rest, unicode.IsSpace); end >= 0 {
-		rest = rest[:end]
-	}
-	return text, commandName.MatchString(rest)
+	return text, IsCommand(text)
 }
 
 // stripMention removes a mention word from the start of body, with or without "@", as a whole
