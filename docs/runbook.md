@@ -39,7 +39,7 @@ Logs carry ids, sizes and reason codes, never message text, names or tokens. On 
 
 It is counted `ignored`. With `trigger: Mention` it has to reply to the bot, hold a word of `mentionWords` (without them: a display name of the bot in that room), or mention the bot for real while the list is empty or a display name holds a listed word. Words match whole and exactly, Polish letters and endings included. A file without a caption counts only as a reply. A new word works from the next message; ignored ones do not come back.
 
-`quoted message not read` in the log: the homeserver did not give the message that a reply answers. The reply is not lost; the room is read again at the next pass, and its later messages wait.
+`quoted message not read` in the log: the homeserver did not give the message that a reply answers. The room is read again at the next pass, and its later messages wait. After 5 minutes of failures the reply is posted all the same, saying that the quoted message cannot be read. The wait starts again when the connector restarts, and a room reads at most 500 events back.
 
 ## Held rooms
 

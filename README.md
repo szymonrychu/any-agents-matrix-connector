@@ -66,7 +66,7 @@ With `trigger: All`, every message. With `trigger: Mention`, one of:
 
 - a reply to a message of the bot (its user or a `bridge.selfIDs` user);
 - a text or caption that holds a word: a whole word, case ignored, `@` optional. The words are `mentionWords`, or, without them, the display names of the bot in that room. Polish letters and inflected forms must match exactly;
-- a real mention, when `mentionWords` is empty or a display name of the bot holds one of the words.
+- a real mention, when `mentionWords` is empty or a display name of the bot holds one of the words. In a reply only a picked name counts, which comes with a link: `m.mentions` can be copied from the quoted message.
 
 A file without a caption counts only as a reply to the bot. Edits and the quote inside a reply do not count. `mentionWords` takes at most 10 words of 1 to 64 characters and needs `trigger: Mention`.
 
@@ -107,8 +107,9 @@ With the built in templates text stands before the message, so a `/` in it chang
 - A suffix that a bridge adds to the display name is part of the name; list `mentionWords` then.
 - A word next to a letter does not match, emoji words too.
 - With `enableExclCommands` off, `!` is not checked. The text that the templates put in front of the message is what keeps it from running, so a template of your own must not start with `{{ .text }}` or another field a stranger can write; coming versions of the session operator no longer block `!`.
-- A bare name after `@`, such as `@Makefile` or a directory without `/`, is left as typed, and Claude Code attaches it.
-- An MCP resource written like a Matrix user id (`server:name.tld`) is left as typed.
+- With `enableAtCommands` off, a `\` goes before an `@` whose word holds `/`, starts with `~` or `.`, or has a common file ending. Anything else is left as typed, and Claude Code attaches it if it exists: a bare name such as `@Makefile`, a directory without `/`, a file with another ending, an MCP resource without `://`.
+
+### The objects for the tools
 
 Two more objects give the agent its tools. They belong with the Agents, not in the chart of the connector:
 
