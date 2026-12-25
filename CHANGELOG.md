@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.3 - 2026-12-25
+
+No CRD change.
+
+### Changed
+
+- Upgraded `jsonschema-go`, which validates the arguments of the MCP tools, to v0.4.4: fixes around `json.Number` and reference cycles.
+
 ## v0.5.2 - 2026-12-25
 
 No CRD change.
