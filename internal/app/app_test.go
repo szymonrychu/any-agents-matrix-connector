@@ -54,7 +54,7 @@ func TestMessageToAnswer(t *testing.T) {
 	create(t, c,
 		secret(c, "chat-token", "chat-token"),
 		secret(c, "first-token", first.Token),
-		connector(c, "first", bot, first.URL),
+		owned(connector(c, "first", bot, first.URL), alice),
 		room(c, "owner", "first", "!owner:example.com"),
 	)
 
@@ -84,7 +84,9 @@ func TestMessageToAnswer(t *testing.T) {
 	})
 
 	say(first, "!owner:example.com", "hello")
-	eventually(t, "the message at the pool", func() bool { return posted(op, c.Namespace, "hello") })
+	eventually(t, "the message of an owner at the pool", func() bool {
+		return posted(op, c.Namespace, "hello") && posted(op, c.Namespace, "Message of an owner: ")
+	})
 
 	session := connect(t, "http://"+toolsAddr+"/mcp", headers{
 		"Authorization": "Bearer tools-token", "X-Aaso-Namespace": c.Namespace,
@@ -117,7 +119,9 @@ func TestMessageToAnswer(t *testing.T) {
 	other := room(c, "other", "second", "!other:example.com")
 	create(t, c, tok, connector(c, "second", secondBot, rotating.url), other)
 	say(second, "!other:example.com", "from the second")
-	eventually(t, "the message of the second connector", func() bool { return posted(op, c.Namespace, "from the second") })
+	eventually(t, "the message of the second connector", func() bool {
+		return posted(op, c.Namespace, "from the second") && posted(op, c.Namespace, "Message, not from an owner: ")
+	})
 
 	rotating.token.Store("bot-2")
 	tok.Data["token"] = []byte("bot-2")
@@ -195,6 +199,11 @@ func connector(c *crdtest.Cluster, name, userID, homeserver string) *v1alpha1.Ag
 		HomeserverURL: homeserver, UserID: userID,
 		AccessTokenSecretRef: v1alpha1.SecretKeyRef{Name: name + "-token", Key: "token"},
 	}}
+}
+
+func owned(c *v1alpha1.AgentMatrixConnector, owners ...string) *v1alpha1.AgentMatrixConnector {
+	c.Spec.Owners = owners
+	return c
 }
 
 func room(c *crdtest.Cluster, name, connector, roomID string) *v1alpha1.AgentMatrixRoom {

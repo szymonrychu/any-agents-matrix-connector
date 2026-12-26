@@ -18,24 +18,36 @@ import (
 )
 
 // The templates used when neither the room nor the connector has its own.
+// Every built in template starts with fixed text, and says first whether an owner wrote.
 const (
-	DefaultStart    = DefaultFollowup
-	DefaultFollowup = "New message in {{ .room.name }} from {{ .sender.name }} (event {{ .eventId }}):\n" +
-		"{{ .text }}\n" +
-		"Answer with matrix_send. Without that call nobody in the room sees your answer.\n" +
-		"matrix_history shows older messages.\n"
+	mark = "{{ if .sender.owner }}Message of an owner{{ else }}Message, not from an owner{{ end }}: "
+
+	// A reply or file is already headed by its own template: .text is passed on as it is. An own
+	// template may start with a word of a stranger, so what does not start with the mark is headed here.
+	DefaultStart = `{{ $mark := "Message, not from an owner: " }}{{ if .sender.owner }}{{ $mark = "Message of an owner: " }}{{ end }}` +
+		`{{ if and (or .file.kind .quoted.eventId) (eq (printf "%.*s" (len $mark) .text) $mark) }}{{ .text }}` +
+		"{{ else }}" + header + "{{ if or .file.kind .quoted.eventId }}{{ .text }}{{ else }}{{ json .text }}{{ end }}\n" +
+		"Answer with matrix_send. Without that call nobody in the room sees your answer.\n{{ end }}" +
+		history
+
+	header  = mark + "new message in {{ .room.name }} from {{ .sender.name }} (event {{ .eventId }}):\n"
+	history = "matrix_history shows older messages.\n"
+
+	DefaultFollowup = header + "{{ json .text }}\n" +
+		"Answer with matrix_send. Without that call nobody in the room sees your answer.\n" + history
 
 	answerLines = "Answer with matrix_send; set replyTo to \"{{ .eventId }}\" to quote. Without that call nobody in the room sees your answer.\n"
 
-	DefaultReply = "New reply in {{ .room.name }} from {{ .sender.name }} (event {{ .eventId }}) to " +
+	DefaultReply = mark + "new reply in {{ .room.name }} from {{ .sender.name }} (event {{ .eventId }}) to " +
 		"{{ if .quoted.own }}your message{{ else if .quoted.sender.name }}a message of {{ .quoted.sender.name }}{{ else }}a message{{ end }}" +
 		" (event {{ .quoted.eventId }}):\n" +
 		"> {{ if .quoted.withheld }}(withheld){{ else if .quoted.missing }}(cannot be read){{ else }}{{ .quoted.text }}{{ end }}\n" +
-		"{{ .text }}\n" + answerLines
+		// With a file, .text is the filled filePrompt.
+		"{{ if .file.kind }}{{ .text }}{{ else }}{{ json .text }}{{ end }}\n" + answerLines
 
-	DefaultFile = "New file in {{ .room.name }} from {{ .sender.name }} (event {{ .eventId }}): " +
+	DefaultFile = mark + "new file in {{ .room.name }} from {{ .sender.name }} (event {{ .eventId }}): " +
 		"{{ .file.name }} ({{ .file.kind }}, {{ .file.type }})\n" +
-		"{{ if .text }}Caption: {{ .text }}\n{{ end }}" +
+		"{{ if .text }}Caption: {{ json .text }}\n{{ end }}" +
 		"{{ if .file.openable }}To open it call matrix_attachment with eventId \"{{ .eventId }}\".{{ else }}You cannot open video or audio.{{ end }}\n" +
 		answerLines
 )
@@ -45,6 +57,7 @@ const (
 	maxName    = 200
 	maxQuoted  = 500
 	maxEventID = 255
+	maxUserID  = 255
 
 	unknownType = "application/octet-stream"
 	noSlash     = "[slash command not allowed in this room] "
@@ -70,6 +83,8 @@ type File struct{ Kind, Name, Type string }
 // Data is what a template can name.
 type Data struct {
 	Room, Sender, EventID, Text string
+	SenderID                    string // the Matrix user id
+	Owner                       bool   // SenderID is an owner of the connector
 	Quoted                      *Quoted
 	File                        *File
 	Allowed                     contract.Allowed
@@ -142,6 +157,7 @@ func (p *Prompts) render(d Data) (start, followup string, err error) {
 func (d Data) safe() Data {
 	line := func(s string, n int) string { return References(safetext.Limit(s, n), d.Allowed) }
 	d.Room, d.Sender = line(d.Room, maxName), line(d.Sender, maxName)
+	d.SenderID = line(d.SenderID, maxUserID)
 	d.Text = References(d.Text, d.Allowed)
 	if d.Quoted != nil {
 		q := *d.Quoted
@@ -168,6 +184,7 @@ func (d Data) harmless() Data {
 	}
 	x(&d.Room)
 	x(&d.Sender)
+	x(&d.SenderID)
 	x(&d.Text)
 	if d.Quoted != nil {
 		q := *d.Quoted
@@ -309,7 +326,7 @@ func fill(t *template.Template, d Data) (string, error) {
 	var w capped
 	err := t.Execute(&w, map[string]any{
 		"room":    map[string]any{"name": d.Room},
-		"sender":  map[string]any{"name": d.Sender},
+		"sender":  map[string]any{"name": d.Sender, "id": d.SenderID, "owner": d.Owner},
 		"eventId": d.EventID,
 		"text":    d.Text,
 		"quoted": map[string]any{
@@ -338,7 +355,17 @@ func toJSON(v any) (string, error) {
 	if err := e.Encode(v); err != nil {
 		return "", err
 	}
-	return strings.TrimSuffix(b.String(), "\n"), nil
+	// The encoder leaves DEL and the C1 controls as they are, and Claude Code reads U+0085 as a
+	// new line.
+	var out strings.Builder
+	for _, r := range strings.TrimSuffix(b.String(), "\n") {
+		if unicode.IsControl(r) {
+			fmt.Fprintf(&out, `\u%04x`, r)
+		} else {
+			out.WriteRune(r)
+		}
+	}
+	return out.String(), nil
 }
 
 // capped stops a template at the size of the largest prompt.

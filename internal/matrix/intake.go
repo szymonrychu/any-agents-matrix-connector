@@ -179,7 +179,8 @@ func (l *Loop) post(ctx context.Context, room contract.Room, state *loopRoom, m 
 	if sender == "" {
 		sender = m.Sender
 	}
-	data := prompt.Data{Room: name, Sender: sender, EventID: m.EventID, Text: m.Body, Quoted: q, Allowed: room.Allowed}
+	data := prompt.Data{Room: name, Sender: sender, SenderID: m.Sender, Owner: slices.Contains(l.con.Owners, m.Sender),
+		EventID: m.EventID, Text: m.Body, Quoted: q, Allowed: room.Allowed}
 	if f := m.Media; f != nil {
 		data.File = &prompt.File{Kind: f.Kind, Name: f.Name, Type: f.Mime}
 	}

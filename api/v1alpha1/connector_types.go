@@ -19,6 +19,10 @@ type AgentMatrixConnectorSpec struct {
 	UserID               string        `json:"userID"`
 	AccessTokenSecretRef SecretKeyRef  `json:"accessTokenSecretRef"`
 	Bridge               *MatrixBridge `json:"bridge,omitempty"`
+	// Owners are the exact Matrix user ids whose messages the prompts mark as from an owner.
+	// +kubebuilder:validation:items:MaxLength=255
+	// +kubebuilder:validation:items:Pattern=`^@[^:]+:.+$`
+	Owners []string `json:"owners,omitempty"`
 	// StartPrompt is a Go template for the message that starts a session.
 	// +kubebuilder:validation:MaxLength=65536
 	StartPrompt string `json:"startPrompt,omitempty"`

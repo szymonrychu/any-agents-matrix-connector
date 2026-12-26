@@ -138,7 +138,7 @@ func TestReplyIsKeptWhileTheQuotedEventFails(t *testing.T) {
 	}
 	r.once()
 	r.once()
-	if got := r.texts(); len(got) != 2 || !strings.Contains(got[1], "> first\nwhy?") {
+	if got := r.texts(); len(got) != 2 || !strings.Contains(got[1], "> first\n\"why?\"") {
 		t.Errorf("posted %q", got)
 	}
 }
@@ -173,7 +173,7 @@ func TestUnreadableQuotedEventIsGivenUp(t *testing.T) {
 		t.Fatalf("posted %q", got)
 	}
 	for i := range want {
-		if !strings.Contains(got[i], "\n"+want[i]+"\n") || strings.Contains(got[i], "(cannot be read)") != strings.HasPrefix(want[i], "why") {
+		if !strings.Contains(got[i], "\n\""+want[i]+"\"\n") || strings.Contains(got[i], "(cannot be read)") != strings.HasPrefix(want[i], "why") {
 			t.Errorf("message %d = %q, want %q", i, got[i], want[i])
 		}
 	}
@@ -201,7 +201,7 @@ func TestQuotedEventFailureAfterAnOutageWaitsAgain(t *testing.T) {
 		t.Fatalf("posted after one failure: %q", got)
 	}
 	r.once()
-	if got := r.texts(); len(got) != 3 || !strings.Contains(got[1], "> first\nwhy?") || !strings.Contains(got[2], "> first\nagain?") {
+	if got := r.texts(); len(got) != 3 || !strings.Contains(got[1], "> first\n\"why?\"") || !strings.Contains(got[2], "> first\n\"again?\"") {
 		t.Errorf("posted %q", got)
 	}
 }
@@ -246,7 +246,7 @@ func TestEnabledCommandsRunRaw(t *testing.T) {
 			r.say("@robot !cat @x/y")
 			r.once()
 			got := r.posted("chat")
-			if len(got) != 2 || !strings.Contains(got[0].Text, `@robot /compact \@x/y`) || !strings.Contains(got[1].Text, `@robot !cat \@x/y`) {
+			if len(got) != 2 || !strings.Contains(got[0].Text, `"@robot /compact \\@x/y"`) || !strings.Contains(got[1].Text, `"@robot !cat \\@x/y"`) {
 				t.Fatalf("posted %+v", got)
 			}
 			for i, want := range tt.raw {
@@ -272,7 +272,7 @@ func TestAttachmentText(t *testing.T) {
 		},
 		"PDF with caption": {
 			map[string]any{"msgtype": "m.file", "body": "the bill", "filename": "bill.pdf", "url": "mxc://example.com/2", "info": map[string]any{"mimetype": "application/pdf"}},
-			[]string{"bill.pdf", "application/pdf", "Caption: the bill", "matrix_attachment with eventId"},
+			[]string{"bill.pdf", "application/pdf", "Caption: \"the bill\"", "matrix_attachment with eventId"},
 		},
 	}
 	for name, tt := range tests {

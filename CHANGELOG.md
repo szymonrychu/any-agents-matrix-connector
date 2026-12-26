@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.6.0 - 2026-12-26
+
+Upgrade the CRD chart too: `AgentMatrixConnector` has the new field `owners`.
+
+### Added
+
+- `owners` of `AgentMatrixConnector`: the exact user ids whose messages are marked as from an owner. Templates have `.sender.id` and `.sender.owner`.
+
+### Changed
+
+- The built in prompts start with `Message of an owner:` or `Message, not from an owner:` and print the text and caption as one JSON string. The built in `startPrompt` no longer puts a second header before a reply or file.
+- `json` also escapes DEL and the C1 control characters, U+0085 among them.
+
 ## v0.5.4 - 2026-12-26
 
 No CRD change.
