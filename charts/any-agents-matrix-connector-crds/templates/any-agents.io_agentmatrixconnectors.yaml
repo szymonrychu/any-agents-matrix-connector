@@ -76,6 +76,12 @@ spec:
               homeserverURL:
                 pattern: ^https?://[^/?#@]+(/[^?#]*)?$
                 type: string
+              owners:
+                items:
+                  maxLength: 255
+                  pattern: ^@[^:]+:.+$
+                  type: string
+                type: array
               replyPrompt:
                 maxLength: 65536
                 type: string

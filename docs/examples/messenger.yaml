@@ -18,6 +18,7 @@ spec:
   homeserverURL: https://matrix.example.com
   userID: "@bot:example.com"
   accessTokenSecretRef: {name: matrix-bot, key: token}
+  owners: ["@alice:example.com"] # their messages are marked as from an owner
   bridge: # only for bridged chats
     botIDs: ["@facebookbot:example.com"] # the bridge itself
     selfIDs: ["@facebook_1000:example.com"] # the bot as the bridge shows it

@@ -54,7 +54,7 @@ Values (see [values.yaml](charts/any-agents-matrix-connector/values.yaml) for al
 
 [docs/examples/messenger.yaml](docs/examples/messenger.yaml) has a full set. Create the connector first, then the rooms. A room object that is added later starts at that moment: older messages do not reach the agent. On the first start the connector goes on after the bot's last read message; from then on it keeps its place in each room itself, so another client that marks messages as read changes nothing.
 
-`AgentMatrixConnector` (`amc`) is one Matrix account: `homeserverURL`, `userID`, `accessTokenSecretRef`, `bridge.botIDs` and `bridge.selfIDs` for bridged chats, `startPrompt` and `followupPrompt`.
+`AgentMatrixConnector` (`amc`) is one Matrix account: `homeserverURL`, `userID`, `accessTokenSecretRef`, `bridge.botIDs` and `bridge.selfIDs` for bridged chats, `startPrompt` and `followupPrompt`, and `owners`: the exact user ids whose messages are marked as from an owner.
 
 `AgentMatrixRoom` (`amr`) is one room: `connectorRef`, `roomID`, `poolRef`, `trigger` (`All` or `Mention`), `allowedSenders`, and prompts that win over those of the connector, plus `mentionWords`, `enableSlashCommands`, `enableAtCommands` and `enableExclCommands`.
 
@@ -79,12 +79,16 @@ They are Go templates with these fields, empty where they do not apply:
 | Field | What |
 |---|---|
 | `.room.name`, `.sender.name`, `.eventId` | the room, who wrote, the message |
+| `.sender.id`, `.sender.owner` | the user id of who wrote; true when it is in the connector's `owners` (the display name never counts) |
 | `.text` | the message, or the caption of a file |
+| `.headed` | in `startPrompt`: `.text` is a reply or file that the built in template already headed |
 | `.quoted.eventId`, `.quoted.sender.name`, `.quoted.text` | the message replied to, at most 500 characters |
 | `.quoted.own`, `.quoted.withheld`, `.quoted.missing` | it is the bot's; its sender is not in `allowedSenders`, so only its id is there; it cannot be read |
 | `.file.kind`, `.file.name`, `.file.type`, `.file.openable` | `image`, `file`, `video`, `audio` or `sticker`; false for video and audio |
 
-`json` quotes a value.
+`json` quotes a value as one line.
+
+The built in templates start with `Message of an owner:` or `Message, not from an owner:` and print the text and the caption with `json`, so no message can add a line or imitate that start. A template of your own says nothing about owners unless it uses `.sender.owner`. Once you rely on the mark, every template of your own must start with fixed text or with its own `.sender.owner` statement, never with a field a stranger can write. Commands typed raw (`/` and `!`, see below) carry no mark. The built in `startPrompt` passes on a reply or file of the built in `replyPrompt` or `filePrompt`, and puts its own header before that of a template of yours.
 
 ### What a message can make Claude Code do
 
@@ -102,7 +106,6 @@ With the built in templates text stands before the message, so a `/` in it chang
 
 ### Known limits
 
-- With the built in `startPrompt`, a reply or file that opens a session repeats the header and the answer lines.
 - A message in a thread carries a fallback reply and is treated as a reply.
 - A suffix that a bridge adds to the display name is part of the name; list `mentionWords` then.
 - A word next to a letter does not match, emoji words too.

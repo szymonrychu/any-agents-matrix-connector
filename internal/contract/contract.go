@@ -20,6 +20,7 @@ type Connector struct {
 	HomeserverURL, UserID string
 	AccessToken           config.Secret
 	BotIDs, SelfIDs       []string
+	Owners                []string // user ids
 }
 
 // Room is an AgentMatrixRoom object.

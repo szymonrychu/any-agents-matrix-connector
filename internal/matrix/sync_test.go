@@ -2,6 +2,7 @@ package matrix
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -109,12 +110,17 @@ func (r *rig) say(body string) string { return r.f.Post(roomA, alice, text(body)
 
 func (r *rig) posted(pool string) []contract.PoolMessage { return r.op.Messages(ns, pool) }
 
-// bodies are the said texts that reached the pool, in order: the second line of the default prompt.
+// bodies are the said texts that reached the pool, in order: the second line of the default prompt,
+// a JSON string.
 func (r *rig) bodies(pool string) string {
 	var out []string
 	for _, m := range r.posted(pool) {
 		lines := strings.Split(m.Text, "\n")
-		out = append(out, lines[1])
+		var body string
+		if err := json.Unmarshal([]byte(lines[1]), &body); err != nil {
+			r.t.Fatalf("%q: %v", m.Text, err)
+		}
+		out = append(out, body)
 	}
 	return strings.Join(out, ",")
 }

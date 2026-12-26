@@ -18,24 +18,35 @@ import (
 )
 
 // The templates used when neither the room nor the connector has its own.
+// Every built in template starts with fixed text, and says first whether an owner wrote.
 const (
-	DefaultStart    = DefaultFollowup
-	DefaultFollowup = "New message in {{ .room.name }} from {{ .sender.name }} (event {{ .eventId }}):\n" +
-		"{{ .text }}\n" +
-		"Answer with matrix_send. Without that call nobody in the room sees your answer.\n" +
-		"matrix_history shows older messages.\n"
+	mark = "{{ if .sender.owner }}Message of an owner{{ else }}Message, not from an owner{{ end }}: "
+
+	// .headed: .text is a reply or file headed by the built in template, and is passed on as it is.
+	// An own replyPrompt or filePrompt may start with a word of a stranger, so it is headed here.
+	DefaultStart = "{{ if .headed }}{{ .text }}{{ else }}" + header +
+		"{{ if or .file.kind .quoted.eventId }}{{ .text }}{{ else }}{{ json .text }}{{ end }}\n" +
+		"Answer with matrix_send. Without that call nobody in the room sees your answer.\n{{ end }}" +
+		history
+
+	header  = mark + "new message in {{ .room.name }} from {{ .sender.name }} (event {{ .eventId }}):\n"
+	history = "matrix_history shows older messages.\n"
+
+	DefaultFollowup = header + "{{ json .text }}\n" +
+		"Answer with matrix_send. Without that call nobody in the room sees your answer.\n" + history
 
 	answerLines = "Answer with matrix_send; set replyTo to \"{{ .eventId }}\" to quote. Without that call nobody in the room sees your answer.\n"
 
-	DefaultReply = "New reply in {{ .room.name }} from {{ .sender.name }} (event {{ .eventId }}) to " +
+	DefaultReply = mark + "new reply in {{ .room.name }} from {{ .sender.name }} (event {{ .eventId }}) to " +
 		"{{ if .quoted.own }}your message{{ else if .quoted.sender.name }}a message of {{ .quoted.sender.name }}{{ else }}a message{{ end }}" +
 		" (event {{ .quoted.eventId }}):\n" +
 		"> {{ if .quoted.withheld }}(withheld){{ else if .quoted.missing }}(cannot be read){{ else }}{{ .quoted.text }}{{ end }}\n" +
-		"{{ .text }}\n" + answerLines
+		// With a file, .text is the filled filePrompt.
+		"{{ if .file.kind }}{{ .text }}{{ else }}{{ json .text }}{{ end }}\n" + answerLines
 
-	DefaultFile = "New file in {{ .room.name }} from {{ .sender.name }} (event {{ .eventId }}): " +
+	DefaultFile = mark + "new file in {{ .room.name }} from {{ .sender.name }} (event {{ .eventId }}): " +
 		"{{ .file.name }} ({{ .file.kind }}, {{ .file.type }})\n" +
-		"{{ if .text }}Caption: {{ .text }}\n{{ end }}" +
+		"{{ if .text }}Caption: {{ json .text }}\n{{ end }}" +
 		"{{ if .file.openable }}To open it call matrix_attachment with eventId \"{{ .eventId }}\".{{ else }}You cannot open video or audio.{{ end }}\n" +
 		answerLines
 )
@@ -45,6 +56,7 @@ const (
 	maxName    = 200
 	maxQuoted  = 500
 	maxEventID = 255
+	maxUserID  = 255
 
 	unknownType = "application/octet-stream"
 	noSlash     = "[slash command not allowed in this room] "
@@ -70,17 +82,25 @@ type File struct{ Kind, Name, Type string }
 // Data is what a template can name.
 type Data struct {
 	Room, Sender, EventID, Text string
+	SenderID                    string // the Matrix user id
+	Owner                       bool   // SenderID is an owner of the connector
 	Quoted                      *Quoted
 	File                        *File
 	Allowed                     contract.Allowed
 }
 
 // Prompts are the compiled templates of one room.
-type Prompts struct{ start, followup, reply, file *template.Template }
+type Prompts struct {
+	start, followup, reply, file *template.Template
+	ownReply, ownFile            bool // not the built in template
+}
 
 // Compile returns an error that names the field, for the status of the object.
 func Compile(s Sources) (*Prompts, error) {
-	p := &Prompts{}
+	p := &Prompts{
+		ownReply: s.Reply != "" && s.Reply != DefaultReply,
+		ownFile:  s.File != "" && s.File != DefaultFile,
+	}
 	for _, t := range []struct {
 		to                   **template.Template
 		name, text, fallback string
@@ -117,22 +137,24 @@ func (p *Prompts) Fill(d Data) (start, followup string, err error) {
 // and the .text of the start prompt.
 func (p *Prompts) render(d Data) (start, followup string, err error) {
 	if d.File != nil {
-		if d.Text, err = fill(p.file, d); err != nil {
+		if d.Text, err = fill(p.file, d, false); err != nil {
 			return "", "", fmt.Errorf("filePrompt: %w", err)
 		}
 	}
 	if d.Quoted != nil {
-		if d.Text, err = fill(p.reply, d); err != nil {
+		if d.Text, err = fill(p.reply, d, false); err != nil {
 			return "", "", fmt.Errorf("replyPrompt: %w", err)
 		}
 	}
-	if start, err = fill(p.start, d); err != nil {
+	// A reply with a file starts with what replyPrompt gives.
+	headed := d.Quoted != nil && !p.ownReply || d.Quoted == nil && d.File != nil && !p.ownFile
+	if start, err = fill(p.start, d, headed); err != nil {
 		return "", "", fmt.Errorf("startPrompt: %w", err)
 	}
 	if d.File != nil || d.Quoted != nil {
 		return start, d.Text, nil
 	}
-	if followup, err = fill(p.followup, d); err != nil {
+	if followup, err = fill(p.followup, d, false); err != nil {
 		return "", "", fmt.Errorf("followupPrompt: %w", err)
 	}
 	return start, followup, nil
@@ -142,6 +164,7 @@ func (p *Prompts) render(d Data) (start, followup string, err error) {
 func (d Data) safe() Data {
 	line := func(s string, n int) string { return References(safetext.Limit(s, n), d.Allowed) }
 	d.Room, d.Sender = line(d.Room, maxName), line(d.Sender, maxName)
+	d.SenderID, d.EventID = line(d.SenderID, maxUserID), line(d.EventID, maxEventID)
 	d.Text = References(d.Text, d.Allowed)
 	if d.Quoted != nil {
 		q := *d.Quoted
@@ -168,6 +191,7 @@ func (d Data) harmless() Data {
 	}
 	x(&d.Room)
 	x(&d.Sender)
+	x(&d.SenderID)
 	x(&d.Text)
 	if d.Quoted != nil {
 		q := *d.Quoted
@@ -214,7 +238,10 @@ var fileEndings = func() map[string]bool {
 // References puts "\" before every "@" that would make Claude Code attach a path or start a subagent, unless the room
 // allows it. Claude Code (2.1.346) takes an "@" only at the start, after white space or after one
 // of four full stops and marks, and drops the punctuation behind the path.
-func References(s string, allowed contract.Allowed) string {
+func References(s string, allowed contract.Allowed) string { return escapeAt(s, allowed, `\`) }
+
+// escapeAt is References with the text to put before the "@".
+func escapeAt(s string, allowed contract.Allowed, escape string) string {
 	if allowed.At {
 		return s
 	}
@@ -222,7 +249,7 @@ func References(s string, allowed contract.Allowed) string {
 	prev := ' '
 	for i, r := range s {
 		if r == '@' && (unicode.IsSpace(prev) || strings.ContainsRune("\u3002\u3001\uff1f\uff01", prev)) && isPath(s[i+1:]) {
-			b.WriteByte('\\')
+			b.WriteString(escape)
 		}
 		b.WriteRune(r)
 		if unicode.IsSpace(r) || !policy.Invisible(r) {
@@ -285,19 +312,25 @@ func compile(name, text, fallback string) (*template.Template, error) {
 	if text == "" {
 		text = fallback
 	}
-	t, err := template.New(name).Option("missingkey=error").Funcs(template.FuncMap{"json": toJSON}).Parse(text)
+	t, err := template.New(name).Option("missingkey=error").Funcs(jsonFunc(contract.Allowed{})).Parse(text)
 	if err != nil {
 		return nil, err
 	}
 	// A field that does not exist shows only when the template runs.
 	probe := Data{Room: "room", Sender: "sender", EventID: "$event", Text: "text", Quoted: &Quoted{}, File: &File{}}
-	if _, err := fill(t, probe); err != nil {
+	if _, err := fill(t, probe, false); err != nil {
 		return nil, err
 	}
 	return t, nil
 }
 
-func fill(t *template.Template, d Data) (string, error) {
+func fill(t *template.Template, d Data, headed bool) (string, error) {
+	// json filters for what the room of this message allows.
+	t, err := t.Clone()
+	if err != nil {
+		return "", errTemplate
+	}
+	t.Funcs(jsonFunc(d.Allowed))
 	var q Quoted
 	if d.Quoted != nil {
 		q = *d.Quoted
@@ -307,9 +340,10 @@ func fill(t *template.Template, d Data) (string, error) {
 		f = *d.File
 	}
 	var w capped
-	err := t.Execute(&w, map[string]any{
+	err = t.Execute(&w, map[string]any{
+		"headed":  headed,
 		"room":    map[string]any{"name": d.Room},
-		"sender":  map[string]any{"name": d.Sender},
+		"sender":  map[string]any{"name": d.Sender, "id": d.SenderID, "owner": d.Owner},
 		"eventId": d.EventID,
 		"text":    d.Text,
 		"quoted": map[string]any{
@@ -331,6 +365,16 @@ func fill(t *template.Template, d Data) (string, error) {
 	return w.b.String(), nil
 }
 
+// jsonFunc is the template function "json". It turns a line break or tab into letters, which makes
+// what follows part of the word behind an "@", so the filter runs on its result too.
+func jsonFunc(allowed contract.Allowed) template.FuncMap {
+	return template.FuncMap{"json": func(v any) (string, error) {
+		s, err := toJSON(v)
+		// Two "\", so that the result stays valid JSON.
+		return escapeAt(s, allowed, `\\`), err
+	}}
+}
+
 func toJSON(v any) (string, error) {
 	var b bytes.Buffer
 	e := json.NewEncoder(&b)
@@ -338,7 +382,17 @@ func toJSON(v any) (string, error) {
 	if err := e.Encode(v); err != nil {
 		return "", err
 	}
-	return strings.TrimSuffix(b.String(), "\n"), nil
+	// The encoder leaves DEL and the C1 controls as they are, and Claude Code reads U+0085 as a
+	// new line.
+	var out strings.Builder
+	for _, r := range strings.TrimSuffix(b.String(), "\n") {
+		if unicode.IsControl(r) {
+			fmt.Fprintf(&out, `\u%04x`, r)
+		} else {
+			out.WriteRune(r)
+		}
+	}
+	return out.String(), nil
 }
 
 // capped stops a template at the size of the largest prompt.

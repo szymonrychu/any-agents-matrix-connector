@@ -73,7 +73,7 @@ func (s *Store) build(ctx context.Context, connectors []v1alpha1.AgentMatrixConn
 			continue
 		}
 		out := contract.Connector{Namespace: c.Namespace, Name: c.Name, HomeserverURL: c.Spec.HomeserverURL,
-			UserID: c.Spec.UserID, AccessToken: config.Secret(token)}
+			UserID: c.Spec.UserID, AccessToken: config.Secret(token), Owners: c.Spec.Owners}
 		if b := c.Spec.Bridge; b != nil {
 			out.BotIDs, out.SelfIDs = b.BotIDs, b.SelfIDs
 		}
