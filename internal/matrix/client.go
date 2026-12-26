@@ -129,16 +129,23 @@ func (c *Client) mapError(ctx context.Context, err error) error {
 	return &Error{Status: status, ErrCode: code, Message: strings.ReplaceAll(msg, c.con.AccessToken.Value(), redactedToken)}
 }
 
-// request makes one call of the client API; path elements are escaped.
+// request makes one call of the client API; path elements are escaped. It decodes the answer itself:
+// the library uses encoding/json/v2, which refuses a whole answer for one event with invalid UTF-8
+// or a repeated name.
 func (c *Client) request(ctx context.Context, method string, path []any, query map[string]string, body, out any, attempts int) error {
-	_, err := c.mx.MakeFullRequest(ctx, mautrix.FullRequest{
-		Method:       method,
-		URL:          c.mx.BuildURLWithQuery(mautrix.ClientURLPath(path), query),
-		RequestJSON:  body,
-		ResponseJSON: out,
-		MaxAttempts:  attempts,
+	raw, err := c.mx.MakeFullRequest(ctx, mautrix.FullRequest{
+		Method:      method,
+		URL:         c.mx.BuildURLWithQuery(mautrix.ClientURLPath(path), query),
+		RequestJSON: body,
+		MaxAttempts: attempts,
 	})
-	return c.mapError(ctx, err)
+	if err != nil || out == nil {
+		return c.mapError(ctx, err)
+	}
+	if err := json.Unmarshal(raw, out); err != nil {
+		return c.mapError(ctx, mautrix.HTTPError{Message: "decode", WrappedError: err})
+	}
+	return nil
 }
 
 // Send puts one event; the same txnID gives the same event.
@@ -217,8 +224,8 @@ func (c *Client) Messages(ctx context.Context, roomID, from string, limit int, t
 		query["filter"] = string(filter)
 	}
 	var out struct {
-		End   string
-		Chunk []json.RawMessage
+		End   string            `json:"end"`
+		Chunk []json.RawMessage `json:"chunk"`
 	}
 	if err := c.request(ctx, http.MethodGet, []any{"v3", "rooms", roomID, "messages"}, query, nil, &out, 0); err != nil {
 		return contract.Page{}, err
