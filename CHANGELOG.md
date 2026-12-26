@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.5.4 - 2026-12-26
+
+No CRD change.
+
+### Changed
+
+- Upgraded Go to 1.27.5, `mautrix` to v0.34.0 and the build tools. `mautrix` now reads JSON more strictly, so the connector decodes rooms, messages and syncs itself: one odd event (invalid UTF-8, a repeated name) does not stop a sync.
+
 ## v0.5.3 - 2026-12-25
 
 No CRD change.

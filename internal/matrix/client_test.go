@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -223,6 +224,40 @@ func TestMedia_UploadDownload(t *testing.T) {
 	}
 	if !slices.Contains(f.MediaDownloads(), "abc") {
 		t.Errorf("downloads = %v", f.MediaDownloads())
+	}
+}
+
+// One odd event must not cost the others: the sync loop would ask for the same answer for ever.
+func TestOddEventDoesNotSpoilTheAnswer(t *testing.T) {
+	const good = `{"event_id":"$good:example.com","type":"m.room.message","content":{"body":"hi"}}`
+	for name, odd := range map[string]string{
+		"invalid UTF-8":  "{\"event_id\":\"$odd:example.com\",\"content\":{\"body\":\"\xff\"}}",
+		"lone surrogate": `{"event_id":"$odd:example.com","content":{"body":"\ud800"}}`,
+		"repeated name":  `{"event_id":"$odd:example.com","content":{"body":"a","body":"b"}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			events := "[" + odd + "," + good + "]"
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				body := `{"end":"e1","chunk":` + events + `}`
+				if strings.HasSuffix(req.URL.Path, "/sync") {
+					body = `{"next_batch":"s1","rooms":{"join":{"` + roomA + `":{"timeline":{"events":` + events + `}}}}}`
+				}
+				_, _ = io.WriteString(w, body)
+			}))
+			defer srv.Close()
+			c, err := New(contract.Connector{HomeserverURL: srv.URL, UserID: bot, AccessToken: "placeholder"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			page, err := c.Messages(t.Context(), roomA, "", 10, nil)
+			if err != nil || page.End != "e1" || len(decodeEvents(page.Events)) != 2 {
+				t.Errorf("messages: %d events, end %q, %v", len(page.Events), page.End, err)
+			}
+			resp, err := c.sync(t.Context(), "", nil, 0)
+			if err != nil || resp.Rooms.Join[roomA] == nil || len(decodeEvents(resp.Rooms.Join[roomA].Timeline.Events)) != 2 {
+				t.Errorf("sync: %+v, %v", resp, err)
+			}
+		})
 	}
 }
 
