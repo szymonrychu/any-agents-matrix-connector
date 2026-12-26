@@ -87,7 +87,7 @@ They are Go templates with these fields, empty where they do not apply:
 
 `json` quotes a value as one line.
 
-The built in templates start with `Message of an owner:` or `Message, not from an owner:` and print the text and the caption with `json`, so no message can add a line or imitate that start. A template of your own says nothing about owners unless it uses `.sender.owner`. The built in `startPrompt` passes on a reply or file that already starts this way, and puts its own header before one that does not.
+The built in templates start with `Message of an owner:` or `Message, not from an owner:` and print the text and the caption with `json`, so no message can add a line or imitate that start. A template of your own says nothing about owners unless it uses `.sender.owner`. Once you rely on the mark, every template of your own must start with fixed text or with its own `.sender.owner` statement, never with a field a stranger can write. Commands typed raw (`/`, `!`, `@`, see below) carry no mark. The built in `startPrompt` passes on a reply or file of the built in `replyPrompt` or `filePrompt`, and puts its own header before that of a template of yours.
 
 ### What a message can make Claude Code do
 
